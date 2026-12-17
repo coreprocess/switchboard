@@ -20,8 +20,9 @@ export async function startEntraSignIn(config: EntraConfig): Promise<SignIn | un
         auth: {
             clientId: config.client_id,
             authority: `https://login.microsoftonline.com/${config.tenant_id}`,
-            redirectUri: window.location.origin,
-            postLogoutRedirectUri: window.location.origin,
+            // exactly as registered, with the slash
+            redirectUri: `${window.location.origin}/`,
+            postLogoutRedirectUri: `${window.location.origin}/`,
         },
         cache: { cacheLocation: BrowserCacheLocation.SessionStorage },
     });

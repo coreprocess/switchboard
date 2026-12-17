@@ -1,8 +1,9 @@
 import { Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle } from '@fluentui/react-components';
 import { DeleteRegular } from '@fluentui/react-icons';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Memory } from '@this/switchboard-api/types.ts';
 import { useEffect, useState } from 'react';
+import { memoryQuery } from '../queries.ts';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyButton } from '../ui/CopyButton.tsx';
 import { DiffView } from '../ui/DiffView.tsx';
@@ -30,6 +31,7 @@ type Props = {
 export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: Props) {
     const { column, rowCentered, small } = useLayoutStyles();
     const notify = useNotify();
+    const queries = useQueryClient();
     const current = isDeleted ? { ...memory, content: '', content_sha256: ABSENT } : memory;
     const [base, setBase] = useState(current);
     const [text, setText] = useState(current.content ?? '');
@@ -43,6 +45,8 @@ export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: P
     const saving = useMutation({
         mutationFn: () => writeMemory(storeId, memory.path, text, base.content_sha256),
         onSuccess: (saved) => {
+            // until the file is read again, its old content would look like someone else's change
+            queries.setQueryData(memoryQuery(storeId, memory.path).queryKey, saved);
             adopt(saved);
             notify(`Saved ${memory.path}`);
         },
