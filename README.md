@@ -17,7 +17,7 @@ The HTTP API follows the resource shapes of Claude Managed Agents, so definition
 |---|---|
 | **Agent** | Prompt, model and effort, tools, MCP servers, skills, and the agents it may use as subagents or advisor. Every change makes a new version. |
 | **Environment** | What the sandbox has: packages to install, and which hosts it may reach. |
-| **Vault** | Credentials: tokens for MCP servers (fixed or OAuth), secrets that scripts use as environment variables, and GitHub Apps. |
+| **Vault** | Credentials: tokens for MCP servers (fixed, OAuth or Switchboard's own identity), secrets that scripts use as environment variables, and GitHub Apps. |
 | **Memory store** | Text files that sessions read and write under `/mnt/memory/<name>`. |
 | **Skill** | A directory with a `SKILL.md`, available to agents under `/workspace/skills/<name>`. |
 | **Deployment** | What a session starts from: an agent (a fixed version or the latest), an environment, vaults, memory stores, files, a first message and a budget. |
@@ -135,6 +135,8 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 | `SANDBOX_HOOK_ROUTING` | no | Whether the egress hook is called through the virtual network (`vnet`, default) or the internet (`default`) |
 | `SANDBOX_HOOK_HEADERS` | no | Further request headers that may carry credentials, separated by commas |
 | `EGRESS_HOOK_URL` | no | Default `<PUBLIC_URL>/hooks/egress` |
+| **MCP servers** | | |
+| `MCP_IDENTITY_SERVERS` | no | The MCP servers Switchboard may sign in to with its own identity: `<address>=<client ID of the server's app registration>`, separated by commas |
 | **Teams** | | |
 | `TEAMS_APP_ID` | no | The bot's app ID; without it the Teams part is off |
 | `TEAMS_TENANT_ID` | no | The bot's tenant; needed when `SWITCHBOARD_TENANTS` has several |
@@ -191,6 +193,7 @@ A call waits at most 50 seconds and then returns what there is, so an agent may 
 - **What grows.** Switchboard keeps sessions that were not started in Teams, uploaded files and all versions of memory files until someone deletes them. Plan the database's storage accordingly.
 - **Backup.** Back up the database, and keep `MASTER_KEY` separately. The database holds everything: definitions, sessions, memory, skills and files.
 - **OAuth sign-ins.** An MCP server's authorisation server must allow the redirect URI `<PUBLIC_URL>/oauth/callback`. Admins connect credentials in the web app; Switchboard refreshes the tokens.
+- **MCP servers without a sign-in.** An MCP server that takes tokens of applications (Microsoft Entra ID, client credentials) needs neither a token nor a person's sign-in: name it in `MCP_IDENTITY_SERVERS`, give Switchboard's identity the app role the server asks for, and add a credential of the kind *Switchboard's own identity*; **Check** signs in. A deployment's vaults decide whether its sessions can use it. A role counts from the next token on, within about an hour.
 - **GitHub Apps.** Agents can work on GitHub as a GitHub App, without any stored secret. Import the app's private key into Azure Key Vault as an RSA key that may only `sign`, and let Switchboard's identity sign with it (role *Key Vault Crypto User*, or a custom role with the action `keys/sign`), or a managed identity per app that trusts the pods' service account with a federated credential. Add a credential of the kind *GitHub App* with the app's client ID, the key's address and the accounts the app is installed for; **Check** gets a token for each of them. Scripts and GitHub's MCP server then get tokens of one hour, each for the account the request is about. Put apps with different rights into different vaults: a deployment's vaults decide which one its sessions can use.
 - **MCP clients** stay signed in for up to 30 days. Switchboard asks Entra for the person's role at least once an hour while a client is in use; whoever lost it is signed out. A proxy in front must allow requests of 60 seconds and pass `/mcp`, `/oauth/mcp/*` and `/.well-known/oauth-*`. After a change of `MASTER_KEY`, clients have to be added and signed in again.
 - **Sandboxes** sleep after 15 minutes without use and are deleted with their session or when it is archived.
@@ -199,6 +202,7 @@ A call waits at most 50 seconds and then returns what there is, so an agent may 
 ## Security notes
 
 - **Nothing secret enters a sandbox.** Scripts see a random placeholder; the egress hook replaces it in the headers of requests to the credential's hosts only. Switchboard itself calls MCP servers, so their tokens never reach a sandbox either.
+- **Switchboard's identity** signs in only to the MCP servers the configuration names, so an admin cannot send its tokens elsewhere. Each token is valid for that server's app registration alone.
 - **Network.** An environment's sandboxes reach the hosts it lists and nothing else, unless it is `unrestricted`.
 - **Vaults** are encrypted with AES-256-GCM; the API never returns a secret.
 - **Roles** are checked for whole groups of routes. Only admins change definitions, so only they decide which agent can do what.

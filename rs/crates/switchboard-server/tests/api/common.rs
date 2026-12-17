@@ -144,13 +144,17 @@ impl Server {
         let db = test_db.db.clone();
         let wake = Wake::start(&db);
         let models: Arc<dyn Models> = Arc::new(Echo);
+        let engine_config = EngineConfig {
+            mcp_identity_servers: config.mcp_identity_servers.clone(),
+            ..EngineConfig::default()
+        };
         let engine = Engine::new(
             db.clone(),
             wake.clone(),
             Arc::clone(&models),
             Arc::new(DockerSandboxes::new(DockerConfig::default())),
             Arc::new(NoAzure),
-            EngineConfig::default(),
+            engine_config,
         );
         let stop = CancellationToken::new();
         tokio::spawn(engine.clone().run(stop.clone()));

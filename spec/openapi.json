@@ -559,7 +559,7 @@
         "tags": [
           "vaults"
         ],
-        "summary": "Gets a token for each account of a GitHub App, to see whether everything is set up.",
+        "summary": "Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP\nserver with Switchboard's identity.",
         "operationId": "check_credential",
         "parameters": [
           {
@@ -4254,6 +4254,25 @@
                 "type": "string",
                 "enum": [
                   "mcp_oauth"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Switchboard's own identity in Microsoft Entra ID, for an MCP server that knows it: there is no secret. The\ninstallation's configuration names the servers that may get its tokens.",
+            "required": [
+              "mcp_server_url",
+              "type"
+            ],
+            "properties": {
+              "mcp_server_url": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "azure_identity"
                 ]
               }
             }

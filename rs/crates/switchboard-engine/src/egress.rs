@@ -57,7 +57,9 @@ impl Engine {
                         }
                     }
                 }
-                CredentialAuth::StaticBearer { .. } | CredentialAuth::McpOauth { .. } => {}
+                CredentialAuth::StaticBearer { .. }
+                | CredentialAuth::McpOauth { .. }
+                | CredentialAuth::AzureIdentity { .. } => {}
             }
         }
         Ok(Some(hook::substitute(&request.request, &secrets)))

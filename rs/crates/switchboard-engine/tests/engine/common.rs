@@ -189,6 +189,23 @@ impl Stage {
         engine(&self.test_db, self.models.clone())
     }
 
+    /// A pod that may sign in to these servers with its own identity.
+    pub fn engine_with_identity(&self, servers: &[(String, &str)]) -> Engine {
+        let servers = servers
+            .iter()
+            .map(|(url, app)| (url.clone(), (*app).to_owned()));
+        let config = EngineConfig {
+            mcp_identity_servers: servers.collect(),
+            ..EngineConfig::default()
+        };
+        engine_on(
+            &self.test_db,
+            self.models.clone(),
+            Arc::new(Identity),
+            config,
+        )
+    }
+
     /// Stores an agent with a deployment of the same name; returns the deployment's ID.
     pub async fn deploy(&self, agent: Value, extra: Value) -> String {
         let agent: AgentSpec = serde_json::from_value(agent).expect("an agent");
@@ -303,17 +320,29 @@ impl Stage {
 }
 
 fn engine(test_db: &TestDb, models: Arc<ScriptedModels>) -> Engine {
+    engine_on(test_db, models, Arc::new(NoAzure), EngineConfig::default())
+}
+
+fn engine_on(
+    test_db: &TestDb,
+    models: Arc<ScriptedModels>,
+    azure: Arc<dyn TokenSource>,
+    config: EngineConfig,
+) -> Engine {
     let db = test_db.db.clone();
     let wake = Wake::start(&db);
     let sandboxes = DockerSandboxes::new(DockerConfig::default());
-    Engine::new(
-        db,
-        wake,
-        models,
-        Arc::new(sandboxes),
-        Arc::new(NoAzure),
-        EngineConfig::default(),
-    )
+    Engine::new(db, wake, models, Arc::new(sandboxes), azure, config)
+}
+
+/// Its tokens name the scope they are for.
+struct Identity;
+
+#[async_trait]
+impl TokenSource for Identity {
+    async fn token(&self, scope: &str) -> Result<String, TokenError> {
+        Ok(format!("token for {scope}"))
+    }
 }
 
 struct NoAzure;

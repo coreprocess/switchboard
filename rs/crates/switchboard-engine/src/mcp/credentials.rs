@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use switchboard_core::{
-    Timestamp,
-    vault::{Credential, CredentialAuth, GithubApp},
+    Error, Timestamp,
+    vault::{Credential, CredentialAuth, GithubApp, is_same_server},
 };
 use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
@@ -15,6 +15,37 @@ use super::{McpError, McpHttp, oauth::RefreshError};
 const MARGIN: Duration = Duration::from_secs(90);
 
 impl McpHttp {
+    /// Refuses a credential that would send tokens of Switchboard's identity to a server the configuration does not
+    /// name: whoever gets such a token can use it.
+    pub fn check_allowed(&self, auth: &CredentialAuth) -> Result<(), Error> {
+        if let CredentialAuth::AzureIdentity { mcp_server_url } = auth {
+            self.identity_app(mcp_server_url)
+                .map_err(|reason| Error::invalid(format!("mcp_server_url: {reason}")))?;
+        }
+        Ok(())
+    }
+
+    /// The app registration of a server that may get tokens of Switchboard's identity.
+    fn identity_app(&self, server: &str) -> Result<&str, &'static str> {
+        self.identity_servers
+            .iter()
+            .find(|(url, _)| is_same_server(url, server))
+            .map(|(_, app)| app.as_str())
+            .ok_or("MCP_IDENTITY_SERVERS does not name this server")
+    }
+
+    async fn identity_token(
+        &self,
+        credential: &Credential,
+        server: &str,
+    ) -> Result<String, McpError> {
+        let app = self
+            .identity_app(server)
+            .map_err(|reason| does_not_work(credential, reason))?;
+        let token = self.azure.token(&format!("{app}/.default")).await;
+        token.map_err(|error| does_not_work(credential, &error.to_string()))
+    }
+
     /// A token that is valid now. `account` is the one the call is about, for a GitHub App.
     pub(super) async fn bearer(
         &self,
@@ -23,6 +54,9 @@ impl McpHttp {
     ) -> Result<String, McpError> {
         if let CredentialAuth::GithubApp(app) = &credential.auth {
             return self.github_token(credential, app, account, None).await;
+        }
+        if let CredentialAuth::AzureIdentity { mcp_server_url } = &credential.auth {
+            return self.identity_token(credential, mcp_server_url).await;
         }
         match self.secret(credential).await? {
             Secret::Token { token } => Ok(token),
@@ -42,6 +76,10 @@ impl McpHttp {
             let refused = Some(refused);
             return self.github_token(credential, app, account, refused).await;
         }
+        if matches!(credential.auth, CredentialAuth::AzureIdentity { .. }) {
+            let reason = "the server refuses Switchboard's identity";
+            return Err(does_not_work(credential, reason));
+        }
         match self.secret(credential).await? {
             Secret::Token { .. } => {
                 Err(needs_attention(credential, "the server refuses the token"))
@@ -59,12 +97,7 @@ impl McpHttp {
     ) -> Result<String, McpError> {
         let account = account.unwrap_or_else(|| app.first_account());
         let token = self.github.other_token(app, account, refused).await;
-        token.map_err(|error| {
-            McpError::Unauthorized(format!(
-                "the credential '{}' does not work: {error}",
-                credential.display_name
-            ))
-        })
+        token.map_err(|error| does_not_work(credential, &error.to_string()))
     }
 
     async fn secret(&self, credential: &Credential) -> Result<Secret, McpError> {
@@ -116,6 +149,13 @@ fn is_fresh(oauth: &OauthSecret) -> bool {
     oauth.expires_at.is_none_or(|end| {
         OffsetDateTime::from(end) - OffsetDateTime::from(Timestamp::now()) > MARGIN
     })
+}
+
+fn does_not_work(credential: &Credential, reason: &str) -> McpError {
+    McpError::Unauthorized(format!(
+        "the credential '{}' does not work: {reason}",
+        credential.display_name
+    ))
 }
 
 fn needs_attention(credential: &Credential, reason: &str) -> McpError {

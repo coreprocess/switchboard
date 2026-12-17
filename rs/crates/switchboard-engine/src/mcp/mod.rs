@@ -6,8 +6,9 @@ mod content;
 mod credentials;
 pub mod oauth;
 
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use switchboard_core::azure::TokenSource;
 use switchboard_db::Db;
 
 use crate::github::GithubApps;
@@ -39,10 +40,18 @@ pub struct McpHttp {
     http: reqwest::Client,
     db: Db,
     github: GithubApps,
+    azure: Arc<dyn TokenSource>,
+    /// The servers that may get tokens of Switchboard's own identity, and the app registration of each.
+    identity_servers: Arc<BTreeMap<String, String>>,
 }
 
 impl McpHttp {
-    pub(crate) fn new(db: Db, github: GithubApps) -> Self {
+    pub(crate) fn new(
+        db: Db,
+        github: GithubApps,
+        azure: Arc<dyn TokenSource>,
+        identity_servers: BTreeMap<String, String>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             // a credential must not follow a redirect to another server
@@ -50,7 +59,13 @@ impl McpHttp {
             .user_agent(CLIENT_NAME)
             .build()
             .expect("the TLS library starts");
-        Self { http, db, github }
+        Self {
+            http,
+            db,
+            github,
+            azure,
+            identity_servers: Arc::new(identity_servers),
+        }
     }
 }
 

@@ -93,7 +93,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Gets a token for each account of a GitHub App, to see whether everything is set up. */
+        /**
+         * Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP
+         *     server with Switchboard's identity.
+         */
         post: operations["check_credential"];
         delete?: never;
         options?: never;
@@ -706,6 +709,10 @@ export interface components {
             mcp_server_url: string;
             /** @enum {string} */
             type: "mcp_oauth";
+        } | {
+            mcp_server_url: string;
+            /** @enum {string} */
+            type: "azure_identity";
         } | {
             secret_name: string;
             allowed_hosts: string[];

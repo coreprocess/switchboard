@@ -20,6 +20,8 @@ const EXPLANATIONS: Record<Kind, string> = {
         'Scripts see a placeholder in the variable. The real value is put in on the way to the allowed hosts.',
     github_app:
         'For scripts and GitHub’s MCP server. Azure Key Vault signs with the app’s key, so there is no secret to enter; each request gets a token of one hour.',
+    azure_identity:
+        'Switchboard signs in to the MCP server as itself, with its identity in Microsoft Entra ID. The installation’s configuration names the servers it may do this with.',
 };
 const ALL_KINDS = Object.keys(KINDS) as Kind[];
 
@@ -114,7 +116,7 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
                     />
                 </>
             )}
-            {isNew && (kind === 'static_bearer' || kind === 'mcp_oauth') && (
+            {isNew && kind !== 'github_app' && kind !== 'environment_variable' && (
                 <TextField
                     label="Address of the MCP server"
                     isRequired

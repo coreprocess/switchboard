@@ -164,9 +164,9 @@ impl Workspace {
                             let hosts = GITHUB_HOSTS.map(str::to_owned).into();
                             (app.secret_name.clone(), hosts, Some(app))
                         }
-                        CredentialAuth::StaticBearer { .. } | CredentialAuth::McpOauth { .. } => {
-                            continue;
-                        }
+                        CredentialAuth::StaticBearer { .. }
+                        | CredentialAuth::McpOauth { .. }
+                        | CredentialAuth::AzureIdentity { .. } => continue,
                     };
                     variables.entry(name.clone()).or_insert(Variable {
                         name,

@@ -118,7 +118,9 @@ request's path or search, else the credential's first one; a script chooses anot
 ## 7. MCP servers of agents
 
 Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
-vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, or `github_app`. A refresh is serialised
+vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, `github_app`, or `azure_identity`. The last
+one has no secret: Switchboard gets a token of its own identity for the server's app registration, and only for servers
+that `MCP_IDENTITY_SERVERS` names, checked when a credential is stored and at every use. A refresh is serialised
 through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
 OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
 

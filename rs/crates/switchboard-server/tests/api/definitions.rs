@@ -6,6 +6,8 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use switchboard_server::identity::Authenticator;
+
 use crate::common::Server;
 
 #[tokio::test]
@@ -285,4 +287,49 @@ async fn a_github_app_needs_no_secret() {
         message.contains("acme-labs: no Azure access token"),
         "{message}"
     );
+}
+
+#[tokio::test]
+async fn the_own_identity_signs_in_to_configured_servers_only() {
+    let app = "00000000-0000-0000-0000-000000000001";
+    let servers = format!("https://mcp.example.com/mcp={app}");
+    let variables = [
+        ("SIGN_IN", "open"),
+        ("MCP_IDENTITY_SERVERS", servers.as_str()),
+    ];
+    let server = Server::with(&variables, |sign_in| {
+        Authenticator::new(sign_in).expect("set up")
+    })
+    .await;
+    let vault = server
+        .ok("POST", "/v1/vaults", Some(json!({"display_name": "main"})))
+        .await;
+    let path = format!(
+        "/v1/vaults/{}/credentials",
+        vault["id"].as_str().expect("an ID")
+    );
+    let spec = |url: &str| {
+        json!({
+            "display_name": "Data",
+            "auth": {"type": "azure_identity", "mcp_server_url": url},
+        })
+    };
+    let other = spec("https://other.example.com/mcp");
+    let (status, _) = server.call("POST", &path, Some(other.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let credential = spec("https://mcp.example.com/mcp");
+    let credential = server.ok("POST", &path, Some(credential)).await;
+    assert_eq!(credential["status"], "active");
+    let credential = format!(
+        "/v1/credentials/{}",
+        credential["id"].as_str().expect("an ID")
+    );
+    let (status, _) = server.call("PUT", &credential, Some(other)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let secret = json!({"token": "x"});
+    let (status, _) = server
+        .call("PUT", &format!("{credential}/secret"), Some(secret))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
