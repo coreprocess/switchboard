@@ -37,11 +37,10 @@ ARG NODE_SHA256_arm64=71e427e28b78846f201d4d5ecc30cb13d1508ca099ef3871889a1256c7
 ARG GH_VERSION=2.108.0
 ARG GH_SHA256_amd64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 ARG GH_SHA256_arm64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
-ARG TARGETARCH
-RUN node_arch=${TARGETARCH/amd64/x64}; node_sum=NODE_SHA256_$TARGETARCH; gh_sum=GH_SHA256_$TARGETARCH \
+RUN arch=$(dpkg --print-architecture); node_arch=${arch/amd64/x64}; node_sum=NODE_SHA256_$arch; gh_sum=GH_SHA256_$arch \
   && cd /tmp \
   && curl -fsSL -o node.tar.xz "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$node_arch.tar.xz" \
-  && curl -fsSL -o gh.tar.gz "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_$TARGETARCH.tar.gz" \
+  && curl -fsSL -o gh.tar.gz "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_$arch.tar.gz" \
   && printf '%s  %s\n' "${!node_sum}" node.tar.xz "${!gh_sum}" gh.tar.gz | sha256sum --check --strict \
   && tar -xJf node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
     --exclude='*/CHANGELOG.md' --exclude='*/README.md' --exclude='*/include' \

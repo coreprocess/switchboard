@@ -44,3 +44,4 @@ module resources 'resources.bicep' = {
 output aiResourceId string = resources.outputs.aiResourceId
 output aiResourceName string = resources.outputs.aiResourceName
 output sandboxGroupName string = resources.outputs.sandboxGroupName
+output registryName string = resources.outputs.registryName

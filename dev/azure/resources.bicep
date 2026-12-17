@@ -114,6 +114,21 @@ resource developerSandboxOwner 'Microsoft.Authorization/roleAssignments@2022-04-
   }
 }
 
+// Holds builds of sandbox/ on their way into a disk image of the sandbox group (dev/azure/sandbox-image.sh).
+resource registry 'Microsoft.ContainerRegistry/registries@2025-04-01' = {
+  name: 'acrswitchboard${nameSuffix}'
+  location: location
+  sku: {
+    name: 'Basic'
+  }
+  properties: {
+    // Pulls and pushes need a Microsoft Entra ID sign-in.
+    adminUserEnabled: false
+    anonymousPullEnabled: false
+  }
+}
+
 output aiResourceId string = ai.id
 output aiResourceName string = ai.name
 output sandboxGroupName string = sandboxGroup.name
+output registryName string = registry.name
