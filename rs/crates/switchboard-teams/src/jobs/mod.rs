@@ -13,8 +13,8 @@ use time::OffsetDateTime;
 
 use crate::{
     error::{Error, Result},
-    moment::{iso, local},
-    schedule::{Schedule, time_zone},
+    moment::iso,
+    schedule::Schedule,
     sessions::CreateSession,
     store::{
         jobs::{Job, RunEnd, RunStatus},
@@ -22,6 +22,7 @@ use crate::{
     },
     switchboard::Switchboard,
 };
+use outcome::NOT_CREATED;
 
 /// Kept per job; older runs are deleted by the daily cleanup.
 pub const KEPT_RUNS: i64 = 200;
@@ -50,13 +51,17 @@ impl Switchboard {
         }
     }
 
-    /// Starts the runs of ticks since this pod's last look, and stops runs that got stuck.
+    /// Starts the runs of ticks since this pod's last look, stops runs that got stuck, and tells channels of
+    /// failures they have not heard of yet.
     pub async fn run_due_jobs(&self) {
         if let Err(error) = self.run_ticks().await {
             tracing::warn!(%error, "job tick failed");
         }
         if let Err(error) = self.stop_stuck_runs().await {
             tracing::warn!(%error, "stuck runs not stopped");
+        }
+        if let Err(error) = self.tell_failures().await {
+            tracing::warn!(%error, "failed runs not reported");
         }
     }
 
@@ -117,7 +122,12 @@ impl Switchboard {
             Err(error) => {
                 tracing::warn!(%error, job_id = job.job_id, run_key, "job session not created");
                 let reason = error.reason();
-                self.report_failed_start(job, run_key, &reason).await?;
+                let run = RunRef {
+                    job_id: job.job_id.clone(),
+                    run_key: run_key.to_owned(),
+                };
+                self.run_failed(&run, &format!("{NOT_CREATED}{reason}"))
+                    .await?;
                 Ok(Started::Failed(reason))
             }
         }
@@ -154,32 +164,6 @@ impl Switchboard {
             .set_run_session(&job.job_id, run_key, &entry.session_id)
             .await?;
         Ok(entry.session_id)
-    }
-
-    async fn report_failed_start(&self, job: &Job, run_key: &str, reason: &str) -> Result<()> {
-        let detail = format!("session not created: {reason}");
-        self.finish_run(
-            &RunRef {
-                job_id: job.job_id.clone(),
-                run_key: run_key.to_owned(),
-            },
-            RunStatus::Failed,
-            Some(&detail),
-            None,
-        )
-        .await?;
-        let Some(binding) = self.store.binding(&job.channel()).await? else {
-            return Ok(());
-        };
-        let zone = time_zone(&job.timezone).unwrap_or_else(|| self.config.default_timezone.clone());
-        let text = format!(
-            "⚠️ A job run could not start ({}): {reason}",
-            local(self.now(), &zone)
-        );
-        if let Err(error) = self.channel_notice(&binding, &text).await {
-            tracing::warn!(%error, channel_id = job.channel_id, "notice not posted");
-        }
-        Ok(())
     }
 
     /// Makes the run the job's active one, unless another run is still active (a stale one is replaced).

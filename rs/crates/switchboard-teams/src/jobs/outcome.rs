@@ -1,5 +1,6 @@
 //! How runs end: they succeed silently in the background; a failed one gets a thread in the channel, where people
-//! can follow up.
+//! can follow up. A failure stays noted with its run until the channel was told, so a thread that cannot be posted
+//! now is posted later, by whichever pod claims it.
 
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use crate::{
     conversations::NewThread,
     error::Result,
     moment::local,
+    relay::GIVE_UP_AFTER,
+    schedule::time_zone,
     store::{
         bindings::Binding,
         conversations::Origin,
@@ -22,6 +25,10 @@ use crate::{
 const FINAL_MESSAGE_BYTES: usize = 2048;
 const STUCK: &str = "stuck";
 const NEEDS_CONFIRMATION: &str = "needs_confirmation";
+/// How the reason of a run begins whose session could not be created.
+pub(super) const NOT_CREATED: &str = "session not created: ";
+/// How long telling the channel of a failure may take before another pod does it.
+const TELLING: Duration = Duration::from_secs(5 * 60);
 
 /// Why a run failed, as people read it.
 fn explain(reason: &str) -> &str {
@@ -87,13 +94,7 @@ impl Switchboard {
         let Some(run) = entry.run() else {
             return Ok(());
         };
-        if self
-            .finish_run(&run, RunStatus::Failed, Some(reason), None)
-            .await?
-        {
-            self.move_to_thread_and_tell(entry, reason).await?;
-        }
-        Ok(())
+        self.run_failed(&run, reason).await
     }
 
     /// The session ended: its run failed; the channel gets a thread with the note, without an owner.
@@ -101,13 +102,95 @@ impl Switchboard {
         let Some(run) = entry.run() else {
             return Ok(());
         };
-        let finished = self
-            .finish_run(&run, RunStatus::Failed, Some(reason), None)
+        self.run_failed(&run, reason).await
+    }
+
+    /// Ends a run as failed, unless it had ended before, and tells the channel.
+    pub(super) async fn run_failed(&self, run: &RunRef, reason: &str) -> Result<()> {
+        self.finish_run(run, RunStatus::Failed, Some(reason), None)
             .await?;
-        if finished && entry.root_id.is_none() {
-            self.move_to_thread(entry, reason).await?;
+        self.tell_failure(run).await
+    }
+
+    /// Tells the channel of failures it has not heard of yet.
+    pub(super) async fn tell_failures(&self) -> Result<()> {
+        for run in self.store.untold_runs(self.now()).await? {
+            let key = run.key();
+            if let Err(error) = self.tell_failure(&key).await {
+                tracing::warn!(%error, job_id = key.job_id, "failed run not reported");
+            }
         }
         Ok(())
+    }
+
+    /// Tells the channel that a run failed, if nobody has yet. When that does not work, a later look at the jobs
+    /// tries again.
+    async fn tell_failure(&self, key: &RunRef) -> Result<()> {
+        let now = self.now();
+        let Some(run) = self.store.claim_telling(key, now, now + TELLING).await? else {
+            return Ok(());
+        };
+        let Err(error) = self.report_failure(&run).await else {
+            return Ok(self.store.set_told(key).await?);
+        };
+        let ended_at = run.ended_at.unwrap_or(run.started_at);
+        if error.is_passing() && now < ended_at + GIVE_UP_AFTER {
+            tracing::warn!(%error, job_id = run.job_id, run_key = run.run_key, "failed run not reported yet");
+            let next = self.now() + self.timing.claim;
+            return Ok(self.store.put_off_telling(key, next).await?);
+        }
+        tracing::error!(%error, job_id = run.job_id, run_key = run.run_key, "failed run never reported");
+        Ok(self.store.set_told(key).await?)
+    }
+
+    /// The thread with the failure note. A session that is in a thread already tells there how it went on; only
+    /// the stuck one needs a note.
+    async fn report_failure(&self, run: &JobRun) -> Result<()> {
+        let reason = run.reason.as_deref().unwrap_or("unknown");
+        let is_stuck = reason == STUCK;
+        let Some(entry) = self.store.run_session(&run.key()).await? else {
+            return if is_stuck {
+                Ok(())
+            } else {
+                self.report_failed_start(run, reason).await
+            };
+        };
+        if is_stuck && entry.is_active() {
+            self.interrupt_session(&entry, STUCK).await?;
+        }
+        match &entry.root_id {
+            None => self.move_to_thread_and_tell(&entry, reason).await?,
+            // in a thread already (it waits for a confirmation): the note goes there
+            Some(root_id) if is_stuck => {
+                if let Some(binding) = self.store.binding(&entry.channel()).await? {
+                    let note = self.failure_note(&binding, &entry, STUCK).await?;
+                    self.note(&entry.channel(), root_id, &note).await;
+                }
+            }
+            Some(_) => {}
+        }
+        if is_stuck {
+            // it is a conversation now; a later end gets its notice as usual
+            self.store.clear_stopping(&entry.session_id, STUCK).await?;
+        }
+        Ok(())
+    }
+
+    /// No session could be created: the notice is a thread of its own.
+    async fn report_failed_start(&self, run: &JobRun, reason: &str) -> Result<()> {
+        let Some(binding) = self.store.binding(&run.channel()).await? else {
+            return Ok(());
+        };
+        let job = self.store.channel_job(&run.channel_id).await?;
+        let zone = job
+            .and_then(|job| time_zone(&job.timezone))
+            .unwrap_or_else(|| self.config.default_timezone.clone());
+        let text = format!(
+            "⚠️ A job run could not start ({}): {}",
+            local(run.started_at, &zone),
+            reason.strip_prefix(NOT_CREATED).unwrap_or(reason)
+        );
+        self.channel_notice(&binding, &text).await
     }
 
     /// Opens a thread with a failure note for a background session and returns the session as it is then. One that
@@ -144,9 +227,6 @@ impl Switchboard {
     }
 
     async fn move_to_thread_and_tell(&self, entry: &SessionEntry, reason: &str) -> Result<()> {
-        if entry.root_id.is_some() {
-            return Ok(());
-        }
         let Some(moved) = self.move_to_thread(entry, reason).await? else {
             return Ok(());
         };
@@ -195,52 +275,13 @@ impl Switchboard {
     pub(super) async fn stop_stuck_runs(&self) -> Result<()> {
         let limit = Duration::from_secs(u64::from(self.config.job_max_runtime_hours) * 60 * 60);
         for run in self.store.running_since(self.now() - limit).await? {
-            let key = RunRef {
-                job_id: run.job_id.clone(),
-                run_key: run.run_key.clone(),
-            };
-            if !self
-                .finish_run(&key, RunStatus::Failed, Some(STUCK), None)
-                .await?
-            {
-                continue;
-            }
             tracing::warn!(
                 session_id = run.session_id,
                 job_id = run.job_id,
                 "job run stuck"
             );
-            if let Err(error) = self.stop_stuck_session(&run).await {
-                tracing::warn!(%error, job_id = run.job_id, "stuck run not reported");
-            }
+            self.run_failed(&run.key(), STUCK).await?;
         }
         Ok(())
-    }
-
-    async fn stop_stuck_session(&self, run: &JobRun) -> Result<()> {
-        let Some(session_id) = &run.session_id else {
-            return Ok(());
-        };
-        let Some(entry) = self.store.session_entry(session_id).await? else {
-            return Ok(());
-        };
-        if entry.is_active() {
-            self.interrupt_session(&entry, STUCK).await?;
-        }
-        match &entry.root_id {
-            // in a thread already (it waits for a confirmation): the note goes there
-            Some(root_id) => {
-                if let Some(binding) = self.store.binding(&entry.channel()).await? {
-                    let note = self.failure_note(&binding, &entry, STUCK).await?;
-                    self.note(&entry.channel(), root_id, &note).await;
-                }
-            }
-            None if entry.is_active() => self.move_to_thread_and_tell(&entry, STUCK).await?,
-            None => {
-                self.move_to_thread(&entry, STUCK).await?;
-            }
-        }
-        // it is a conversation now; a later end gets its notice as usual
-        Ok(self.store.clear_stopping(session_id, STUCK).await?)
     }
 }

@@ -69,10 +69,14 @@ create table teams_job_runs (
     started_at    timestamptz not null,
     ended_at      timestamptz,
     final_message text,
+    -- the channel has not been told yet that the run failed; until when a pod is doing so
+    untold        boolean not null default false,
+    telling_until timestamptz,
     primary key (job_id, run_key)
 );
 create index teams_job_runs_latest on teams_job_runs (job_id, started_at desc);
 create index teams_job_runs_running on teams_job_runs (started_at) where status = 'running';
+create index teams_job_runs_untold on teams_job_runs (ended_at) where untold;
 
 -- The augmentation of a thread, created when the thread matters for the first time.
 create table teams_conversations (
@@ -137,6 +141,7 @@ create table teams_sessions (
 );
 create index teams_sessions_thread on teams_sessions (channel_id, root_id);
 create index teams_sessions_active on teams_sessions (last_activity) where state = 'active';
+create index teams_sessions_run on teams_sessions (job_id, run_key) where job_id is not null;
 create index teams_sessions_background on teams_sessions (created_at) where root_id is null;
 
 create table teams_cards (

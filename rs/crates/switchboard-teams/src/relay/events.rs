@@ -1,14 +1,22 @@
 //! Reading a followed session's events, in order, and keeping the watermark.
 
+use std::time::Duration;
+
 use switchboard_core::{
     event::{EventBody, SessionEvent},
     service::{EventQuery, Order},
     session::SessionStatus,
 };
+use time::OffsetDateTime;
 use tokio::sync::Notify;
 
 use super::turn::{Step, Turn};
-use crate::{error::Result, store::sessions::SessionEntry, switchboard::Switchboard};
+use crate::{
+    error::{Error, Result},
+    platform::PlatformError,
+    store::sessions::SessionEntry,
+    switchboard::Switchboard,
+};
 
 /// What the relay acts on; everything else in a session's log is left out.
 const RELEVANT: [&str; 10] = [
@@ -25,9 +33,11 @@ const RELEVANT: [&str; 10] = [
 ];
 const PAGE: i64 = 200;
 
-/// An event that fails this often in a row is skipped, so it cannot block the session for good (for example a
-/// thread deleted in Teams).
-const MAX_FAILURES: u32 = 3;
+/// What cannot be shown for a passing reason (Teams does not answer) is tried again for this long. After that it is
+/// given up, so it cannot block its session for good.
+pub const GIVE_UP_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+/// The pauses between these attempts double up to this one.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// Why the relay of a session stopped.
 pub enum Relayed {
@@ -46,8 +56,32 @@ struct Progress {
     /// The last event that was handled; on this pod only.
     seen: i64,
     turn: Turn,
-    /// How often the next event failed.
-    failures: u32,
+    /// Set while the next event cannot be handled.
+    trouble: Option<Trouble>,
+}
+
+struct Trouble {
+    since: OffsetDateTime,
+    /// How long to wait before the next attempt.
+    pause: Duration,
+}
+
+impl Progress {
+    /// Notes that the next event failed; `false` when there is no point in trying it again.
+    fn try_again(&mut self, error: &Error, now: OffsetDateTime, first_pause: Duration) -> bool {
+        if !error.is_passing() {
+            return false;
+        }
+        let Some(trouble) = &mut self.trouble else {
+            self.trouble = Some(Trouble {
+                since: now,
+                pause: first_pause,
+            });
+            return true;
+        };
+        trouble.pause = (trouble.pause * 2).min(LONGEST_PAUSE);
+        now < trouble.since + GIVE_UP_AFTER
+    }
 }
 
 enum Pass {
@@ -79,7 +113,7 @@ impl Switchboard {
         let mut progress = Progress {
             seen: entry.watermark,
             turn: Turn::default(),
-            failures: 0,
+            trouble: None,
         };
         loop {
             let pass = self.relay_pass(session_id, &mut progress).await;
@@ -104,15 +138,17 @@ impl Switchboard {
             if quiet || self.stopping.is_cancelled() {
                 return Relayed::Quiet(progress.seen);
             }
+            let pause = progress.trouble.as_ref().map(|trouble| trouble.pause);
             tokio::select! {
                 () = self.stopping.cancelled() => {}
-                () = signal.notified() => {}
-                () = tokio::time::sleep(self.timing.drain) => {}
+                // news of the session say nothing about whether Teams answers again
+                () = signal.notified(), if pause.is_none() => {}
+                () = tokio::time::sleep(pause.unwrap_or(self.timing.drain)) => {}
             }
         }
     }
 
-    /// Handles the events since the last pass. A failure is tried again with the next pass.
+    /// Handles the events since the last pass. What fails for a passing reason is tried again with the next pass.
     async fn relay_pass(&self, session_id: &str, progress: &mut Progress) -> Result<Pass> {
         let mut any = false;
         loop {
@@ -139,21 +175,14 @@ impl Switchboard {
                     Ok(Step::NotYet) => return Ok(Pass::Blocked),
                     Ok(Step::Ended) => return Ok(Pass::Ended),
                     Err(error) => {
-                        progress.failures += 1;
-                        if progress.failures < MAX_FAILURES {
+                        if progress.try_again(&error, self.now(), self.timing.drain) {
                             return Err(error);
                         }
-                        tracing::warn!(
-                            %error,
-                            session_id,
-                            event_id = event.id,
-                            event_type = event.body.type_name(),
-                            "session event skipped"
-                        );
+                        self.give_up(session_id, event, &error).await;
                         progress.turn.skip(event);
                     }
                 }
-                progress.failures = 0;
+                progress.trouble = None;
                 progress.seen = event.seq;
                 // in the middle of a turn the mark stays, so a pod that takes over sees the whole turn
                 if !progress.turn.is_open() {
@@ -162,6 +191,32 @@ impl Switchboard {
                         .await?;
                 }
             }
+        }
+    }
+
+    /// An event is passed over; people learn that something is missing in the thread.
+    async fn give_up(&self, session_id: &str, event: &SessionEvent, error: &Error) {
+        tracing::error!(
+            %error,
+            session_id,
+            event_id = event.id,
+            event_type = event.body.type_name(),
+            "session event given up"
+        );
+        // a thread deleted by people stays deleted: a note would show it again
+        if matches!(error, Error::Platform(PlatformError::MessageGone)) {
+            return;
+        }
+        let Ok(Some(entry)) = self.store.session_entry(session_id).await else {
+            return;
+        };
+        if let Some(root_id) = &entry.root_id {
+            let note = format!(
+                "⚠️ Something the agent did could not be shown here: {}. Session `{session_id}` in Switchboard’s web \
+                 interface has all of it.",
+                error.reason()
+            );
+            self.note(&entry.channel(), root_id, &note).await;
         }
     }
 

@@ -20,6 +20,7 @@ use tokio::sync::{Notify, broadcast::error::RecvError};
 use tokio_util::sync::CancellationToken;
 
 use crate::{error::Result, store::sessions::Renewal, switchboard::Switchboard};
+pub use events::GIVE_UP_AFTER;
 use events::Relayed;
 
 /// The sessions this pod follows.

@@ -65,6 +65,7 @@ impl ChannelPlatform for World {
         channel: &ChannelRef,
         content: &Outbound,
     ) -> PlatformResult<PostedThread> {
+        self.try_post(None, content)?;
         let post = self.posted(&channel.channel_id, None, content);
         Ok(PostedThread {
             url: url(&post.id, &post.id),
@@ -78,6 +79,7 @@ impl ChannelPlatform for World {
         root_id: &str,
         content: &Outbound,
     ) -> PlatformResult<String> {
+        self.try_post(Some(root_id), content)?;
         if matches!(content, Outbound::Text { text, .. } if self.refuses(text)) {
             return Err(PlatformError::failed("the platform does not answer"));
         }
@@ -87,10 +89,11 @@ impl ChannelPlatform for World {
     async fn update(
         &self,
         _channel: &ChannelRef,
-        _root_id: &str,
+        root_id: &str,
         message_id: &str,
         content: &Outbound,
     ) -> PlatformResult<()> {
+        self.try_post(Some(root_id), content)?;
         self.changed(message_id, content)
             .then_some(())
             .ok_or(PlatformError::MessageGone)

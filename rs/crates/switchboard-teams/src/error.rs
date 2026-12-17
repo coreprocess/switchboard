@@ -39,6 +39,16 @@ impl Error {
         clip(&text, MAX_REASON_CHARS)
     }
 
+    /// The same step may work later: a service or the database did not answer.
+    pub const fn is_passing(&self) -> bool {
+        matches!(
+            self,
+            Self::Platform(PlatformError::Failed(_))
+                | Self::Session(switchboard_core::Error::Internal(_))
+                | Self::Database(_)
+        )
+    }
+
     /// The session took no events any more: archived, terminated or deleted.
     pub const fn session_took_nothing(&self) -> bool {
         matches!(

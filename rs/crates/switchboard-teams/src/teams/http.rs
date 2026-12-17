@@ -53,8 +53,22 @@ pub fn call_failed(service: &str, error: reqwest::Error) -> PlatformError {
     PlatformError::Failed(format!("{service}: {}", error.without_url()))
 }
 
+/// What a status that is no success means. Sign-in, permissions and limits can be back in order later; what else the
+/// service refuses about a request stays refused.
 pub fn refused(service: &str, status: StatusCode) -> PlatformError {
-    PlatformError::Failed(format!("{service}: HTTP {}", status.as_u16()))
+    let text = format!("{service}: HTTP {}", status.as_u16());
+    let may_pass = matches!(
+        status,
+        StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::REQUEST_TIMEOUT
+            | StatusCode::PRECONDITION_FAILED
+            | StatusCode::TOO_MANY_REQUESTS
+    );
+    if status.is_client_error() && !may_pass {
+        return PlatformError::Rejected(text);
+    }
+    PlatformError::Failed(text)
 }
 
 /// Reads a body of at most `max_bytes`.
@@ -79,4 +93,23 @@ pub async fn read_limited(
         data.extend_from_slice(&chunk);
     }
     Ok(Fetched { data, media_type })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_some_refusals_last() {
+        for status in [400, 404, 413] {
+            let status = StatusCode::from_u16(status).expect("a status");
+            let error = refused("Teams", status);
+            assert!(matches!(error, PlatformError::Rejected(_)), "{status}");
+        }
+        for status in [401, 403, 408, 412, 429, 500, 502, 503, 504] {
+            let status = StatusCode::from_u16(status).expect("a status");
+            let error = refused("Teams", status);
+            assert!(matches!(error, PlatformError::Failed(_)), "{status}");
+        }
+    }
 }

@@ -154,7 +154,10 @@ impl Switchboard {
             EventBody::Error { error } => {
                 tracing::info!(session_id, kind = ?error.kind, retrying = error.retrying, "session error");
                 if error.kind == SessionErrorKind::McpAuthenticationFailed {
-                    self.credential_notice(session_id).await?;
+                    // only a notice: the session's answers do not wait for it, and the next error tries again
+                    if let Err(error) = self.credential_notice(session_id).await {
+                        tracing::warn!(%error, session_id, "credential notice not posted");
+                    }
                 }
             }
             _ => {}

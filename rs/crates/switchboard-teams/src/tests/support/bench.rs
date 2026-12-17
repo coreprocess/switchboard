@@ -11,13 +11,13 @@ use super::{
     database::TestDatabase,
     eventually, init_log, jane,
     sessions::FakeSessions,
-    world::{Post, World},
+    world::{Outage, Post, World},
 };
 use crate::{
     attachments::IncomingAttachment,
     cards::{CardClick, ClickAnswer},
     conversations::PersonMessage,
-    platform::ChannelPlatform,
+    platform::{ChannelPlatform, PlatformError},
     store::{Store, bindings::Binding, conversations::Conversation, jobs::Job},
     switchboard::{Parts, Switchboard, Timing},
     text::Person,
@@ -228,6 +228,25 @@ impl Bench {
         self.world.person_posted(post.clone());
         self.deliver(pod, &post, said.attachments).await;
         post.root_id
+    }
+
+    /// A person starts a thread in which nothing that begins like this can be posted.
+    pub async fn say_during_outage(
+        &self,
+        text: &str,
+        beginning: &'static str,
+        error: PlatformError,
+    ) -> String {
+        let post = self.person_post(None, text, &jane());
+        self.world.person_posted(post.clone());
+        self.world.set_outage(Some(Outage {
+            root_id: Some(post.id.clone()),
+            beginning,
+            error,
+        }));
+        self.deliver(0, &post, Vec::new()).await;
+        eventually("a failed post", async || self.world.failed_posts() > 0).await;
+        post.id
     }
 
     pub async fn say(&self, text: &str) -> String {

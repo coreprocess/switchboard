@@ -14,7 +14,7 @@ pub use delivery::{PersonMessage, SessionMessage};
 
 use crate::{
     cards::render::card_text,
-    error::Result,
+    error::{Error, Result},
     platform::{ChannelRef, Mention, Outbound, PlatformResult, ThreadMessage},
     store::{
         bindings::Binding,
@@ -123,7 +123,7 @@ impl Switchboard {
     ) -> Result<String> {
         let message_id = self.platform.reply(channel, root_id, content).await?;
         self.arrived(channel, root_id, &message_id, content, posting)
-            .await?;
+            .await;
         Ok(message_id)
     }
 
@@ -140,9 +140,12 @@ impl Switchboard {
             .update(channel, root_id, message_id, content)
             .await?;
         self.arrived(channel, root_id, message_id, content, posting)
-            .await
+            .await;
+        Ok(())
     }
 
+    /// The message is in the thread. What cannot be recorded about it is logged only: an error would have the
+    /// message posted again.
     async fn arrived(
         &self,
         channel: &ChannelRef,
@@ -150,14 +153,18 @@ impl Switchboard {
         message_id: &str,
         content: &Outbound,
         posting: Posting<'_>,
-    ) -> Result<()> {
-        self.record_post(channel, root_id, message_id, posting)
-            .await?;
+    ) {
         let now = self.now();
-        if posting.kind != PostKind::Note {
-            self.store
-                .touch_conversation(&channel.channel_id, root_id, now)
+        let recorded = async {
+            self.record_post(channel, root_id, message_id, posting)
                 .await?;
+            if posting.kind != PostKind::Note {
+                self.touch(&channel.channel_id, root_id).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = recorded.await {
+            tracing::warn!(%error, channel_id = channel.channel_id, message_id, "post not recorded");
         }
         let text = match content {
             Outbound::Text { text, .. } => text.clone(),
@@ -177,7 +184,6 @@ impl Switchboard {
             },
         )
         .await;
-        Ok(())
     }
 
     pub async fn record_post(

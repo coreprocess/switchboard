@@ -8,7 +8,9 @@ use std::{
 
 use time::OffsetDateTime;
 
-use crate::platform::{CardJson, Fetched, ImageRef, Mention, Outbound};
+use crate::platform::{
+    CardJson, Fetched, ImageRef, Mention, Outbound, PlatformError, PlatformResult,
+};
 
 #[derive(Debug, Clone)]
 pub struct Post {
@@ -51,6 +53,16 @@ pub enum Reading {
     Down,
 }
 
+/// While set, posts and changes of posts fail.
+#[derive(Debug, Clone)]
+pub struct Outage {
+    /// In this thread only, if one is named.
+    pub root_id: Option<String>,
+    /// Only those that begin like this.
+    pub beginning: &'static str,
+    pub error: PlatformError,
+}
+
 pub struct World {
     posts: Mutex<Vec<Post>>,
     pub images: Mutex<HashMap<String, Fetched>>,
@@ -59,6 +71,9 @@ pub struct World {
     reads: Mutex<usize>,
     /// A reply that begins like this is refused, once.
     refused_reply: Mutex<Option<String>>,
+    outage: Mutex<Option<Outage>>,
+    /// How many posts failed because of an outage.
+    failed_posts: Mutex<usize>,
     next_id: Mutex<u64>,
     clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
 }
@@ -71,6 +86,8 @@ impl World {
             reading: Mutex::default(),
             reads: Mutex::default(),
             refused_reply: Mutex::default(),
+            outage: Mutex::default(),
+            failed_posts: Mutex::default(),
             next_id: Mutex::new(1_793_400_000_000),
             clock: Box::new(clock),
         }
@@ -107,6 +124,30 @@ impl World {
 
     pub fn refuse_reply(&self, beginning: &str) {
         *self.refused_reply.lock().expect("no poison") = Some(beginning.to_owned());
+    }
+
+    pub fn set_outage(&self, outage: Option<Outage>) {
+        *self.outage.lock().expect("no poison") = outage;
+    }
+
+    pub fn failed_posts(&self) -> usize {
+        *self.failed_posts.lock().expect("no poison")
+    }
+
+    /// Fails during an outage that concerns this post; a new thread has no root.
+    pub fn try_post(&self, root_id: Option<&str>, content: &Outbound) -> PlatformResult<()> {
+        let outage = self.outage.lock().expect("no poison").clone();
+        let Some(outage) = outage else { return Ok(()) };
+        let text = match content {
+            Outbound::Text { text, .. } => text.as_str(),
+            Outbound::Card(_) => "",
+        };
+        let elsewhere = outage.root_id.is_some() && outage.root_id.as_deref() != root_id;
+        if elsewhere || !text.starts_with(outage.beginning) {
+            return Ok(());
+        }
+        *self.failed_posts.lock().expect("no poison") += 1;
+        Err(outage.error)
     }
 
     /// Whether this reply is the one to refuse.

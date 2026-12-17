@@ -123,6 +123,15 @@ impl Store {
             .await
     }
 
+    /// The session that carries out a run.
+    pub async fn run_session(&self, run: &RunRef) -> sqlx::Result<Option<SessionEntry>> {
+        sqlx::query_as("select * from teams_sessions where job_id = $1 and run_key = $2")
+            .bind(&run.job_id)
+            .bind(&run.run_key)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
     pub async fn thread_sessions(
         &self,
         channel_id: &str,

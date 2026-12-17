@@ -1,5 +1,7 @@
 //! Half-done work, ends nobody noticed, and turns that end in other ways.
 
+use std::time::Duration;
+
 use serde_json::json;
 use switchboard_core::event::StopReason;
 
@@ -9,6 +11,8 @@ use super::support::{
     eventually, settle,
 };
 use crate::{
+    platform::PlatformError,
+    relay::GIVE_UP_AFTER,
     sessions::{WORKING_TEXT, end_notice},
     store::sessions::SessionState,
 };
@@ -152,5 +156,70 @@ async fn people_learn_why_a_turn_failed() {
             .iter()
             .any(|text| text == WORKING_TEXT)
     );
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_waits_until_teams_can_be_reached() {
+    let bench = bench(Options::default()).await;
+    let error = PlatformError::failed("Teams: HTTP 503");
+    let root = bench.say_during_outage("first", "", error).await;
+    let elsewhere = bench.answered("another thread goes on").await;
+    eventually("several attempts", async || bench.world.failed_posts() >= 5).await;
+    assert!(bench.world.shown(&root).is_empty());
+    bench.world.set_outage(None);
+    bench.shows(&root, "Echo: first").await;
+    bench.reply(&root, "second").await;
+    bench.shows(&root, "Echo: second").await;
+    settle().await;
+    assert_eq!(bench.world.shown(&root), ["Echo: first", "Echo: second"]);
+    assert_eq!(
+        bench.world.shown(&elsewhere),
+        ["Echo: another thread goes on"]
+    );
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_given_up_after_hours() {
+    let bench = bench(Options::default()).await;
+    let error = PlatformError::failed("Teams: HTTP 503");
+    let root = bench.say_during_outage("first", "Echo: first", error).await;
+    settle().await;
+    bench.advance(GIVE_UP_AFTER + Duration::from_secs(60));
+    eventually("people learn of it", async || {
+        bench.world.shown(&root).iter().any(|text| {
+            text.starts_with("⚠️ Something the agent did could not be shown here: Teams: HTTP 503.")
+        })
+    })
+    .await;
+    bench.reply(&root, "second").await;
+    bench.shows(&root, "Echo: second").await;
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_teams_rejects_is_given_up_at_once() {
+    let bench = bench(Options::default()).await;
+    let error = PlatformError::Rejected("Teams: HTTP 413".to_owned());
+    let root = bench.say_during_outage("first", "Echo: first", error).await;
+    bench.reply(&root, "second").await;
+    bench.shows(&root, "Echo: second").await;
+    assert_eq!(bench.world.failed_posts(), 1);
+    let notes = bench.world.shown(&root);
+    let notes = notes.iter().filter(|text| text.contains("HTTP 413"));
+    assert_eq!(notes.count(), 1);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_thread_is_given_up_in_silence() {
+    let bench = bench(Options::default()).await;
+    let root = bench
+        .say_during_outage("first", "", PlatformError::MessageGone)
+        .await;
+    bench.rests(&root).await;
+    let shown = bench.world.shown(&root);
+    assert!(shown.is_empty(), "nothing is posted: {shown:?}");
     bench.stop().await;
 }

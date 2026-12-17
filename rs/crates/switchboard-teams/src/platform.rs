@@ -125,6 +125,10 @@ pub enum PlatformError {
     InvalidCursor,
     #[error("the content is larger than allowed")]
     TooLarge,
+    /// The platform refused the call for a reason that lasts: the same call would be refused again.
+    #[error("{0}")]
+    Rejected(String),
+    /// Anything else; the same call may work later.
     #[error("{0}")]
     Failed(String),
 }

@@ -2,7 +2,7 @@
 
 use time::OffsetDateTime;
 
-use super::{Store, text_enum};
+use super::{Store, sessions::RunRef, text_enum};
 use crate::platform::ChannelRef;
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -54,6 +54,22 @@ pub struct JobRun {
     pub ended_at: Option<OffsetDateTime>,
     /// The start of the run's final answer.
     pub final_message: Option<String>,
+}
+
+impl JobRun {
+    pub fn key(&self) -> RunRef {
+        RunRef {
+            job_id: self.job_id.clone(),
+            run_key: self.run_key.clone(),
+        }
+    }
+
+    pub fn channel(&self) -> ChannelRef {
+        ChannelRef {
+            team_id: self.team_id.clone(),
+            channel_id: self.channel_id.clone(),
+        }
+    }
 }
 
 /// How a run ended.
@@ -213,7 +229,8 @@ impl Store {
         Ok(())
     }
 
-    /// Ends a run and frees its job; `false` when the run had ended before, so one caller handles the end.
+    /// Ends a run and frees its job; `false` when the run had ended before, so one caller handles the end. That a
+    /// run failed is still to be told.
     pub async fn finish_run(
         &self,
         job_id: &str,
@@ -223,7 +240,8 @@ impl Store {
     ) -> sqlx::Result<bool> {
         let mut transaction = self.pool.begin().await?;
         let finished = sqlx::query(
-            "update teams_job_runs set status = $3, reason = $4, final_message = $5, ended_at = $6
+            "update teams_job_runs set
+                 status = $3, reason = $4, final_message = $5, ended_at = $6, untold = $3 = 'failed'
              where job_id = $1 and run_key = $2 and status = 'running'",
         )
         .bind(job_id)
@@ -243,6 +261,63 @@ impl Store {
         .await?;
         transaction.commit().await?;
         Ok(finished.rows_affected() == 1)
+    }
+
+    /// Failed runs the channel has not heard of, unless a pod is telling it.
+    pub async fn untold_runs(&self, now: OffsetDateTime) -> sqlx::Result<Vec<JobRun>> {
+        sqlx::query_as(
+            "select * from teams_job_runs
+             where untold and (telling_until is null or telling_until <= $1) order by ended_at",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Takes the right to tell the channel that the run failed; `None` when that was done or another pod does it.
+    pub async fn claim_telling(
+        &self,
+        run: &RunRef,
+        now: OffsetDateTime,
+        until: OffsetDateTime,
+    ) -> sqlx::Result<Option<JobRun>> {
+        sqlx::query_as(
+            "update teams_job_runs set telling_until = $4
+             where job_id = $1 and run_key = $2 and untold and (telling_until is null or telling_until <= $3)
+             returning *",
+        )
+        .bind(&run.job_id)
+        .bind(&run.run_key)
+        .bind(now)
+        .bind(until)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Telling the channel did not work; the next attempt comes at `next`.
+    pub async fn put_off_telling(&self, run: &RunRef, next: OffsetDateTime) -> sqlx::Result<()> {
+        sqlx::query(
+            "update teams_job_runs set telling_until = $3 where job_id = $1 and run_key = $2",
+        )
+        .bind(&run.job_id)
+        .bind(&run.run_key)
+        .bind(next)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The channel knows that the run failed.
+    pub async fn set_told(&self, run: &RunRef) -> sqlx::Result<()> {
+        sqlx::query(
+            "update teams_job_runs set untold = false, telling_until = null
+             where job_id = $1 and run_key = $2",
+        )
+        .bind(&run.job_id)
+        .bind(&run.run_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Keeps the latest runs of every job.

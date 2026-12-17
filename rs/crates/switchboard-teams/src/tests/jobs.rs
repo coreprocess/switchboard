@@ -8,16 +8,18 @@ use switchboard_core::{event::StopReason, session::SessionStatus};
 use super::{
     assert_matches,
     support::{
-        CHANNEL, CONVERSATION_DEPLOYMENT, JOB_DEPLOYMENT,
+        CHANNEL, CONVERSATION_DEPLOYMENT, FAST, JOB_DEPLOYMENT,
         agent::{Gate, Turn},
         bench::{Bench, Options, at, bench},
         eventually, settle,
+        world::Outage,
     },
 };
 use crate::{
     jobs::Started,
+    platform::PlatformError,
     store::{
-        jobs::{JobRun, RunStatus},
+        jobs::{JobRun, RunEnd, RunStatus},
         sessions::SessionState,
     },
 };
@@ -223,6 +225,108 @@ async fn a_failed_turn_moves_the_run_into_a_thread() {
     .await;
     assert_eq!(bench.world.own_threads("").len(), 1);
     bench.stop().await;
+}
+
+/// Two pods, while nothing can be posted.
+async fn cut_off_bench() -> Bench {
+    let bench = bench(Options {
+        pods: 2,
+        ..Options::default()
+    })
+    .await;
+    bench.add_job("0 3 * * *", false).await;
+    bench.world.set_outage(Some(Outage {
+        root_id: None,
+        beginning: "",
+        error: PlatformError::failed("Teams: HTTP 503"),
+    }));
+    bench
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_gets_its_thread_once_teams_can_be_reached() {
+    let bench = cut_off_bench().await;
+    bench.sessions.script(async |turn: Turn| {
+        if turn.text().contains("Run the hourly check.") {
+            return turn.stop(StopReason::RetriesExhausted);
+        }
+        turn.say("Trying again helped.");
+    });
+    let session_id = run(&bench).await;
+    ended(&bench, RunStatus::Failed).await;
+    eventually("a failed post", async || bench.world.failed_posts() > 0).await;
+    assert!(bench.world.own_threads("").is_empty());
+    bench.world.set_outage(None);
+    eventually("the thread", async || {
+        !bench
+            .world
+            .own_threads("⚠️ **A job run failed**")
+            .is_empty()
+    })
+    .await;
+    let root = bench.world.own_threads("")[0].id.clone();
+    bench.shows(&root, "Trying again helped.").await;
+    assert_eq!(bench.owner(&root).await, session_id);
+    // longer than the pause between two attempts
+    tokio::time::sleep(FAST.claim + Duration::from_secs(1)).await;
+    assert_eq!(bench.world.own_threads("").len(), 1);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_jobs_session_is_told_once_teams_can_be_reached() {
+    let bench = cut_off_bench().await;
+    bench
+        .sessions
+        .script(async |turn: Turn| turn.stop(StopReason::BudgetReached));
+    run(&bench).await;
+    ended(&bench, RunStatus::Failed).await;
+    eventually("a failed post", async || bench.world.failed_posts() > 0).await;
+    bench.world.set_outage(None);
+    eventually("the thread", async || {
+        !bench
+            .world
+            .own_threads("⚠️ **A job run failed**")
+            .is_empty()
+    })
+    .await;
+    let thread = bench.world.own_threads("").remove(0);
+    assert!(thread.text.contains("it reached its budget"));
+    settle().await;
+    assert_eq!(bench.world.own_threads("").len(), 1);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_is_told_by_one_pod() {
+    let bench = bench(Options {
+        pods: 2,
+        running: false,
+        ..Options::default()
+    })
+    .await;
+    let job = bench.add_job("0 3 * * *", false).await;
+    let store = &bench.sb().store;
+    let now = bench.clock.now();
+    assert!(store.claim_run(&job, "manual", now).await.expect("stored"));
+    let end = RunEnd {
+        status: RunStatus::Failed,
+        reason: Some("session not created: the deployment is archived"),
+        final_message: None,
+    };
+    let ended = store.finish_run(&job.job_id, "manual", end, now).await;
+    assert!(ended.expect("stored"));
+    for _ in 0..2 {
+        tokio::join!(bench.pods[0].run_due_jobs(), bench.pods[1].run_due_jobs());
+    }
+    assert_eq!(
+        bench
+            .world
+            .own_threads("⚠️ A job run could not start")
+            .len(),
+        1
+    );
+    assert_eq!(bench.world.own_threads("").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

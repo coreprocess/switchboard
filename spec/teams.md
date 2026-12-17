@@ -46,6 +46,7 @@ The two deployments may use different agents. If both should share memory (for e
 - **While a tool waits for a confirmation**, messages are accepted and wait behind it; the thread gets a hint that says so.
 - **While the session works**, the thread shows one "⏳ Working…" message, which the final answer replaces. `send_update` posts appear at once; the "working" message moves below them.
 - **Final answers** (the last `agent.message` of a turn that ends with `end_turn`) are posted into the thread, split into Teams-sized messages. An empty final text posts nothing.
+- **When Teams cannot be reached,** posts wait: Switchboard tries again with pauses that grow from 15 seconds to 5 minutes, for up to 6 hours, also after a restart. Other threads are not affected. What Teams rejects for good, or still does not take after that time, is given up: it is logged as an error, and the thread gets a note that names the session. A thread deleted in Teams gets no note.
 - **When the session ends** (terminated, deleted, budget reached, unrecoverable error), its cards close for good and the thread gets a notice: "The next message starts a new session." The next message starts a continuation (below). A thread deleted in Teams gets no notice, so it stays deleted.
 - **Messages deleted in Teams:** if someone deletes the "working…" message, the answer is posted as a new message; `update_card` on a deleted card reports that.
 - **No special threads:** threads from before the binding, very old threads, threads Switchboard posted itself and threads whose entry was deleted after the retention period are all handled the same way; the history always comes from Teams.
@@ -131,7 +132,7 @@ How agents use cards:
 - One run per job is active at a time: a tick during an active run is recorded as `skipped`. A run is active until its session ends its turn idle with `end_turn`, or ends.
 - A successful run stores its final message (up to 2 KB) and its session is archived at once.
 - **What limits a run:** the job deployment's budget limits cost and work. `JOB_MAX_RUNTIME_HOURS` (default 24, for the whole installation) only frees a job whose run got stuck on a technical level: a run that exceeds it is interrupted and fails with the reason `stuck`, and the job's next tick can start again. `status` shows when a running run started.
-- **Failure** (error, budget reached, terminated, refusal, stuck): Switchboard opens a thread with a failure note (start time, reason, session ID). A session that can still take messages becomes its owner and receives `[switchboard:job-failed]`; otherwise the next reply starts a continuation. If no session could be created at all, the note is a thread of its own in the channel.
+- **Failure** (error, budget reached, terminated, refusal, stuck): Switchboard opens a thread with a failure note (start time, reason, session ID). A session that can still take messages becomes its owner and receives `[switchboard:job-failed]`; otherwise the next reply starts a continuation. If no session could be created at all, the note is a thread of its own in the channel. When the thread cannot be posted, the failure stays noted with the run and one pod at a time tries again, for up to 6 hours.
 - The last 200 runs per job are kept; `status` shows the latest.
 
 ## Continuations: history from Teams
