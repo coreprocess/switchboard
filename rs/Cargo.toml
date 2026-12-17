@@ -26,11 +26,16 @@ async-trait = "0.1"
 axum = "0.8"
 axum-extra = { version = "0.12", features = ["typed-header"] }
 aes-gcm = "0.10"
+aws-lc-rs = "1"
 base64 = "0.22"
-croner = "4"
+croner = { version = "4", default-features = false, features = ["jiff"] }
 futures = "0.3"
 getrandom = "0.4"
 html2text = "0.16"
+htmd = "0.8"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Time zones only (with their data built in, since the container has none); moments are `time`'s.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jsonwebtoken = "9"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "query", "form", "http2", "charset", "rustls"] }
