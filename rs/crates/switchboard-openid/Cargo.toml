@@ -1,0 +1,20 @@
+[package]
+name = "switchboard-openid"
+description = "The signing keys of an OpenID provider, for checking the tokens it issues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

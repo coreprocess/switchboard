@@ -1,7 +1,7 @@
 /**
  * Builds the Teams app package (manifest.json + icons, zipped) for upload as a custom app.
  *
- *   node teams-app/build.ts --bot-id <app id> [--app-id <guid>] [--version 2.0.0] [--name Switchboard]
+ *   node teams-app/build.mjs --bot-id <app id> [--app-id <guid>] [--version 3.0.0] [--name Switchboard]
  *       [--short-description …] [--full-description …] [--developer-name …] [--website-url …]
  *       [--privacy-url …] [--terms-url …] [--out teams-app/build/switchboard.zip]
  */
@@ -18,13 +18,13 @@ const { values } = parseArgs({
     options: {
         'bot-id': { type: 'string' },
         'app-id': { type: 'string' },
-        version: { type: 'string', default: '2.0.0' },
+        version: { type: 'string', default: '3.0.0' },
         name: { type: 'string', default: 'Switchboard' },
-        'short-description': { type: 'string', default: 'Talk to Claude agents in this channel.' },
+        'short-description': { type: 'string', default: 'Talk to agents in this channel.' },
         'full-description': {
             type: 'string',
             default:
-                'Connects this channel to Claude agents. Every new post starts a conversation with the channel’s ' +
+                'Connects this channel to agents. Every new post starts a conversation with the channel’s ' +
                 'agent, replies in the thread reach the same session, and agents post updates and cards here. ' +
                 'Admins set the channel up with @Switchboard settings.',
         },
@@ -47,7 +47,7 @@ if (!GUID.test(appId)) {
     process.exit(2);
 }
 
-const placeholders: Record<string, string> = {
+const placeholders = {
     BOT_ID: botId,
     APP_ID: appId,
     VERSION: values.version,
@@ -61,7 +61,7 @@ const placeholders: Record<string, string> = {
 };
 const manifest = readFileSync(join(here, 'manifest.template.json'), 'utf8').replace(
     /\{\{([A-Z_]+)\}\}/g,
-    (_, key: string) => {
+    (_, key) => {
         const value = placeholders[key];
         if (value === undefined) throw new Error(`unknown placeholder ${key}`);
         return JSON.stringify(value).slice(1, -1);
@@ -70,9 +70,9 @@ const manifest = readFileSync(join(here, 'manifest.template.json'), 'utf8').repl
 JSON.parse(manifest);
 
 /** A minimal ZIP writer (stored entries): enough for a Teams package, no dependency. */
-const zip = (files: { name: string; data: Buffer }[]): Buffer => {
-    const locals: Buffer[] = [];
-    const centrals: Buffer[] = [];
+const zip = (files) => {
+    const locals = [];
+    const centrals = [];
     let offset = 0;
     for (const { name, data } of files) {
         const nameBytes = Buffer.from(name, 'utf8');

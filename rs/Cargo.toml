@@ -17,6 +17,7 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 switchboard-core = { path = "crates/switchboard-core" }
 switchboard-db = { path = "crates/switchboard-db" }
+switchboard-openid = { path = "crates/switchboard-openid" }
 switchboard-models = { path = "crates/switchboard-models" }
 switchboard-sandbox = { path = "crates/switchboard-sandbox" }
 switchboard-engine = { path = "crates/switchboard-engine" }
