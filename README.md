@@ -72,7 +72,7 @@ A budget needs to know what a model costs. Prices of common models are built in;
 
 ### 3. Sandboxes
 
-Create a sandbox group (`Microsoft.App/sandboxGroups`) **without a managed identity**: an identity of the group would be within reach of the agents' scripts. Turn the published image `ghcr.io/coreprocess/switchboard-sandbox` into a disk image of the group and set its ID as `SANDBOX_IMAGE_ID`; [dev/azure/sandbox-image.sh](dev/azure/sandbox-image.sh) shows the calls. The public `ubuntu` image lacks programs that the tools need.
+Create a sandbox group (`Microsoft.App/sandboxGroups`) **without a managed identity**: an identity of the group would be within reach of the agents' scripts. Turn the published image `ghcr.io/coreprocess/switchboard-sandbox` into a disk image of the group and set its ID as `SANDBOX_IMAGE_ID`; [dev/azure/sandbox-image.sh](dev/azure/sandbox-image.sh) does it (`IMAGE` names the image). The public `ubuntu` image lacks programs that the tools need.
 
 The sandboxes' egress proxies call `POST /hooks/egress` to put credentials into requests, so they must reach `EGRESS_HOOK_URL` over HTTPS. With `SANDBOX_VNET_CONNECTION` they reach it through your virtual network.
 
