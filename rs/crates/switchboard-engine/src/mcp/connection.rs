@@ -16,6 +16,7 @@ use switchboard_core::{
     sse::Parser,
     vault::{Credential, CredentialAuth},
 };
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::{CLIENT_NAME, McpError, McpHttp, describe};
@@ -43,6 +44,7 @@ pub(crate) struct McpTool {
     pub input_schema: Value,
 }
 
+/// What a request says about the session it belongs to; empty for the request that opens one.
 #[derive(Debug, Clone, Default)]
 struct Negotiated {
     session: Option<String>,
@@ -54,6 +56,8 @@ pub(crate) struct McpConnection {
     url: String,
     credential: Option<Credential>,
     negotiated: RwLock<Negotiated>,
+    /// Held while a lost session is replaced, so that parallel calls share the new one.
+    renewal: Mutex<()>,
     next_id: AtomicI64,
 }
 
@@ -81,41 +85,56 @@ impl McpHttp {
             url: url.to_owned(),
             credential,
             negotiated: RwLock::default(),
+            renewal: Mutex::default(),
             next_id: AtomicI64::new(1),
         };
-        connection.initialize().await?;
+        tokio::time::timeout(SETUP_TIMEOUT, connection.start_session())
+            .await
+            .map_err(|_| too_slow())??;
         Ok(connection)
     }
 }
 
 impl McpConnection {
-    async fn initialize(&self) -> Result<(), McpError> {
-        tokio::time::timeout(SETUP_TIMEOUT, self.start_session())
+    /// Replaces a session the server forgot, unless a parallel call has done so already.
+    async fn renew_session(&self, lost: &Negotiated) -> Result<(), McpError> {
+        let renewal = async {
+            let _renewal = self.renewal.lock().await;
+            if self.negotiated().session != lost.session {
+                return Ok(());
+            }
+            self.start_session().await
+        };
+        tokio::time::timeout(SETUP_TIMEOUT, renewal)
             .await
             .map_err(|_| too_slow())?
     }
 
+    /// Opens a session. Other requests see it once it is ready for them.
     async fn start_session(&self) -> Result<(), McpError> {
-        self.set_negotiated(Negotiated::default());
+        let none = Negotiated::default();
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
         });
         let id = self.next_id();
-        let response = self.post(&request(id, "initialize", params)).await?;
+        let response = self.post(&request(id, "initialize", params), &none).await?;
         let session = response
             .headers()
             .get(SESSION_HEADER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let result = self.read_answer(response, id).await?;
+        let result = self.read_answer(response, id, &none).await?;
         let version = result
             .get("protocolVersion")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        self.set_negotiated(Negotiated { session, version });
-        self.notify("notifications/initialized", json!({})).await
+        let negotiated = Negotiated { session, version };
+        let body = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+        self.post(&body, &negotiated).await?;
+        self.set_negotiated(negotiated);
+        Ok(())
     }
 
     pub async fn tools(&self) -> Result<Vec<McpTool>, McpError> {
@@ -166,13 +185,15 @@ impl McpConnection {
 
     /// Ends the session with the server; many servers hold memory for it.
     pub async fn close(&self) {
-        if self.negotiated().session.is_none() {
+        let negotiated = self.negotiated();
+        if negotiated.session.is_none() {
             return;
         }
         let Ok(token) = self.bearer(None).await else {
             return;
         };
-        let request = self.with_headers(self.client.http.delete(&self.url), token.as_deref());
+        let request = self.client.http.delete(&self.url);
+        let request = with_headers(request, token.as_deref(), &negotiated);
         if let Err(error) = request.timeout(Duration::from_secs(5)).send().await {
             tracing::debug!(error = describe(&error), "an MCP session was not closed");
         }
@@ -189,10 +210,12 @@ impl McpConnection {
         for _ in 0..2 {
             let id = self.next_id();
             let body = request(id, method, params.clone());
-            let answer = tokio::time::timeout(timeout, self.attempt(id, &body, account));
+            let negotiated = self.negotiated();
+            let attempt = self.attempt(id, &body, account, &negotiated);
+            let answer = tokio::time::timeout(timeout, attempt);
             match answer.await.map_err(|_| too_slow())?? {
                 Answer::Result(value) => return Ok(value),
-                Answer::SessionLost => self.initialize().await?,
+                Answer::SessionLost => self.renew_session(&negotiated).await?,
             }
         }
         Err(McpError::Failed(
@@ -205,28 +228,30 @@ impl McpConnection {
         id: i64,
         body: &Value,
         account: Option<&str>,
+        negotiated: &Negotiated,
     ) -> Result<Answer, McpError> {
-        let response = self.send(body, account).await?;
-        if response.status() == StatusCode::NOT_FOUND && self.negotiated().session.is_some() {
+        let response = self.send(body, account, negotiated).await?;
+        if response.status() == StatusCode::NOT_FOUND && negotiated.session.is_some() {
             return Ok(Answer::SessionLost);
         }
         let response = checked(response).await?;
-        self.read_answer(response, id).await.map(Answer::Result)
+        let result = self.read_answer(response, id, negotiated).await?;
+        Ok(Answer::Result(result))
     }
 
-    async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        let body = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        self.post(&body).await.map(drop)
-    }
-
-    async fn post(&self, body: &Value) -> Result<Response, McpError> {
-        checked(self.send(body, None).await?).await
+    async fn post(&self, body: &Value, negotiated: &Negotiated) -> Result<Response, McpError> {
+        checked(self.send(body, None, negotiated).await?).await
     }
 
     /// Sends a message; when the server refuses the access token, once more with a fresh one.
-    async fn send(&self, body: &Value, account: Option<&str>) -> Result<Response, McpError> {
+    async fn send(
+        &self,
+        body: &Value,
+        account: Option<&str>,
+        negotiated: &Negotiated,
+    ) -> Result<Response, McpError> {
         let token = self.bearer(account).await?;
-        let response = self.send_with(body, token.as_deref()).await?;
+        let response = self.send_with(body, token.as_deref(), negotiated).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
@@ -238,7 +263,7 @@ impl McpConnection {
         };
         let renewed = self.client.renewed_bearer(credential, account, &token);
         let token = renewed.await?;
-        let response = self.send_with(body, Some(&token)).await?;
+        let response = self.send_with(body, Some(&token), negotiated).await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(McpError::Unauthorized(format!(
                 "the server refuses the credential '{}'",
@@ -248,35 +273,22 @@ impl McpConnection {
         Ok(response)
     }
 
-    async fn send_with(&self, body: &Value, token: Option<&str>) -> Result<Response, McpError> {
+    async fn send_with(
+        &self,
+        body: &Value,
+        token: Option<&str>,
+        negotiated: &Negotiated,
+    ) -> Result<Response, McpError> {
         let request = self
             .client
             .http
             .post(&self.url)
             .json(body)
             .header(header::ACCEPT, "application/json, text/event-stream");
-        self.with_headers(request, token)
+        with_headers(request, token, negotiated)
             .send()
             .await
             .map_err(|error| McpError::Failed(describe(&error)))
-    }
-
-    fn with_headers(
-        &self,
-        mut request: reqwest::RequestBuilder,
-        token: Option<&str>,
-    ) -> reqwest::RequestBuilder {
-        let Negotiated { session, version } = self.negotiated();
-        if let Some(session) = session {
-            request = request.header(SESSION_HEADER, session);
-        }
-        if let Some(version) = version {
-            request = request.header(VERSION_HEADER, version);
-        }
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        request
     }
 
     async fn bearer(&self, account: Option<&str>) -> Result<Option<String>, McpError> {
@@ -287,7 +299,12 @@ impl McpConnection {
     }
 
     /// The answer to request `id`, out of a JSON body or an event stream.
-    async fn read_answer(&self, response: Response, id: i64) -> Result<Value, McpError> {
+    async fn read_answer(
+        &self,
+        response: Response,
+        id: i64,
+        negotiated: &Negotiated,
+    ) -> Result<Value, McpError> {
         let is_stream = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -310,13 +327,14 @@ impl McpConnection {
                 continue;
             }
             for event in events.push(&chunk) {
-                if let Some(result) = self.take_message(&event, id).await {
+                if let Some(result) = self.take_message(&event, id, negotiated).await {
                     return result;
                 }
             }
         }
         let text = String::from_utf8_lossy(&body);
-        self.take_message(&text, id).await.unwrap_or_else(|| {
+        let answer = self.take_message(&text, id, negotiated).await;
+        answer.unwrap_or_else(|| {
             Err(McpError::Failed(
                 "the server ended the connection without an answer".to_owned(),
             ))
@@ -325,11 +343,16 @@ impl McpConnection {
 
     /// Looks at a message of the server: the answer to request `id` is returned, the server's own requests are
     /// answered, everything else is passed over.
-    async fn take_message(&self, text: &str, id: i64) -> Option<Result<Value, McpError>> {
+    async fn take_message(
+        &self,
+        text: &str,
+        id: i64,
+        negotiated: &Negotiated,
+    ) -> Option<Result<Value, McpError>> {
         let message: Value = serde_json::from_str(text).ok()?;
         if let Some(method) = message.get("method").and_then(Value::as_str) {
             if let Some(request_id) = message.get("id") {
-                self.answer_server(request_id, method).await;
+                self.answer_server(request_id, method, negotiated).await;
             }
             return None;
         }
@@ -345,13 +368,13 @@ impl McpConnection {
         Some(Ok(message.get("result").cloned().unwrap_or(Value::Null)))
     }
 
-    async fn answer_server(&self, id: &Value, method: &str) {
+    async fn answer_server(&self, id: &Value, method: &str, negotiated: &Negotiated) {
         let body = if method == "ping" {
             json!({"jsonrpc": "2.0", "id": id, "result": {}})
         } else {
             json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "not supported"}})
         };
-        if let Err(error) = self.post(&body).await {
+        if let Err(error) = self.post(&body, negotiated).await {
             tracing::debug!(%error, "a request of an MCP server was not answered");
         }
     }
@@ -373,6 +396,23 @@ impl McpConnection {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = negotiated;
     }
+}
+
+fn with_headers(
+    mut request: reqwest::RequestBuilder,
+    token: Option<&str>,
+    negotiated: &Negotiated,
+) -> reqwest::RequestBuilder {
+    if let Some(session) = &negotiated.session {
+        request = request.header(SESSION_HEADER, session);
+    }
+    if let Some(version) = &negotiated.version {
+        request = request.header(VERSION_HEADER, version);
+    }
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    request
 }
 
 fn request(id: i64, method: &str, params: Value) -> Value {

@@ -138,6 +138,10 @@ async fn mcp(
     headers: HeaderMap,
     Json(message): Json<Value>,
 ) -> Response {
+    if message["method"] == "initialize" {
+        // long enough for parallel calls to come while a session is opened
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let mut server = server.lock().expect("no panic");
     if let Some(token) = &server.token {
         let given = headers
@@ -229,6 +233,8 @@ async fn tools_of_a_server_are_called_also_after_it_forgot_the_session() {
     let session = stage.begin(&deployment, "Go").await;
     assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
     assert_eq!(stage.messages(&session).await, ["one\ntwo"]);
+    let sessions = server.lock().expect("no panic").sessions;
+    assert_eq!(sessions, 2, "the parallel calls share the new session");
 
     // the pod still says goodbye to the server when the next message comes
     let asked = Instant::now();
