@@ -126,6 +126,17 @@ impl EnvironmentSpec {
                 "'{bad}' is not the name of a package"
             )));
         }
+        let has_packages = [apt, npm, pip].iter().any(|names| !names.is_empty());
+        if has_packages
+            && let Networking::Limited {
+                allow_package_managers: false,
+                ..
+            } = &self.config.networking
+        {
+            return Err(Error::invalid(
+                "the packages cannot be installed: allow the hosts of package managers",
+            ));
+        }
         if let Networking::Limited { allowed_hosts, .. } = &self.config.networking
             && let Some(bad) = allowed_hosts.iter().find(|host| !is_host_pattern(host))
         {

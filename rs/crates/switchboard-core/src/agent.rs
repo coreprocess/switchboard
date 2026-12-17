@@ -12,6 +12,9 @@ use crate::{Error, Result, Timestamp};
 /// The tools every agent toolset offers; they act inside the session's sandbox.
 pub const TOOLSET_TOOLS: [&str; 7] = ["bash", "read", "write", "edit", "glob", "grep", "web_fetch"];
 
+/// The tools Switchboard offers to agents that may bring in other agents or an advisor.
+pub const PLATFORM_TOOLS: [&str; 3] = ["start_subagent", "message_subagent", "consult_advisor"];
+
 const MAX_NAME_CHARS: usize = 128;
 const MAX_SYSTEM_CHARS: usize = 400_000;
 
@@ -217,6 +220,14 @@ pub struct Agent {
     pub archived_at: Option<Timestamp>,
 }
 
+/// Whether a custom tool may have this name: the built-in tools and those of MCP servers (`server__tool`) keep theirs.
+pub fn is_custom_tool_name(name: &str) -> bool {
+    is_tool_name(name)
+        && !name.contains("__")
+        && !TOOLSET_TOOLS.contains(&name)
+        && !PLATFORM_TOOLS.contains(&name)
+}
+
 /// Names of tools, MCP servers and the like: what every model provider accepts in a tool name.
 pub fn is_tool_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
@@ -316,10 +327,7 @@ impl AgentSpec {
                 Tool::Custom {
                     name, input_schema, ..
                 } => {
-                    if !is_tool_name(name)
-                        || name.contains("__")
-                        || TOOLSET_TOOLS.contains(&name.as_str())
-                    {
+                    if !is_custom_tool_name(name) {
                         return Err(Error::invalid(format!(
                             "'{name}' cannot be the name of a tool"
                         )));
@@ -398,7 +406,7 @@ mod tests {
 
     #[test]
     fn custom_tools_do_not_take_reserved_names() {
-        for name in ["bash", "logs__query", "with space", ""] {
+        for name in ["bash", "start_subagent", "logs__query", "with space", ""] {
             let agent = spec(json!({
                 "name": "a", "model": {"id": "m"},
                 "tools": [{"type": "custom", "name": name, "description": "", "input_schema": {"type": "object"}}],

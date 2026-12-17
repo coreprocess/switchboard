@@ -15,8 +15,10 @@ pub mod sandbox;
 pub mod service;
 pub mod session;
 pub mod skill;
+pub mod sse;
 pub mod text;
 pub mod timestamp;
+pub mod tool_input;
 pub mod vault;
 
 pub use error::{Error, Result};
