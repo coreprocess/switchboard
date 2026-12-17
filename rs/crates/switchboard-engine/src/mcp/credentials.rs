@@ -1,0 +1,90 @@
+//! Access tokens for MCP servers, refreshed when their time is over.
+
+use std::time::Duration;
+
+use switchboard_core::{Timestamp, vault::Credential};
+use switchboard_db::credentials::{OauthSecret, Secret};
+use time::OffsetDateTime;
+
+use super::{McpError, McpHttp, oauth::RefreshError};
+
+/// A token that ends within this time is refreshed first.
+const MARGIN: Duration = Duration::from_secs(90);
+
+impl McpHttp {
+    /// A token that is valid now.
+    pub(super) async fn bearer(&self, credential: &Credential) -> Result<String, McpError> {
+        match self.secret(credential).await? {
+            Secret::Token { token } => Ok(token),
+            Secret::Oauth(oauth) if is_fresh(&oauth) => Ok(oauth.access_token),
+            Secret::Oauth(oauth) => self.refreshed(credential, &oauth.access_token).await,
+        }
+    }
+
+    /// Another token than the one a server has just refused.
+    pub(super) async fn renewed_bearer(
+        &self,
+        credential: &Credential,
+        refused: &str,
+    ) -> Result<String, McpError> {
+        match self.secret(credential).await? {
+            Secret::Token { .. } => {
+                Err(needs_attention(credential, "the server refuses the token"))
+            }
+            Secret::Oauth(_) => self.refreshed(credential, refused).await,
+        }
+    }
+
+    async fn secret(&self, credential: &Credential) -> Result<Secret, McpError> {
+        self.db
+            .secret(&credential.id)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| needs_attention(credential, "nobody has signed in yet"))
+    }
+
+    /// Refreshes the tokens, unless someone else has done so since `old` was read.
+    async fn refreshed(&self, credential: &Credential, old: &str) -> Result<String, McpError> {
+        let mut locked = self
+            .db
+            .lock_credential(&credential.id)
+            .await
+            .map_err(failed)?;
+        let Some(Secret::Oauth(current)) = locked.secret.take() else {
+            return Err(needs_attention(credential, "nobody has signed in yet"));
+        };
+        if current.access_token != old && is_fresh(&current) {
+            return Ok(current.access_token);
+        }
+        match self.refresh(&current).await {
+            Ok(renewed) => {
+                let token = renewed.access_token.clone();
+                locked.secret = Some(Secret::Oauth(renewed));
+                locked.store().await.map_err(failed)?;
+                Ok(token)
+            }
+            Err(RefreshError::Refused(reason)) => {
+                locked.fail(&reason).await.map_err(failed)?;
+                Err(needs_attention(credential, &reason))
+            }
+            Err(RefreshError::Failed(reason)) => Err(McpError::Failed(reason)),
+        }
+    }
+}
+
+fn is_fresh(oauth: &OauthSecret) -> bool {
+    oauth.expires_at.is_none_or(|end| {
+        OffsetDateTime::from(end) - OffsetDateTime::from(Timestamp::now()) > MARGIN
+    })
+}
+
+fn needs_attention(credential: &Credential, reason: &str) -> McpError {
+    McpError::Unauthorized(format!(
+        "the credential '{}' has to be renewed by an admin: {reason}",
+        credential.display_name
+    ))
+}
+
+fn failed(error: switchboard_core::Error) -> McpError {
+    McpError::Failed(error.to_string())
+}

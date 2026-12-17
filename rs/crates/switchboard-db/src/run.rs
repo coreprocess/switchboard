@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
     Error, Result,
@@ -279,6 +280,19 @@ impl Db {
         Ok(rows.into_iter().map(|(message,)| message.0).collect())
     }
 
+    /// What `Step::set_prefix` kept.
+    pub async fn prefix<T: DeserializeOwned>(&self, thread_id: &str) -> Result<Option<T>> {
+        let (prefix,): (Option<String>,) =
+            sqlx::query_as("select prefix::text from threads where id = $1")
+                .bind(thread_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(Error::internal)?;
+        prefix
+            .map(|text| serde_json::from_str(&text).map_err(Error::internal))
+            .transpose()
+    }
+
     /// Calls whose results are not part of the thread's transcript yet, in the model's order.
     pub async fn open_calls(&self, thread_id: &str) -> Result<Vec<ToolCall>> {
         let rows: Vec<CallRow> = sqlx::query_as(
@@ -310,6 +324,11 @@ impl Db {
             session_id: session_id.to_owned(),
         })
     }
+}
+
+/// Bound as text: sqlx sends other values as jsonb, which loses the order of keys.
+fn json_text<T: Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(Error::internal)
 }
 
 /// Changes of one step; nothing happens until `commit`.
@@ -423,11 +442,12 @@ impl Step {
     pub async fn append_message(&mut self, thread: &Thread, message: &Message) -> Result<()> {
         sqlx::query(
             "insert into transcript (thread_id, epoch, position, message)
-             select $1, $2, coalesce(max(position) + 1, 0), $3 from transcript where thread_id = $1 and epoch = $2",
+             select $1, $2, coalesce(max(position) + 1, 0), $3::json from transcript
+             where thread_id = $1 and epoch = $2",
         )
         .bind(&thread.id)
         .bind(thread.epoch)
-        .bind(Json(message))
+        .bind(json_text(message)?)
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
@@ -442,15 +462,32 @@ impl Step {
     ) -> Result<()> {
         thread.epoch += 1;
         thread.context_tokens = 0;
-        sqlx::query("update threads set epoch = $2, context_tokens = 0 where id = $1")
-            .bind(&thread.id)
-            .bind(thread.epoch)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(Error::internal)?;
+        sqlx::query(
+            "update threads set epoch = $2, context_tokens = 0, prefix = null where id = $1",
+        )
+        .bind(&thread.id)
+        .bind(thread.epoch)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(Error::internal)?;
         for message in messages {
             self.append_message(thread, message).await?;
         }
+        Ok(())
+    }
+
+    /// Keeps what precedes the thread's messages in every request, until the transcript starts anew.
+    pub async fn set_prefix<T: Serialize + Sync>(
+        &mut self,
+        thread: &Thread,
+        prefix: &T,
+    ) -> Result<()> {
+        sqlx::query("update threads set prefix = $2::json where id = $1")
+            .bind(&thread.id)
+            .bind(json_text(prefix)?)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -507,7 +544,7 @@ impl Step {
     }
 
     /// Adds the usage of one model request to the session.
-    pub async fn add_usage(&mut self, thread: &mut Thread, usage: &Usage) -> Result<()> {
+    pub async fn add_usage(&mut self, usage: &Usage) -> Result<()> {
         sqlx::query(
             "update sessions set input_tokens = input_tokens + $2,
                     cache_read_input_tokens = cache_read_input_tokens + $3,
@@ -524,10 +561,15 @@ impl Step {
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
-        thread.context_tokens = usage.context_tokens();
+        Ok(())
+    }
+
+    /// Remembers how large the thread's conversation is.
+    pub async fn set_context_tokens(&mut self, thread: &mut Thread, tokens: i64) -> Result<()> {
+        thread.context_tokens = tokens;
         sqlx::query("update threads set context_tokens = $2 where id = $1")
             .bind(&thread.id)
-            .bind(thread.context_tokens)
+            .bind(tokens)
             .execute(&mut *self.tx)
             .await
             .map_err(Error::internal)?;

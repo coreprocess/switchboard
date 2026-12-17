@@ -197,6 +197,9 @@ create table threads (
     epoch integer not null default 0,
     -- size of the conversation after the latest model request
     context_tokens bigint not null default 0,
+    -- the system prompt and the tools its model was given. Like the transcript it is json, not jsonb, which would
+    -- change the order of keys: models reject earlier reasoning when anything before it has changed
+    prefix json,
     created_at timestamptz not null default now()
 );
 create unique index threads_main on threads (session_id) where tool_call_id is null;
@@ -206,7 +209,7 @@ create table transcript (
     thread_id text not null references threads on delete cascade,
     epoch integer not null,
     position integer not null,
-    message jsonb not null,
+    message json not null,
     created_at timestamptz not null default now(),
     primary key (thread_id, epoch, position)
 );

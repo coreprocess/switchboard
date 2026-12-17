@@ -262,6 +262,17 @@ impl Db {
                 session.stop_reason.as_deref(),
                 Some(StopReason::RequiresAction { .. })
             );
+            if wanted.interrupt && !paused {
+                // nothing runs that could be interrupted; a message of the same request must not be stopped by it
+                sqlx::query(
+                    "update events set processed_at = now()
+                     where session_id = $1 and type = 'user.interrupt' and processed_at is null",
+                )
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(Error::internal)?;
+            }
             if wanted.starts(&mut tx, session_id, paused).await? {
                 sqlx::query(
                     "update sessions set status = 'running', stop_reason = null where id = $1",
@@ -278,16 +289,6 @@ impl Db {
                     true,
                 )
                 .await?;
-            } else if wanted.interrupt {
-                // nothing runs that could be interrupted
-                sqlx::query(
-                    "update events set processed_at = now()
-                     where session_id = $1 and type = 'user.interrupt' and processed_at is null",
-                )
-                .bind(session_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(Error::internal)?;
             }
         }
         log.close(&mut tx).await?;
