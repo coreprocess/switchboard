@@ -6,9 +6,9 @@ import {
     MessageBarTitle,
     makeStyles,
 } from '@fluentui/react-components';
+import { SignInEndedError } from '@this/switchboard-api/error.ts';
 import { type ReactNode, useContext } from 'react';
 import { SignInContext } from '../signin/SignInContext.ts';
-import { SignInEndedError } from '../signin/signIn.ts';
 
 const useStyles = makeStyles({
     body: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
@@ -30,6 +30,7 @@ export function ErrorMessage({ error, title, actions }: Props) {
     if (error === null || error === undefined) {
         return null;
     }
+    // leaving the page at once would lose what the person is writing, so they decide when to sign in again
     const isSignedOut = error instanceof SignInEndedError;
     return (
         <MessageBar intent="error" layout="multiline" role="alert">

@@ -21,6 +21,19 @@ export class ApiError extends Error {
     }
 }
 
+/** No request can be sent before the person signs in again. */
+export class SignInEndedError extends Error {
+    constructor() {
+        super('Your sign-in has ended.');
+        this.name = 'SignInEndedError';
+    }
+}
+
+/** Whether asking again cannot help. Everything else, like a lost network in any form, may pass. */
+export function isFinalError(error: unknown): boolean {
+    return error instanceof SignInEndedError || (error instanceof ApiError && error.isFinal);
+}
+
 function isErrorBody(body: unknown): body is ErrorBody {
     return (
         typeof body === 'object' &&

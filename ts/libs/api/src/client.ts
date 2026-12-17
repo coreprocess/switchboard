@@ -5,7 +5,7 @@ import { toApiError } from './error.ts';
 import type { paths } from './schema.gen.ts';
 
 export type ClientOptions = {
-    /** The token for the next request; nothing where nobody signs in. */
+    /** The token for the next request; nothing where nobody signs in. Throws `SignInEndedError` without a sign-in. */
     accessToken: () => Promise<string | undefined>;
 };
 

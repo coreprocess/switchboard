@@ -1,6 +1,6 @@
 // Follows a session over the event stream, across broken connections and the regular end of streams.
 
-import { ApiError } from './error.ts';
+import { isFinalError } from './error.ts';
 import { StreamParser } from './sse.ts';
 import type { SessionEvent, TextPreview } from './types.ts';
 
@@ -11,6 +11,9 @@ const LONGEST_PAUSE_MS = 30_000;
 
 export type Connection = 'connected' | 'lost';
 
+/** Waits before the next attempt; tests pass their own. */
+type Pause = (milliseconds: number, signal: AbortSignal) => Promise<void>;
+
 export type Follower = {
     afterSeq: number;
     signal: AbortSignal;
@@ -19,9 +22,28 @@ export type Follower = {
     onEvent: (event: SessionEvent) => void;
     onText: (text: TextPreview) => void;
     onConnection: (connection: Connection) => void;
-    /** Waits before the next attempt; tests pass their own. */
-    pause?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
+    pause?: Pause;
 };
+
+type Persistence = { signal: AbortSignal; onConnection: (connection: Connection) => void; pause?: Pause };
+
+/** Sends a request until it is answered. Throws when asking again cannot help, or when the signal ends it. */
+export async function untilAnswered<T>(request: () => Promise<T>, persistence: Persistence): Promise<T> {
+    const { signal, onConnection, pause = sleep } = persistence;
+    for (let failures = 1; ; failures++) {
+        try {
+            const answered = await request();
+            onConnection('connected');
+            return answered;
+        } catch (error) {
+            if (signal.aborted || isFinalError(error)) {
+                throw error;
+            }
+            onConnection('lost');
+        }
+        await pause(pauseAfter(failures), signal);
+    }
+}
 
 /** Runs until the signal ends it. Throws when the server refuses, for example because the session was deleted. */
 export async function followSession(follower: Follower): Promise<void> {
@@ -53,7 +75,7 @@ export async function followSession(follower: Follower): Promise<void> {
             if (signal.aborted) {
                 return;
             }
-            if (!isPassing(error)) {
+            if (isFinalError(error)) {
                 throw error;
             }
             onConnection('lost');
@@ -61,14 +83,13 @@ export async function followSession(follower: Follower): Promise<void> {
             connection.abort();
         }
         failures = hasReceived ? 0 : failures + 1;
-        await pause(Math.min(FIRST_PAUSE_MS * 2 ** Math.max(failures - 1, 0), LONGEST_PAUSE_MS), signal);
+        await pause(pauseAfter(failures), signal);
     }
 }
 
-/** A broken connection or a busy server; everything else will not get better by asking again. */
-function isPassing(error: unknown) {
-    const isNetwork = error instanceof TypeError || error instanceof DOMException;
-    return isNetwork || (error instanceof ApiError && !error.isFinal);
+/** Twice as long after every failure in a row. */
+function pauseAfter(failures: number) {
+    return Math.min(FIRST_PAUSE_MS * 2 ** Math.max(failures - 1, 0), LONGEST_PAUSE_MS);
 }
 
 async function* messages(response: Response, connection: AbortController) {

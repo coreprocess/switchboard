@@ -21,11 +21,3 @@ export async function startSignIn(config: SignInConfig): Promise<SignIn | undefi
     const { startEntraSignIn } = await import('./entra.ts');
     return startEntraSignIn(config);
 }
-
-/** Leaving the page now would lose what the person is writing, so they decide when to sign in again. */
-export class SignInEndedError extends Error {
-    constructor() {
-        super('Your sign-in has ended.');
-        this.name = 'SignInEndedError';
-    }
-}

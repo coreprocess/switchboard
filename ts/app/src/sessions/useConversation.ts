@@ -1,5 +1,5 @@
 import { answer } from '@this/switchboard-api/client.ts';
-import { type Connection, followSession } from '@this/switchboard-api/follow.ts';
+import { type Connection, followSession, untilAnswered } from '@this/switchboard-api/follow.ts';
 import type { SessionEvent, TextPreview } from '@this/switchboard-api/types.ts';
 import { useEffect, useState } from 'react';
 import { api, sessionStream } from '../api.ts';
@@ -47,9 +47,11 @@ type Change = (before: LiveConversation) => LiveConversation;
 
 async function follow(sessionId: string, signal: AbortSignal, change: (change: Change) => void) {
     let afterSeq = 0;
+    const onConnection = (connection: Connection) => change((before) => ({ ...before, connection }));
     while (!signal.aborted) {
         const params = { path: { id: sessionId }, query: { after_seq: afterSeq, limit: PAGE } };
-        const { data } = await answer(api.GET('/v1/sessions/{id}/events', { params, signal }));
+        const request = () => answer(api.GET('/v1/sessions/{id}/events', { params, signal }));
+        const { data } = await untilAnswered(request, { signal, onConnection });
         change((before) => ({ ...before, conversation: applyEvents(before.conversation, data) }));
         afterSeq = data.at(-1)?.seq ?? afterSeq;
         if (data.length < PAGE) {

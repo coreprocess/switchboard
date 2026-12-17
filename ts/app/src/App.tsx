@@ -1,19 +1,14 @@
 import { FluentProvider } from '@fluentui/react-components';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ApiError } from '@this/switchboard-api/error.ts';
+import { ApiError, isFinalError } from '@this/switchboard-api/error.ts';
 import { createBrowserRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { routes } from './routes.tsx';
 import { SignInGate } from './signin/SignInGate.tsx';
-import { SignInEndedError } from './signin/signIn.ts';
 import { useSystemTheme } from './theme.ts';
 import { Notifications } from './ui/notify.tsx';
 
 const ATTEMPTS = 3;
-
-function isWorthRetrying(error: Error) {
-    return !(error instanceof SignInEndedError) && !(error instanceof ApiError && error.isFinal);
-}
 
 function isConflict(error: Error) {
     return error instanceof ApiError && error.kind === 'conflict_error';
@@ -21,7 +16,7 @@ function isConflict(error: Error) {
 
 const queryClient: QueryClient = new QueryClient({
     defaultOptions: {
-        queries: { retry: (failures, error) => failures < ATTEMPTS - 1 && isWorthRetrying(error) },
+        queries: { retry: (failures, error) => failures < ATTEMPTS - 1 && !isFinalError(error) },
     },
     mutationCache: new MutationCache({
         // whoever changed something sees the result when the change is reported as done

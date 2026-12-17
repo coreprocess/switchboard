@@ -8,8 +8,9 @@ import {
     InteractionRequiredAuthError,
     PublicClientApplication,
 } from '@azure/msal-browser';
+import { SignInEndedError } from '@this/switchboard-api/error.ts';
 import type { SignInConfig } from '@this/switchboard-api/types.ts';
-import { type SignIn, SignInEndedError } from './signIn.ts';
+import type { SignIn } from './signIn.ts';
 
 type EntraConfig = Extract<SignInConfig, { type: 'entra' }>;
 
