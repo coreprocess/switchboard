@@ -1,0 +1,12 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        // Non-visual libraries see no DOM: WebWorker supplies the WHATWG globals they may use
+        // (fetch, Response, URL) without `document` or `window`, so the compiler keeps them
+        // free of anything visual.
+        "lib": ["ES2023", "WebWorker"],
+        "jsx": "react-jsx",
+        "types": []
+    }
+}

@@ -1,0 +1,106 @@
+import { Button } from '@fluentui/react-components';
+import { ArchiveRegular, PlayRegular } from '@fluentui/react-icons';
+import { useQuery } from '@tanstack/react-query';
+import { answer } from '@this/switchboard-api/client.ts';
+import type { Deployment } from '@this/switchboard-api/types.ts';
+import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router';
+import { api } from '../api.ts';
+import { deploymentQuery } from '../queries.ts';
+import { StartSessionDialog } from '../sessions/StartSessionDialog.tsx';
+import { useIsAdmin } from '../signin/SignInContext.ts';
+import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
+import { ConfirmButton } from '../ui/ConfirmButton.tsx';
+import { CopyableId } from '../ui/CopyableId.tsx';
+import { DefinitionEditor } from '../ui/DefinitionEditor.tsx';
+import { Loaded } from '../ui/Loaded.tsx';
+import { Moment } from '../ui/Moment.tsx';
+import { useNotify } from '../ui/notify.tsx';
+import { Page } from '../ui/Page.tsx';
+import { TextLink } from '../ui/TextLink.tsx';
+import { DeploymentFields } from './DeploymentFields.tsx';
+import { NEW_DEPLOYMENT, toForm, toSpec } from './deploymentForm.ts';
+
+const parent = { label: 'Deployments', to: '/deployments' };
+
+export function NewDeploymentPage() {
+    const navigate = useNavigate();
+    const notify = useNotify();
+    return (
+        <Page title="New deployment" parent={parent}>
+            <DefinitionEditor
+                start={NEW_DEPLOYMENT}
+                isNew
+                canEdit={useIsAdmin()}
+                save={(form) => answer(api.POST('/v1/deployments', { body: toSpec(form) }))}
+                onSaved={({ id, name }) => {
+                    notify(`Created ${name}`);
+                    navigate(`/deployments/${id}`);
+                }}
+            >
+                {(form, change) => <DeploymentFields form={form} onChange={change} />}
+            </DefinitionEditor>
+        </Page>
+    );
+}
+
+function DeploymentView({ deployment }: { deployment: Deployment }) {
+    const navigate = useNavigate();
+    const notify = useNotify();
+    const isAdmin = useIsAdmin();
+    const [isStarting, setIsStarting] = useState(false);
+    const canEdit = isAdmin && !deployment.archived_at;
+    const params = { path: { id: deployment.id } };
+    return (
+        <Page
+            title={deployment.name}
+            parent={parent}
+            about={
+                <>
+                    <ArchivedBadge archivedAt={deployment.archived_at} /> Saved <Moment time={deployment.updated_at} />{' '}
+                    · <TextLink to={`/sessions?deployment=${deployment.id}`}>Sessions</TextLink> ·{' '}
+                    <CopyableId id={deployment.id} />
+                </>
+            }
+            actions={
+                <>
+                    {!deployment.archived_at && (
+                        <Button appearance="primary" icon={<PlayRegular />} onClick={() => setIsStarting(true)}>
+                            Start session
+                        </Button>
+                    )}
+                    {canEdit && (
+                        <ConfirmButton
+                            label="Archive"
+                            icon={<ArchiveRegular />}
+                            question={`Archive the deployment “${deployment.name}”?`}
+                            consequence="No new session can be started from it. Sessions that exist go on."
+                            action={() => answer(api.POST('/v1/deployments/{id}/archive', { params }))}
+                            onDone={() => navigate(parent.to)}
+                        />
+                    )}
+                </>
+            }
+        >
+            <DefinitionEditor
+                start={toForm(deployment)}
+                isNew={false}
+                canEdit={canEdit}
+                save={(form) => answer(api.PUT('/v1/deployments/{id}', { params, body: toSpec(form) }))}
+                onSaved={({ name }) => notify(`Saved ${name}`)}
+            >
+                {(form, change) => <DeploymentFields form={form} onChange={change} />}
+            </DefinitionEditor>
+            {isStarting && <StartSessionDialog deploymentId={deployment.id} onClose={() => setIsStarting(false)} />}
+        </Page>
+    );
+}
+
+export function DeploymentPage() {
+    const { id = '' } = useParams();
+    return (
+        <Loaded query={useQuery(deploymentQuery(id))}>
+            {(deployment) => <DeploymentView key={deployment.id} deployment={deployment} />}
+        </Loaded>
+    );
+}

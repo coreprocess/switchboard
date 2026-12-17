@@ -1,0 +1,6 @@
+strictPeerDependencies: false
+packages:
+  - app
+  - libs/*
+  - tools/*
+  - e2e

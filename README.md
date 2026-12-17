@@ -188,6 +188,8 @@ cd rs && cargo fmt --all && cargo clippy --workspace --all-targets -- -D warning
 cd ts && pnpm lint && pnpm typecheck && pnpm test
 ```
 
+`pnpm e2e` in `ts/` runs the smoke tests in a browser. They need a server in open mode and the web app running; `WEB_URL` names its address. `pnpm dev` takes the server's address from `SERVER_URL` and its own port from `WEB_PORT`.
+
 [dev/azure/deploy.sh](dev/azure/deploy.sh) creates models and a sandbox group for development. [spec/architecture.md](spec/architecture.md) explains the parts and the decisions behind them.
 
 ## License
