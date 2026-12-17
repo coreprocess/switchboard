@@ -1,37 +1,27 @@
-# syntax=docker/dockerfile:1.7
+# The Switchboard server with the web app. Build with the repository as context:
+#   docker build -t switchboard .
+#
+# The versions match toolchain.env.
+FROM node:24.14.1-bookworm-slim AS web
+WORKDIR /src/ts
+RUN npm install --global pnpm@10.33.0
+COPY ts/pnpm-lock.yaml ./
+RUN pnpm fetch
+COPY ts ./
+RUN pnpm install --frozen-lockfile --offline && pnpm --filter @this/switchboard-app build
 
-FROM node:22.23.4-bookworm-slim AS base
-WORKDIR /app
-RUN corepack enable
-COPY package.json pnpm-lock.yaml ./
+FROM rust:1.98.0-bookworm AS server
+WORKDIR /src
+COPY db db
+COPY prompt prompt
+COPY rs rs
+RUN cd rs && cargo build --release --locked -p switchboard-server
 
-# Production dependencies only, installed from scratch.
-FROM base AS deps
-RUN pnpm install --prod --frozen-lockfile --ignore-scripts
-
-FROM base AS build
-RUN pnpm install --frozen-lockfile --ignore-scripts
-COPY tsconfig.json tsconfig.build.json ./
-COPY src ./src
-RUN pnpm build
-
-# Distroless: Node.js and its runtime libraries only, no shell or package manager.
-FROM gcr.io/distroless/nodejs22-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=server /src/rs/target/release/switchboard /usr/local/bin/switchboard
+COPY --from=web /src/ts/app/dist /srv/web
 ARG SWITCHBOARD_VERSION=dev
-LABEL org.opencontainers.image.source="https://github.com/coreprocess/switchboard" \
-      org.opencontainers.image.description="Connects Microsoft Teams channels to Claude Managed Agents" \
-      org.opencontainers.image.licenses="MIT"
-ENV NODE_ENV=production \
-    SWITCHBOARD_VERSION=${SWITCHBOARD_VERSION} \
-    TZ=UTC \
-    PORT=8080
-WORKDIR /app
-COPY --from=deps /app/package.json ./
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-# Switchboard's system prompt appendix, read at start (src/claude/templates.ts)
-COPY prompt ./prompt
-# numeric, so Kubernetes can verify runAsNonRoot (distroless' nonroot user)
+ENV SWITCHBOARD_VERSION=$SWITCHBOARD_VERSION LISTEN=0.0.0.0:8080 WEB_DIR=/srv/web
 USER 65532:65532
 EXPOSE 8080
-ENTRYPOINT ["/nodejs/bin/node", "/app/dist/index.js"]
+ENTRYPOINT ["/usr/local/bin/switchboard"]

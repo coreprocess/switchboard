@@ -7,7 +7,7 @@ description: Cuts a new `v<major>.<minor>.<patch>` tag on the switchboard reposi
 
 This project's version-tag rules are defined in [`PROJECT.md`](../../../PROJECT.md) → "Names" and "Conventions → Version tags". Tags are the source of truth for versions: `git describe --tags --candidates=100 --match='v[0-9]*' --abbrev=4` derives the version of any commit. No version file exists to bump; the release pipeline builds the version from the tag into the image (`SWITCHBOARD_VERSION`).
 
-A pushed tag **is** the release: `.github/workflows/release.yml` builds and publishes `ghcr.io/coreprocess/switchboard:<major>.<minor>.<patch>` and `:<major>.<minor>`. Projects then pick it up by changing the pinned image version in their infrastructure code.
+A pushed tag **is** the release: `.github/workflows/release.yml` builds and publishes `ghcr.io/coreprocess/switchboard` and `ghcr.io/coreprocess/switchboard-sandbox` with the tags `<major>.<minor>.<patch>` and `<major>.<minor>`. Projects then pick it up by changing the pinned image version in their infrastructure code.
 
 ## Format
 
@@ -18,9 +18,10 @@ Tags MUST match `^v[0-9]+\.[0-9]+\.[0-9]+$` — three numeric components, prefix
 Switchboard is consumed by deployments that pin an image version and by agents that call its tools and read its messages. Its public contract is:
 
 - **Configuration:** environment variable names, accepted values and defaults (`README.md` → Configuration).
-- **Tools:** the custom tools Switchboard adds to sessions: names, input parameters, and the shape of their results.
+- **HTTP API:** paths, fields and roles (`spec/openapi.json`).
+- **Tools:** the tools agents get (built-in and in Teams channels): names, input parameters, and the shape of their results; the paths in a sandbox.
 - **Message formats agents rely on:** the `[teams]` and `[switchboard:…]` header lines and the system prompt appendix.
-- **Endpoints:** the HTTP paths and their behaviour, the commands, the Teams app manifest's permissions.
+- **Teams:** the commands and the app manifest's permissions.
 
 ## Deciding the bump level
 
@@ -66,7 +67,7 @@ Once `v1.0.0` exists, use the standard table above without adjustment.
    git merge-base --is-ancestor "$COMMIT" main && echo "on main"
    ```
 
-2. Confirm CI passed for the target commit (both the `check` and `integration` jobs):
+2. Confirm CI passed for the target commit (all jobs):
 
    ```bash
    gh run list --commit "$(git rev-parse "$COMMIT")" --workflow CI --json conclusion,status
@@ -85,7 +86,7 @@ Once `v1.0.0` exists, use the standard table above without adjustment.
    git log --no-merges                                  # first release
    ```
 
-   Inspect individual diffs when needed: `git show <sha>`. For the contract, diff the documents directly: `git diff "$LAST_TAG"..HEAD -- README.md src/config/ src/mcp/tools.ts src/core/text.ts teams-app/manifest.template.json`.
+   Inspect individual diffs when needed: `git show <sha>`. For the contract, diff the documents directly: `git diff "$LAST_TAG"..HEAD -- README.md spec/ prompt/ rs/crates/switchboard-engine/src/tools rs/crates/switchboard-teams/src/tools teams-app/manifest.template.json`.
 
 5. Classify each commit using the semantic table; fall back to the type heuristic if unclear. Apply pre-1.0 mode if it applies.
 
@@ -123,7 +124,7 @@ Once `v1.0.0` exists, use the standard table above without adjustment.
     git push origin vX.Y.Z
     ```
 
-    Pushing the tag starts the release pipeline; the image appears at `ghcr.io/coreprocess/switchboard:X.Y.Z` when it succeeds.
+    Pushing the tag starts the release pipeline; the images appear in the GitHub Container Registry when it succeeds.
 
 ## Pre-tag checklist
 

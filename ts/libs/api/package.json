@@ -1,0 +1,19 @@
+{
+    "name": "@this/switchboard-api",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        "./*": "./src/*"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "openapi-fetch": "^0.17.0"
+    },
+    "devDependencies": {
+        "typescript": "7.0.2",
+        "vitest": "^4.1.9"
+    }
+}

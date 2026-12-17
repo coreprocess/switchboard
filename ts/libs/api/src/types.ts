@@ -1,0 +1,50 @@
+// Short names for the types of the HTTP API; all of them come from the generated schema.
+
+import type { components } from './schema.gen.ts';
+
+type Schemas = components['schemas'];
+
+export type Agent = Schemas['Agent'];
+export type AgentRef = Schemas['AgentRef'];
+export type AgentSpec = Schemas['AgentSpec'];
+export type ContentBlock = Schemas['ContentBlock'];
+export type Credential = Schemas['Credential'];
+export type CredentialAuth = Schemas['CredentialAuth'];
+export type CredentialSpec = Schemas['CredentialSpec'];
+export type Deployment = Schemas['Deployment'];
+export type DeploymentSpec = Schemas['DeploymentSpec'];
+export type Effort = Schemas['Effort'];
+export type EncodedFile = Schemas['EncodedFile'];
+export type Environment = Schemas['Environment'];
+export type EnvironmentSpec = Schemas['EnvironmentSpec'];
+export type ErrorKind = Schemas['ErrorKind'];
+export type Identity = Schemas['Identity'];
+export type IncomingEvent = Schemas['IncomingEvent'];
+export type Memory = Schemas['Memory'];
+export type MemoryAccess = Schemas['MemoryAccess'];
+export type MemoryActor = Schemas['MemoryActor'];
+export type MemoryStore = Schemas['MemoryStore'];
+export type MemoryStoreSpec = Schemas['MemoryStoreSpec'];
+export type MemoryVersion = Schemas['MemoryVersion'];
+export type ModelConfig = Schemas['ModelConfig'];
+export type ModelInfo = Schemas['ModelInfo'];
+export type Networking = Schemas['Networking'];
+export type Processing = Schemas['Processing'];
+export type Resource = Schemas['Resource'];
+export type Session = Schemas['Session'];
+export type SessionError = Schemas['SessionError'];
+export type SessionEvent = Schemas['SessionEvent'];
+export type SessionStart = Schemas['SessionStart'];
+export type SessionStatus = Schemas['SessionStatus'];
+export type SessionSummary = Schemas['SessionSummary'];
+export type SignInConfig = Schemas['SignInConfig'];
+export type Skill = Schemas['Skill'];
+export type SkillRef = Schemas['SkillRef'];
+export type Source = Schemas['Source'];
+export type StopReason = Schemas['StopReason'];
+export type TextPreview = Schemas['TextPreview'];
+export type Tool = Schemas['Tool'];
+export type ToolConfig = Schemas['ToolConfig'];
+export type ToolDefaults = Schemas['ToolDefaults'];
+export type Usage = Schemas['Usage'];
+export type Vault = Schemas['Vault'];

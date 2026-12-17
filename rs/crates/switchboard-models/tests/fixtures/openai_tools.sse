@@ -1,0 +1,111 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_01","object":"response","created_at":1797478719,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"incomplete_details":null,"instructions":"You are a puzzle solver.","max_output_tokens":6000,"max_tool_calls":null,"model":"gpt-6-sol","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"24h","reasoning":{"context":"all_turns","effort":"high","mode":"standard","summary":"detailed"},"safety_identifier":null,"service_tier":"auto","store":false,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Evaluates one arithmetic expression","name":"calc","output_schema":null,"parameters":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]},"strict":false}],"top_logprobs":0,"top_p":0.98,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":0}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_01","object":"response","created_at":1797478719,"status":"in_progress","access_programs":null,"background":false,"completed_at":null,"error":null,"frequency_penalty":0.0,"incomplete_details":null,"instructions":"You are a puzzle solver.","max_output_tokens":6000,"max_tool_calls":null,"model":"gpt-6-sol","moderation":null,"output":[],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"24h","reasoning":{"context":"all_turns","effort":"high","mode":"standard","summary":"detailed"},"safety_identifier":null,"service_tier":"auto","store":false,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Evaluates one arithmetic expression","name":"calc","output_schema":null,"parameters":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]},"strict":false}],"top_logprobs":0,"top_p":0.98,"truncation":"disabled","usage":null,"user":null,"metadata":{}},"sequence_number":1}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","item":{"id":"rs_01","type":"reasoning","content":[],"encrypted_content":"invented-reasoning-1","summary":[]},"output_index":0,"sequence_number":2}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"id":"rs_01","type":"reasoning","content":[],"encrypted_content":"invented-reasoning-2","summary":[]},"output_index":0,"sequence_number":3}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","item":{"id":"msg_01","type":"message","status":"in_progress","content":[],"phase":"commentary","role":"assistant"},"output_index":1,"sequence_number":4}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","content_index":0,"item_id":"msg_01","output_index":1,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""},"sequence_number":5}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":"I","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":6}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":"’ll","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":7}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" use","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":8}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" the","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":9}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" digit","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":10}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" constraints","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":11}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" to","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":12}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" find","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":13}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" the","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":14}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" candidates","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":15}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":",","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":16}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" then","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":17}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" check","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":18}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" each","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":19}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" one","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":20}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" for","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":21}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" divisibility","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":22}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":" by ","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":23}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","content_index":0,"delta":"7.","item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":24}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","content_index":0,"item_id":"msg_01","logprobs":[],"output_index":1,"sequence_number":25,"text":"I’ll use the digit constraints to find the candidates, then check each one for divisibility by 7."}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","content_index":0,"item_id":"msg_01","output_index":1,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"I’ll use the digit constraints to find the candidates, then check each one for divisibility by 7."},"sequence_number":26}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"id":"msg_01","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"I’ll use the digit constraints to find the candidates, then check each one for divisibility by 7."}],"phase":"commentary","role":"assistant"},"output_index":1,"sequence_number":27}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","item":{"id":"fc_01","type":"function_call","status":"in_progress","arguments":"","call_id":"call_01","name":"calc"},"output_index":2,"sequence_number":28}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","delta":"{\"expr\":\"4766 % 7\"}","item_id":"fc_01","output_index":2,"sequence_number":29}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","arguments":"{\"expr\":\"4766 % 7\"}","item_id":"fc_01","output_index":2,"sequence_number":30}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"id":"fc_01","type":"function_call","status":"completed","arguments":"{\"expr\":\"4766 % 7\"}","call_id":"call_01","name":"calc"},"output_index":2,"sequence_number":31}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","item":{"id":"fc_02","type":"function_call","status":"in_progress","arguments":"","call_id":"call_02","name":"calc"},"output_index":3,"sequence_number":32}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","delta":"{\"expr\":\"6764 % 7\"}","item_id":"fc_02","output_index":3,"sequence_number":33}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","arguments":"{\"expr\":\"6764 % 7\"}","item_id":"fc_02","output_index":3,"sequence_number":34}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"id":"fc_02","type":"function_call","status":"completed","arguments":"{\"expr\":\"6764 % 7\"}","call_id":"call_02","name":"calc"},"output_index":3,"sequence_number":35}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_01","object":"response","created_at":1797478719,"status":"completed","access_programs":null,"background":false,"completed_at":1797478722,"error":null,"frequency_penalty":0.0,"incomplete_details":null,"instructions":"You are a puzzle solver.","max_output_tokens":6000,"max_tool_calls":null,"model":"gpt-6-sol","moderation":null,"output":[{"id":"rs_01","type":"reasoning","content":[],"encrypted_content":"invented-reasoning-3","summary":[]},{"id":"msg_01","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"I’ll use the digit constraints to find the candidates, then check each one for divisibility by 7."}],"phase":"commentary","role":"assistant"},{"id":"fc_01","type":"function_call","status":"completed","arguments":"{\"expr\":\"4766 % 7\"}","call_id":"call_01","name":"calc"},{"id":"fc_02","type":"function_call","status":"completed","arguments":"{\"expr\":\"6764 % 7\"}","call_id":"call_02","name":"calc"}],"parallel_tool_calls":true,"presence_penalty":0.0,"previous_response_id":null,"prompt_cache_key":null,"prompt_cache_retention":"24h","reasoning":{"context":"all_turns","effort":"high","mode":"standard","summary":"detailed"},"safety_identifier":null,"service_tier":"default","store":false,"temperature":1.0,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tool_usage":{"image_gen":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"output_tokens_details":{"image_tokens":0,"text_tokens":0},"total_tokens":0},"web_search":{"num_requests":0}},"tools":[{"type":"function","description":"Evaluates one arithmetic expression","name":"calc","output_schema":null,"parameters":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]},"strict":false}],"top_logprobs":0,"top_p":0.98,"truncation":"disabled","usage":{"input_tokens":115,"input_tokens_details":{"cache_write_tokens":0,"cached_tokens":0},"output_tokens":254,"output_tokens_details":{"reasoning_tokens":169},"total_tokens":369},"user":null,"metadata":{}},"sequence_number":36}
+

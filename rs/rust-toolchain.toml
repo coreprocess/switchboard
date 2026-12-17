@@ -1,0 +1,5 @@
+# One toolchain for every machine; toolchain.env holds the same version.
+[toolchain]
+channel = "1.98.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

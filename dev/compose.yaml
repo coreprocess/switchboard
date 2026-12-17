@@ -1,0 +1,22 @@
+# The development database, reachable on localhost only. `docker compose -f dev/compose.yaml up -d --wait`
+name: switchboard-dev
+services:
+  postgres:
+    image: postgres:17
+    # A test that ends while it still connects holds up every "drop database" until this timeout.
+    command: ["postgres", "-c", "max_connections=300", "-c", "authentication_timeout=2s"]
+    environment:
+      POSTGRES_DB: switchboard
+      POSTGRES_USER: switchboard
+      POSTGRES_PASSWORD: switchboard
+    ports:
+      - "127.0.0.1:55440:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U switchboard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:
