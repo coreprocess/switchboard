@@ -150,7 +150,8 @@ impl Store {
         sqlx::query_as(
             "update teams_cards set
                  state = 'locked', locked_by = $3, locked_choice = $4, last_click_verb = $5, last_click_by = $3,
-                 last_click_aad = $6, last_click_at = $7, last_click_data = $8, revision = revision + 1
+                 last_click_aad = $6, last_click_at = $7, last_click_data = $8, undelivered = kind = 'confirmation',
+                 revision = revision + 1
              where card_id = $1 and revision = $2 and state = 'open'
              returning *",
         )
@@ -166,12 +167,19 @@ impl Store {
         .await
     }
 
-    /// Takes a lock back, because the click did not reach the session; `before` is the card without the click.
-    pub async fn unlock_card(&self, locked: &Card, before: &Card) -> sqlx::Result<()> {
+    /// Takes a lock back, because the click did not reach the session: the card is open again, or closed when nobody
+    /// waits for a decision. `before` is the card without the click.
+    pub async fn unlock_card(
+        &self,
+        locked: &Card,
+        before: &Card,
+        state: CardState,
+    ) -> sqlx::Result<()> {
         sqlx::query(
             "update teams_cards set
-                 state = 'open', locked_by = null, locked_choice = null, last_click_verb = $3, last_click_by = $4,
-                 last_click_aad = $5, last_click_at = $6, last_click_data = $7, revision = revision + 1
+                 state = $8, locked_by = null, locked_choice = null, last_click_verb = $3, last_click_by = $4,
+                 last_click_aad = $5, last_click_at = $6, last_click_data = $7, undelivered = false,
+                 revision = revision + 1
              where card_id = $1 and revision = $2 and state = 'locked'",
         )
         .bind(&locked.card_id)
@@ -181,9 +189,35 @@ impl Store {
         .bind(&before.last_click_aad)
         .bind(before.last_click_at)
         .bind(&before.last_click_data)
+        .bind(state.as_str())
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// The decision on a confirmation reached its session.
+    pub async fn set_decision_delivered(&self, card_id: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "update teams_cards set undelivered = false, revision = revision + 1
+             where card_id = $1 and undelivered",
+        )
+        .bind(card_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Confirmations decided before a moment whose session has not heard of it.
+    pub async fn undelivered_decisions(&self, before: OffsetDateTime) -> sqlx::Result<Vec<Card>> {
+        sqlx::query_as(
+            "select * from teams_cards as card
+             where undelivered and last_click_at <= $1
+               and exists (select from teams_sessions as session
+                           where session.session_id = card.session_id and session.state = 'active')",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// A confirmation decided outside Teams; `None` when it was decided here or never asked.
@@ -196,7 +230,7 @@ impl Store {
         sqlx::query_as(
             "update teams_cards set
                  state = 'locked', locked_choice = $2, locked_by = $3, revision = revision + 1
-             where card_id = $1 and kind = 'confirmation' and state = 'open'
+             where card_id = $1 and kind = 'confirmation' and state <> 'locked'
              returning *",
         )
         .bind(card_id)
@@ -214,6 +248,18 @@ impl Store {
         )
         .bind(session_id)
         .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Closes the confirmations of a session that nobody has decided.
+    pub async fn close_confirmations(&self, session_id: &str) -> sqlx::Result<Vec<Card>> {
+        sqlx::query_as(
+            "update teams_cards set state = 'closed', revision = revision + 1
+             where session_id = $1 and kind = 'confirmation' and state = 'open'
+             returning *",
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
         .await
     }
 

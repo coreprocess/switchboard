@@ -1,22 +1,26 @@
 //! Cards of agents and confirmations: the first click wins.
 
 use serde_json::{Value, json};
-use switchboard_core::event::Confirmation;
+use switchboard_core::{
+    event::{Confirmation, EventBody, IncomingEvent},
+    service::SessionService,
+};
 
 use super::{
     assert_matches,
     support::{
-        CHANNEL, USER,
+        CHANNEL, FAST, USER,
         agent::Turn,
         bench::{Bench, Options, bench, click, clicked},
-        channel, eventually,
+        channel, eventually, settle,
+        world::Post,
     },
 };
 use crate::{
     cards::render::{CONFIRMATION_DATA_KEY, VERB_ALLOW, VERB_DENY},
     platform::{ChannelPlatform, Outbound, PlatformError},
     sessions::end_notice,
-    store::cards::CardState,
+    store::cards::{CardState, Lock},
     text::Person,
 };
 
@@ -95,6 +99,25 @@ pub async fn thread_with_card(bench: &Bench) -> (String, String) {
     eventually("the card's ID", async || shown().await.is_some()).await;
     let card_id = shown().await.expect("just seen");
     (root, card_id)
+}
+
+/// A thread whose agent asks for a confirmation; its root and the card as it was shown.
+async fn thread_with_confirmation(bench: &Bench) -> (String, Post) {
+    let root = bench.say("delete the temp files").await;
+    eventually("the confirmation", async || {
+        let shown = bench.world.shown(&root);
+        shown
+            .iter()
+            .any(|text| text.contains("The agent asks to use a tool"))
+    })
+    .await;
+    (root, bench.card_post("The agent asks to use a tool"))
+}
+
+fn confirmation_id(post: &Post) -> String {
+    let shown = serde_json::to_value(&post.card).expect("JSON");
+    let id = shown["actions"][0]["data"][CONFIRMATION_DATA_KEY].as_str();
+    id.expect("an ID").to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -241,18 +264,8 @@ async fn a_thread_deleted_by_people_stays_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn people_confirm_a_tool_that_always_asks() {
     let bench = carded().await;
-    let root = bench.say("delete the temp files").await;
-    eventually("the confirmation", async || {
-        let shown = bench.world.shown(&root);
-        shown
-            .iter()
-            .any(|text| text.contains("The agent asks to use a tool"))
-    })
-    .await;
-    let post = bench.card_post("The agent asks to use a tool");
-    let shown = serde_json::to_value(&post.card).expect("JSON");
-    let data = shown["actions"][0]["data"].clone();
-    let confirmation_id = data[CONFIRMATION_DATA_KEY].as_str().expect("an ID");
+    let (root, post) = thread_with_confirmation(&bench).await;
+    let confirmation_id = confirmation_id(&post);
 
     // messages wait until people decide, and people learn that
     bench.reply(&root, "Can you hear me?").await;
@@ -263,12 +276,12 @@ async fn people_confirm_a_tool_that_always_asks() {
         )
         .await;
 
-    let mut allow = click(&post, confirmation_id, VERB_ALLOW, data.clone());
+    let mut allow = click(&post, &confirmation_id, VERB_ALLOW, json!({}));
     allow.by = Person {
         name: Some("Ada Admin".to_owned()),
         ..allow.by
     };
-    let deny = click(&post, confirmation_id, VERB_DENY, data.clone());
+    let deny = click(&post, &confirmation_id, VERB_DENY, json!({}));
     let first = bench.pods[0].click_confirmation(allow).await;
     assert!(clicked(&first.expect("handled")).contains("Approved by Ada Admin"));
     let second = bench.pods[1].click_confirmation(deny).await;
@@ -324,5 +337,110 @@ async fn a_confirmation_given_elsewhere_shows_on_the_card() {
             .any(|text| text.contains("❌ Denied by"))
     })
     .await;
+    bench.stop().await;
+}
+
+/// Stops the turn, as in the web interface.
+async fn interrupt(bench: &Bench, session_id: &str) {
+    let sessions: &dyn SessionService = &*bench.sessions;
+    sessions
+        .send(session_id, vec![IncomingEvent::Interrupt {}])
+        .await
+        .expect("taken");
+}
+
+fn decisions(bench: &Bench, session_id: &str) -> Vec<(Confirmation, Option<String>)> {
+    bench.sessions.bodies(session_id, |body| match body {
+        EventBody::UserToolConfirmation {
+            result,
+            deny_message,
+            ..
+        } => Some((*result, deny_message.clone())),
+        _ => None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_closes_when_its_turn_is_stopped() {
+    let bench = carded().await;
+    let (root, post) = thread_with_confirmation(&bench).await;
+    let session_id = bench.owner(&root).await;
+    interrupt(&bench, &session_id).await;
+    eventually("the card is closed", async || {
+        let shown = bench.world.shown(&root).join("\n");
+        shown.contains("no decision is needed any more") && !shown.contains("Action.Execute")
+    })
+    .await;
+    let late = click(&post, &confirmation_id(&post), VERB_ALLOW, json!({}));
+    let late = bench.sb().click_confirmation(late).await.expect("handled");
+    assert!(clicked(&late).contains("no decision is needed any more"));
+    bench.reply(&root, "hello again").await;
+    bench.shows(&root, "Echo: hello again").await;
+    settle().await;
+    let shown = bench.world.shown(&root).join("\n");
+    assert!(!shown.contains("waiting for a confirmation"), "{shown}");
+    assert!(decisions(&bench, &session_id).is_empty());
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_nobody_waits_for_closes_the_card() {
+    let bench = bench(Options {
+        running: false,
+        ..Options::default()
+    })
+    .await;
+    bench.sessions.script(script);
+    let (root, post) = thread_with_confirmation(&bench).await;
+    let session_id = bench.owner(&root).await;
+    // the click comes before the relay sees the end of the turn
+    bench.sb().stop().await;
+    interrupt(&bench, &session_id).await;
+    settle().await;
+    let late = click(&post, &confirmation_id(&post), VERB_ALLOW, json!({}));
+    let late = bench.sb().click_confirmation(late).await.expect("handled");
+    assert!(clicked(&late).contains("no decision is needed any more"));
+    let open = bench.sb().store.confirmation_open(&session_id).await;
+    assert!(!open.expect("read"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_whose_pod_died_still_reaches_the_agent_once() {
+    let bench = carded().await;
+    let (root, post) = thread_with_confirmation(&bench).await;
+    let session_id = bench.owner(&root).await;
+    let store = &bench.sb().store;
+    let card = store.card(&confirmation_id(&post)).await.expect("read");
+    let card = card.expect("there");
+    // the pod died right after it had locked the card
+    let lock = Lock {
+        by: "Jane Doe".to_owned(),
+        aad: USER.to_owned(),
+        choice: "deny".to_owned(),
+        verb: VERB_DENY.to_owned(),
+        data: "{}".to_owned(),
+        at: bench.clock.now(),
+    };
+    let locked = store.lock_card(&card, &lock).await.expect("stored");
+    assert!(locked.is_some());
+    let again = click(&post, &card.card_id, VERB_ALLOW, json!({}));
+    let again = bench.sb().click_confirmation(again).await.expect("handled");
+    assert!(
+        clicked(&again).contains("Denied by Jane Doe"),
+        "the first click counts"
+    );
+    bench.shows(&root, "Decided: Deny").await;
+    let before = bench.clock.now() + FAST.lease;
+    eventually("the delivery is noted", async || {
+        let left = store.undelivered_decisions(before).await.expect("read");
+        left.is_empty()
+    })
+    .await;
+    settle().await;
+    let denied = "Denied by \"Jane Doe\" in Teams.".to_owned();
+    assert_eq!(
+        decisions(&bench, &session_id),
+        [(Confirmation::Deny, Some(denied))]
+    );
     bench.stop().await;
 }

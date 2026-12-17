@@ -1,6 +1,7 @@
 //! Catches up on what reports missed. Runs on every pod, at start and then regularly: active sessions with recent
-//! activity that nobody follows are followed again when they have something to relay, and ends that went unnoticed
-//! are handled. It also triggers the daily cleanup and the check of read access.
+//! activity that nobody follows are followed again when they have something to relay, ends that went unnoticed are
+//! handled, and decisions on confirmations that did not reach their session are sent. It also triggers the daily
+//! cleanup and the check of read access.
 
 use std::{sync::Arc, time::Duration};
 
@@ -34,6 +35,9 @@ impl Switchboard {
     pub async fn sweep(&self) {
         if let Err(error) = self.sweep_sessions().await {
             tracing::warn!(%error, "sweep failed");
+        }
+        if let Err(error) = self.send_undelivered_decisions().await {
+            tracing::warn!(%error, "undelivered decisions not read");
         }
         if let Err(error) = self.clean_up_daily().await {
             tracing::warn!(%error, "daily cleanup failed");

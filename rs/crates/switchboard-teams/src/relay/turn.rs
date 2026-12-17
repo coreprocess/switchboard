@@ -173,6 +173,9 @@ impl Switchboard {
         let Some(entry) = entry.filter(SessionEntry::is_active) else {
             return Ok(Step::Ended);
         };
+        if !matches!(stop, StopReason::RequiresAction { .. }) {
+            self.close_confirmations(session_id).await?;
+        }
         let next = match stop {
             StopReason::EndTurn => {
                 // ending the run can be repeated, so it comes first: a retry then posts the answer once

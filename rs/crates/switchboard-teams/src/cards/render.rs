@@ -26,6 +26,7 @@ pub const CHOICE_ALLOW: &str = "allow";
 pub const CHOICE_DENY: &str = "deny";
 
 const CLOSED_STATUS: &str = "Closed – the session ended";
+const UNDECIDED_STATUS: &str = "Closed – no decision is needed any more";
 
 /// Calls `visit` for every object, inner ones first. It may replace the object, or remove it with `None`.
 fn transform(
@@ -188,7 +189,7 @@ fn confirmation(card: &Card) -> CardJson {
     let status = match card.locked_choice.as_deref() {
         Some(CHOICE_ALLOW) => Some(format!("✅ Approved by {by}")),
         Some(CHOICE_DENY) => Some(format!("❌ Denied by {by}")),
-        _ if card.state == CardState::Closed => Some(CLOSED_STATUS.to_owned()),
+        _ if card.state == CardState::Closed => Some(UNDECIDED_STATUS.to_owned()),
         _ => None,
     };
     let tool = clip(card.tool_name.as_deref().unwrap_or_default(), 200);

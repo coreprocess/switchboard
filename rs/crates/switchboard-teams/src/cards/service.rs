@@ -257,30 +257,78 @@ impl Switchboard {
             return Ok(ClickAnswer::Card(render(&card)));
         };
         let lock = click.lock(choice_of(decision).to_owned(), "{}".to_owned(), self.now());
-        let confirmation = IncomingEvent::ToolConfirmation {
-            tool_use_id,
-            result: decision,
-            deny_message: (decision == Confirmation::Deny).then(|| denial(&click.by)),
-        };
+        let confirmation = confirmation_event(tool_use_id, decision, &click.by);
         self.decide(&card, &lock, confirmation).await
     }
 
-    /// Locks the card with the first click and tells the session; a click that did not reach it can be repeated.
+    /// Locks the card with the first click and tells the session; a click that did not reach it can be repeated. A
+    /// decision the pod could not pass on (it died) is sent by the sweep.
     async fn decide(&self, card: &Card, lock: &Lock, event: IncomingEvent) -> Result<ClickAnswer> {
+        self.touch(&card.channel_id, &card.root_id).await?;
         let Some(locked) = self.store.lock_card(card, lock).await? else {
             return self.current_card(&card.card_id).await;
         };
-        self.touch(&card.channel_id, &card.root_id).await?;
         let session = self.store.session_entry(&card.session_id).await?;
         let Some(session) = session.filter(SessionEntry::is_active) else {
             return Ok(ClickAnswer::Card(render(&locked)));
         };
         if let Err(error) = self.send_event(&session, event).await {
             tracing::warn!(%error, card_id = card.card_id, "card click not delivered");
-            self.store.unlock_card(&locked, card).await?;
+            // the call does not wait any more: the turn was stopped, or someone decided elsewhere
+            if card.kind == CardKind::Confirmation && error.session_took_nothing() {
+                self.store
+                    .unlock_card(&locked, card, CardState::Closed)
+                    .await?;
+                return self.current_card(&card.card_id).await;
+            }
+            self.store
+                .unlock_card(&locked, card, CardState::Open)
+                .await?;
             return Ok(ClickAnswer::message(NOT_REACHED));
         }
+        self.decision_delivered(&card.card_id).await;
         Ok(ClickAnswer::Card(render(&locked)))
+    }
+
+    /// One that is not noted is sent again by the sweep, and the session refuses it.
+    async fn decision_delivered(&self, card_id: &str) {
+        if let Err(error) = self.store.set_decision_delivered(card_id).await {
+            tracing::warn!(%error, card_id, "delivery of a decision not noted");
+        }
+    }
+
+    /// Sends the decisions whose pod died between the click and the session. A session takes the decision about a
+    /// call once, so one that did arrive changes nothing.
+    pub async fn send_undelivered_decisions(&self) -> Result<()> {
+        let before = self.now() - self.timing.lease;
+        for card in self.store.undelivered_decisions(before).await? {
+            if let Err(error) = self.send_decision(&card).await {
+                tracing::warn!(%error, card_id = card.card_id, "decision not delivered");
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_decision(&self, card: &Card) -> Result<()> {
+        let session = self.store.session_entry(&card.session_id).await?;
+        let (Some(session), Some(tool_use_id)) = (session, card.tool_use_id.clone()) else {
+            return Ok(());
+        };
+        let decision = match card.locked_choice.as_deref() {
+            Some(CHOICE_ALLOW) => Confirmation::Allow,
+            _ => Confirmation::Deny,
+        };
+        let by = Person {
+            name: card.last_click_by.clone(),
+            aad_object_id: card.last_click_aad.clone().unwrap_or_default(),
+        };
+        let event = confirmation_event(tool_use_id, decision, &by);
+        match self.send_event(&session, event).await {
+            Err(error) if !error.session_took_nothing() => return Err(error),
+            _ => {}
+        }
+        self.decision_delivered(&card.card_id).await;
+        Ok(())
     }
 
     /// A tool set to "always ask" waits for a person: posts the confirmation card, once per call.
@@ -332,6 +380,14 @@ impl Switchboard {
         Ok(())
     }
 
+    /// The turn is over, so no call of it waits for a person any more (it was stopped, for example).
+    pub async fn close_confirmations(&self, session_id: &str) -> Result<()> {
+        for card in self.store.close_confirmations(session_id).await? {
+            self.refresh_quietly(&card).await;
+        }
+        Ok(())
+    }
+
     /// The session ended: its open cards close for good (decided confirmations keep their decision).
     pub async fn close_cards(&self, session_id: &str) -> Result<()> {
         for card in self.store.close_cards(session_id).await? {
@@ -346,6 +402,14 @@ impl Switchboard {
             Ok(()) | Err(Error::Platform(PlatformError::MessageGone)) => {}
             Err(error) => tracing::warn!(%error, card_id = card.card_id, "card not updated"),
         }
+    }
+}
+
+fn confirmation_event(tool_use_id: String, decision: Confirmation, by: &Person) -> IncomingEvent {
+    IncomingEvent::ToolConfirmation {
+        tool_use_id,
+        result: decision,
+        deny_message: (decision == Confirmation::Deny).then(|| denial(by)),
     }
 }
 

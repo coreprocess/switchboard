@@ -160,6 +160,8 @@ create table teams_cards (
     -- the click that holds the lock, or decided the confirmation
     locked_by       text,
     locked_choice   text,
+    -- a decision on a confirmation that has not reached the session yet
+    undelivered     boolean not null default false,
     -- the last click, for histories
     last_click_verb text,
     last_click_by   text,
@@ -172,6 +174,7 @@ create table teams_cards (
 );
 create index teams_cards_session on teams_cards (session_id);
 create index teams_cards_thread on teams_cards (channel_id, root_id);
+create index teams_cards_undelivered on teams_cards (last_click_at) where undelivered;
 
 -- Which session posted a message, and what kind of message it is.
 create table teams_posts (

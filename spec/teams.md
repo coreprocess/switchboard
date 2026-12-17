@@ -122,7 +122,7 @@ How agents use cards:
 - **The `by` and `aad` values** of a card message come from the verified Teams activity and can be relied on, for example for approvals. Values inside the card's `data` are not verified.
 - **Closing:** when the session ends, its cards close for good ("Closed – the session ended"). Cards belong to the session that showed them; `update_card` on another session's card is rejected.
 
-**Tool confirmations:** when an agent's tool is set to "always ask", Switchboard posts a confirmation card with the tool and a summary of its input; the first click decides. A decision made in the web app shows on the card. A job session that needs a confirmation is moved into a new thread first.
+**Tool confirmations:** when an agent's tool is set to "always ask", Switchboard posts a confirmation card with the tool and a summary of its input; the first click decides. A decision made in the web app shows on the card. A decision that did not reach the session (the pod died after the click) is sent again by the sweep; the session takes it once. When the turn ends without a decision (it was stopped in the web app, or a job ran too long), the card closes ("Closed – no decision is needed any more"). A job session that needs a confirmation is moved into a new thread first.
 
 ## Jobs
 
