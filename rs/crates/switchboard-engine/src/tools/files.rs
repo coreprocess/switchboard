@@ -10,13 +10,12 @@ use switchboard_core::{
 use super::{ToolError, ToolResult, absolute, input, refused};
 use crate::{
     calls::CallEnd,
+    media::{MAX_PDF_BYTES, PDF, media_type, size_limit},
     workspace::{Workspace, WorkspaceError, shell_word},
 };
 
 const MAX_LINES: i64 = 2_000;
 const MAX_TEXT_BYTES: usize = 100_000;
-const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-const MAX_PDF_BYTES: usize = 10 * 1024 * 1024;
 const MAX_EDIT_BYTES: usize = 10 * 1024 * 1024;
 
 const IS_DIRECTORY: i32 = 44;
@@ -53,8 +52,8 @@ pub(super) struct EditInput {
 
 pub(super) async fn read(workspace: &Workspace, input: ReadInput) -> ToolResult {
     let path = absolute(&input.file_path);
-    if let Some(media_type) = shown_type(&path) {
-        return read_shown(workspace, &path, media_type).await;
+    if is_shown(&path) {
+        return read_shown(workspace, &path).await;
     }
     let (first, last) = lines(&input);
     let word = shell_word(&path);
@@ -125,27 +124,22 @@ fn lines(input: &ReadInput) -> (i64, i64) {
     (first, last.min(furthest))
 }
 
-/// The media type of files a model looks at instead of reading their text.
-fn shown_type(path: &str) -> Option<&'static str> {
-    let (_, extension) = path.rsplit_once('.')?;
-    Some(match extension.to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "pdf" => "application/pdf",
-        _ => return None,
+/// Whether the name is that of a file a model looks at instead of reading its text.
+fn is_shown(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        let extension = extension.to_ascii_lowercase();
+        ["png", "jpg", "jpeg", "gif", "webp", "pdf"].contains(&extension.as_str())
     })
 }
 
-async fn read_shown(workspace: &Workspace, path: &str, media_type: &str) -> ToolResult {
-    let content = load(workspace, path).await?;
-    let is_pdf = media_type == "application/pdf";
-    let limit = if is_pdf {
-        MAX_PDF_BYTES
-    } else {
-        MAX_IMAGE_BYTES
-    };
+async fn read_shown(workspace: &Workspace, path: &str) -> ToolResult {
+    let content = load(workspace, path, MAX_PDF_BYTES).await?;
+    let media_type = media_type(&content).ok_or_else(|| {
+        refused(format!(
+            "{path} is not an image or a PDF file, whatever its name says; look at it with bash."
+        ))
+    })?;
+    let limit = size_limit(media_type);
     if content.len() > limit {
         return Err(refused(format!(
             "{path} has {} bytes, more than the {limit} that can be shown; make it smaller first.",
@@ -156,7 +150,7 @@ async fn read_shown(workspace: &Workspace, path: &str, media_type: &str) -> Tool
         media_type: media_type.to_owned(),
         data: BASE64_STANDARD.encode(content),
     };
-    let block = if is_pdf {
+    let block = if media_type == PDF {
         ContentBlock::Document {
             source,
             title: Some(path.to_owned()),
@@ -183,12 +177,7 @@ pub(super) async fn write(workspace: &Workspace, input: WriteInput) -> ToolResul
 
 pub(super) async fn edit(workspace: &Workspace, input: EditInput) -> ToolResult {
     let path = absolute(&input.file_path);
-    let content = load(workspace, &path).await?;
-    if content.len() > MAX_EDIT_BYTES {
-        return Err(refused(format!(
-            "{path} is too large; change it with bash."
-        )));
-    }
+    let content = load(workspace, &path, MAX_EDIT_BYTES).await?;
     let text = String::from_utf8(content)
         .map_err(|_| refused(format!("{path} is not a UTF-8 text file.")))?;
     let (changed, count) =
@@ -224,14 +213,17 @@ fn replace(text: &str, input: &EditInput) -> Result<(String, usize), String> {
     }
 }
 
-async fn load(workspace: &Workspace, path: &str) -> Result<Vec<u8>, ToolError> {
+async fn load(workspace: &Workspace, path: &str, limit: usize) -> Result<Vec<u8>, ToolError> {
     workspace
-        .read_file(path)
+        .read_file(path, limit)
         .await
         .map_err(|error| match error {
             WorkspaceError::Sandbox(SandboxError::NoFile(_)) => {
                 refused(format!("There is no file {path}."))
             }
+            WorkspaceError::Sandbox(SandboxError::TooLarge(_)) => refused(format!(
+                "{path} has more than {limit} bytes; use bash for it, or make it smaller first."
+            )),
             error => error.into(),
         })
 }

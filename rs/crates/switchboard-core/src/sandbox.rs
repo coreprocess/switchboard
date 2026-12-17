@@ -53,6 +53,8 @@ pub enum SandboxError {
     Gone,
     #[error("there is no file {0}")]
     NoFile(String),
+    #[error("the file {0} is too large")]
+    TooLarge(String),
     /// The provider takes no more requests for now; worth another try.
     #[error("the sandbox provider is busy: {0}")]
     Busy(String),
@@ -80,7 +82,8 @@ pub trait SandboxProvider: Send + Sync {
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError>;
 
-    async fn read_file(&self, id: &str, path: &str) -> Result<Vec<u8>, SandboxError>;
+    /// Reads a file of at most `limit` bytes; a larger one is an error and never in memory as a whole.
+    async fn read_file(&self, id: &str, path: &str, limit: usize) -> Result<Vec<u8>, SandboxError>;
 
     /// Writes a file, creating its directories.
     async fn write_file(&self, id: &str, path: &str, content: &[u8]) -> Result<(), SandboxError>;

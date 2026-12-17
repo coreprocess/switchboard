@@ -30,6 +30,8 @@ const SESSION_LABEL: &str = "session";
 /// For calls that only read or change the state of a sandbox. Stopping writes its memory to storage first.
 const STATE_TIMEOUT: Duration = Duration::from_secs(120);
 const FILE_TIMEOUT: Duration = Duration::from_secs(300);
+/// The output of a command has at most 1 MiB.
+const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
 /// What an answer may take beyond the command itself.
 const EXEC_MARGIN: Duration = Duration::from_secs(8);
 const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
@@ -121,6 +123,7 @@ impl AcaSandboxes {
                 query: &[],
                 body: Body::Empty,
                 timeout: STATE_TIMEOUT,
+                limit: MAX_ANSWER_BYTES,
             })
             .await
     }
@@ -173,6 +176,7 @@ impl SandboxProvider for AcaSandboxes {
                 query: &[],
                 body: Body::Json(&body),
                 timeout: STATE_TIMEOUT,
+                limit: MAX_ANSWER_BYTES,
             })
             .await?;
         self.ensure_running(&sandbox.id).await?;
@@ -224,6 +228,7 @@ impl SandboxProvider for AcaSandboxes {
             query: &[],
             body: Body::Json(&body),
             timeout: timeout + EXEC_MARGIN,
+            limit: MAX_ANSWER_BYTES,
         };
         let started = Instant::now();
         let answer = self.send_running(id, &call).await?;
@@ -236,16 +241,18 @@ impl SandboxProvider for AcaSandboxes {
         })
     }
 
-    async fn read_file(&self, id: &str, path: &str) -> Result<Vec<u8>, SandboxError> {
+    async fn read_file(&self, id: &str, path: &str, limit: usize) -> Result<Vec<u8>, SandboxError> {
         let call = Call {
             method: Method::GET,
             path: &["sandboxes", id, "files"],
             query: &[("path", path)],
             body: Body::Empty,
             timeout: FILE_TIMEOUT,
+            limit,
         };
         match self.send_running(id, &call).await {
             Err(error) if error.is("FileNotFound") => Err(SandboxError::NoFile(path.to_owned())),
+            Err(CallError::TooLarge) => Err(SandboxError::TooLarge(path.to_owned())),
             result => Ok(result?),
         }
     }
@@ -257,6 +264,7 @@ impl SandboxProvider for AcaSandboxes {
             query: &[("path", path), ("createDirs", "true")],
             body: Body::Bytes(content),
             timeout: FILE_TIMEOUT,
+            limit: MAX_ANSWER_BYTES,
         };
         self.send_running(id, &call).await?;
         Ok(())
@@ -289,6 +297,7 @@ impl SandboxProvider for AcaSandboxes {
                 query: &[("labels", &filter)],
                 body: Body::Empty,
                 timeout: STATE_TIMEOUT,
+                limit: MAX_ANSWER_BYTES,
             })
             .await?;
         Ok(sandboxes

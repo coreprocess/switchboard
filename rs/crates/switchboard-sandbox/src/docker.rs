@@ -182,8 +182,9 @@ impl SandboxProvider for DockerSandboxes {
         })
     }
 
-    async fn read_file(&self, id: &str, path: &str) -> Result<Vec<u8>, SandboxError> {
-        let read = format!("[ -e \"$1\" ] || exit {NO_FILE}; cat -- \"$1\"");
+    async fn read_file(&self, id: &str, path: &str, limit: usize) -> Result<Vec<u8>, SandboxError> {
+        let beyond = limit.saturating_add(1);
+        let read = format!("[ -e \"$1\" ] || exit {NO_FILE}; head -c {beyond} -- \"$1\"");
         let output = script(id, &read, path, &[]).await?;
         if output.status.code() == Some(NO_FILE) {
             return Err(SandboxError::NoFile(path.to_owned()));
@@ -191,6 +192,9 @@ impl SandboxProvider for DockerSandboxes {
         if !output.status.success() {
             let reason = String::from_utf8_lossy(&output.stderr);
             return Err(SandboxError::Failed(reason.trim().to_owned()));
+        }
+        if output.stdout.len() > limit {
+            return Err(SandboxError::TooLarge(path.to_owned()));
         }
         Ok(output.stdout)
     }

@@ -218,7 +218,7 @@ impl Patience {
             SandboxError::Busy(_) => Duration::from_secs(120),
             // Mostly final, but a service has bad moments it calls by this name
             SandboxError::Failed(_) => Duration::from_secs(5),
-            SandboxError::Gone | SandboxError::NoFile(_) => Duration::ZERO,
+            _ => Duration::ZERO,
         };
         let since = *self.failing_since.get_or_insert_with(Instant::now);
         if since.elapsed() >= bearable {

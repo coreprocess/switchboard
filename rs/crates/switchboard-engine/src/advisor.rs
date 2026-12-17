@@ -91,7 +91,7 @@ impl Run {
         let (response, duration) = match self.respond(thread, request, interrupt, false).await? {
             Reply::Answer(response, duration) => (response, duration),
             Reply::Interrupted => return Ok(CallEnd::error("The user interrupted the advisor.")),
-            Reply::TooLong | Reply::Stale | Reply::Failed => {
+            Reply::TooLong | Reply::Stale | Reply::Unshowable(_) | Reply::Failed => {
                 return Ok(CallEnd::error("The advisor could not be reached."));
             }
         };

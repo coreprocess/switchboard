@@ -9,6 +9,7 @@ mod compaction;
 pub mod egress;
 mod files;
 pub mod mcp;
+mod media;
 mod model_call;
 mod prompt;
 mod resolve;

@@ -172,6 +172,12 @@ impl Workspace {
         Ok(self.variables.get_or_try_init(|| load).await?)
     }
 
+    pub fn has_memory(&self) -> bool {
+        self.resources
+            .iter()
+            .any(|resource| matches!(resource, Resource::MemoryStore { .. }))
+    }
+
     pub async fn mounts(&self) -> Result<&[Mount], Error> {
         let load = async {
             let mut mounts: Vec<Mount> = Vec::new();
@@ -213,14 +219,14 @@ impl Workspace {
     ) -> Result<ShellOutput, WorkspaceError> {
         let id = self.id().await?;
         let shell = Shell::new(&*self.engine.sandboxes, &id, output_limit);
-        self.seen(shell.run(thread_id, command, timeout, cancel).await)
-            .await
+        let output = shell.run(thread_id, command, timeout, cancel).await;
+        self.seen(&id, output).await
     }
 
     pub async fn restart_shell(&self, thread_id: &str) -> Result<(), WorkspaceError> {
         let id = self.id().await?;
         let shell = Shell::new(&*self.engine.sandboxes, &id, 0);
-        self.seen(shell.restart(thread_id).await).await
+        self.seen(&id, shell.restart(thread_id).await).await
     }
 
     /// Runs a short command of Switchboard itself.
@@ -228,21 +234,22 @@ impl Workspace {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
         let output = patiently(|| sandboxes.exec(&id, command, SHORT_COMMAND)).await;
-        self.seen(output).await
+        self.seen(&id, output).await
     }
 
-    pub async fn read_file(&self, path: &str) -> Result<Vec<u8>, WorkspaceError> {
+    /// Reads a file of at most `limit` bytes.
+    pub async fn read_file(&self, path: &str, limit: usize) -> Result<Vec<u8>, WorkspaceError> {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
-        let content = patiently(|| sandboxes.read_file(&id, path)).await;
-        self.seen(content).await
+        let content = patiently(|| sandboxes.read_file(&id, path, limit)).await;
+        self.seen(&id, content).await
     }
 
     pub async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), WorkspaceError> {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
         let written = patiently(|| sandboxes.write_file(&id, path, content)).await;
-        self.seen(written).await
+        self.seen(&id, written).await
     }
 
     /// Makes sure that the sandbox runs and has the newest memory.
@@ -282,9 +289,17 @@ impl Workspace {
         Ok(woken?)
     }
 
-    /// Remembers what an answer says about the sandbox.
-    async fn seen<T>(&self, result: Result<T, SandboxError>) -> Result<T, WorkspaceError> {
+    /// Remembers what an answer says about the sandbox it came from.
+    async fn seen<T>(
+        &self,
+        id: &str,
+        result: Result<T, SandboxError>,
+    ) -> Result<T, WorkspaceError> {
         let mut sandbox = self.sandbox.lock().await;
+        // a late answer says nothing about the sandbox that took the place of the lost one
+        if sandbox.as_ref().is_none_or(|known| known.id != id) {
+            return Ok(result?);
+        }
         match &result {
             Err(SandboxError::Gone) => {
                 *sandbox = None;

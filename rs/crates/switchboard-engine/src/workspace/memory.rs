@@ -28,6 +28,12 @@ const CONFLICTS: &str = "/tmp/memory-conflicts";
 /// Concurrent writers of one file are merged this often before the file is left to the next tool call.
 const MERGE_ATTEMPTS: usize = 4;
 const PARALLEL_READS: usize = 8;
+/// More than a memory may have, so that reading tells a file that is too large from one that fits.
+const MAX_MEMORY_BYTES: usize = 1024 * 1024;
+const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
+
+/// A file's text, or why it cannot be a memory.
+type ReadMemory = Result<String, &'static str>;
 
 /// Compares the files with the list: lines only in the list, then (after a tab) lines only among the files.
 const COMPARE: &str = r"mkdir -p /mnt/memory /var/lib/switchboard && touch /var/lib/switchboard/memory && cd /mnt/memory &&
@@ -81,10 +87,10 @@ impl Workspace {
 
     /// Brings changes of other sessions into the sandbox.
     pub async fn pull_memory(&self) -> Result<(), WorkspaceError> {
-        let mounts = self.mounts().await?;
-        if mounts.is_empty() {
+        if !self.has_memory() {
             return Ok(());
         }
+        let mounts = self.mounts().await?;
         let mut state = self.memory.lock().await;
         self.know_sandbox(&mut state).await?;
         let agreed = match state.agreed.take() {
@@ -102,7 +108,16 @@ impl Workspace {
         mut agreed: BTreeMap<String, String>,
     ) -> (BTreeMap<String, String>, Result<(), WorkspaceError>) {
         let result = async {
-            let mut changes = Vec::new();
+            // the files of a store that was renamed or archived meanwhile
+            let mut changes: Vec<Change> = agreed
+                .iter()
+                .filter(|(path, _)| find_mount(mounts, path).is_none())
+                .map(|(path, hash)| Change {
+                    path: path.clone(),
+                    expected: Some(hash.clone()),
+                    content: None,
+                })
+                .collect();
             for mount in mounts {
                 changes.extend(self.foreign_changes(mount, &agreed).await?);
             }
@@ -166,10 +181,13 @@ impl Workspace {
 
     /// Stores what a tool changed; returns what the model has to know about it.
     pub async fn push_memory(&self) -> Result<Vec<String>, WorkspaceError> {
-        let mounts = self.mounts().await?;
-        if mounts.is_empty() {
+        if !self.has_memory() {
             return Ok(Vec::new());
         }
+        let mounts = self.mounts().await?;
+        // before the files are compared: parallel tool calls would otherwise take the changes `apply` is making for
+        // changes of the agent
+        let mut state = self.memory.lock().await;
         let output = self.exec(COMPARE).await?;
         if output.exit_code != 0 {
             return Err(SandboxError::Failed(format!(
@@ -183,7 +201,6 @@ impl Workspace {
             return Ok(Vec::new());
         }
         let contents = self.read_changed(&differences).await?;
-        let mut state = self.memory.lock().await;
         self.know_sandbox(&mut state).await?;
         let mut agreed = match state.agreed.take() {
             Some(agreed) => agreed,
@@ -194,24 +211,25 @@ impl Workspace {
         let mut result = Ok(());
         for (full, difference) in differences {
             let Some((mount, path)) = find_mount(mounts, &full) else {
+                agreed.remove(&full);
+                notes.extend(lost(mounts, full, difference, &mut state.reported));
                 continue;
             };
             let content = contents.iter().find(|(path, _)| *path == full);
-            let content = content.map(|(_, content)| content.as_deref());
+            let content = content.map(|(_, content)| content.as_deref().map_err(|why| *why));
             let outcome = self
                 .store(mount, path, &difference, content, &mut state.reported)
                 .await;
             match outcome {
                 Ok(outcome) => {
-                    if let Some(settled) = outcome.settled {
-                        agree(&mut agreed, full.clone(), settled.as_deref());
-                    }
-                    if let Some(content) = outcome.replace {
-                        changes.push(Change {
+                    match outcome.end {
+                        End::Open => {}
+                        End::Settled(content) => agree(&mut agreed, full, content.as_deref()),
+                        End::Replace(content) => changes.push(Change {
                             path: full,
                             expected: difference.now,
                             content,
-                        });
+                        }),
                     }
                     notes.extend(outcome.note);
                 }
@@ -224,7 +242,13 @@ impl Workspace {
         // what was stored until an error is agreed upon, whatever the error was
         let written = async {
             if !changes.is_empty() {
-                self.apply(&changes).await?;
+                let skipped = self.apply(&changes).await?;
+                for change in changes {
+                    // a file that changed again stays a difference, which the next tool call stores
+                    if !skipped.contains(&change.path) {
+                        agree(&mut agreed, change.path, change.content.as_deref());
+                    }
+                }
             }
             self.write_agreed(&agreed).await
         }
@@ -233,11 +257,11 @@ impl Workspace {
         result.and(written).map(|()| notes)
     }
 
-    /// The new contents of changed files; nothing for one that is not readable text.
+    /// The new contents of changed files, or why one cannot be stored.
     async fn read_changed(
         &self,
         differences: &BTreeMap<String, Difference>,
-    ) -> Result<Vec<(String, Option<String>)>, WorkspaceError> {
+    ) -> Result<Vec<(String, ReadMemory)>, WorkspaceError> {
         let reads: Vec<_> = differences
             .iter()
             .filter(|(_, difference)| difference.now.is_some())
@@ -249,9 +273,14 @@ impl Workspace {
             .await
     }
 
-    async fn read_memory(&self, path: &str) -> Result<(String, Option<String>), WorkspaceError> {
-        let bytes = self.read_file(&format!("{MEMORY_ROOT}/{path}")).await?;
-        Ok((path.to_owned(), String::from_utf8(bytes).ok()))
+    async fn read_memory(&self, path: &str) -> Result<(String, ReadMemory), WorkspaceError> {
+        let file = format!("{MEMORY_ROOT}/{path}");
+        let content = match self.read_file(&file, MAX_MEMORY_BYTES).await {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text"),
+            Err(WorkspaceError::Sandbox(SandboxError::TooLarge(_))) => Err("it is too large"),
+            Err(error) => return Err(error),
+        };
+        Ok((path.to_owned(), content))
     }
 
     async fn store(
@@ -259,7 +288,7 @@ impl Workspace {
         mount: &Mount,
         path: &str,
         difference: &Difference,
-        content: Option<Option<&str>>,
+        content: Option<Result<&str, &'static str>>,
         reported: &mut HashSet<(String, String)>,
     ) -> Result<Outcome, WorkspaceError> {
         let db = &self.engine.db;
@@ -268,8 +297,7 @@ impl Workspace {
             let stored = db.memory(&mount.store.id, path).await?;
             let content = stored.and_then(|memory| memory.content);
             return Ok(Outcome {
-                settled: Some(content.clone()),
-                replace: Some(content),
+                end: End::Replace(content),
                 note: Some(format!(
                     "{shown}: this memory is read only; your change was undone."
                 )),
@@ -285,19 +313,17 @@ impl Workspace {
         let Some(content) = content else {
             return self.delete(mount, path, expected, &actor, &shown).await;
         };
-        let refusal = match content {
-            None => Some("it is not UTF-8 text".to_owned()),
-            Some(content) => validate_memory_path(path)
+        let storable = content.map_err(str::to_owned).and_then(|content| {
+            validate_memory_path(path)
                 .and_then(|()| validate_memory_content(content))
-                .err()
-                .map(|error| error.to_string()),
-        };
-        let content = match (content, refusal) {
-            (Some(content), None) => content,
-            (_, refusal) => {
+                .map(|()| content)
+                .map_err(|error| error.to_string())
+        });
+        let content = match storable {
+            Ok(content) => content,
+            Err(reason) => {
                 let hash = difference.now.clone().unwrap_or_default();
                 let is_news = reported.insert((shown.clone(), hash));
-                let reason = refusal.unwrap_or_default();
                 return Ok(Outcome {
                     note: is_news.then(|| format!("{shown} is NOT saved: {reason}.")),
                     ..Outcome::default()
@@ -331,8 +357,7 @@ impl Workspace {
         Ok(match deleted {
             Written::Done | Written::Changed(None) => Outcome::settled(None),
             Written::Changed(Some(memory)) => Outcome {
-                settled: Some(memory.content.clone()),
-                replace: Some(memory.content),
+                end: End::Replace(memory.content),
                 note: Some(format!(
                     "{shown}: another session changed this file at the same time, so it was not deleted."
                 )),
@@ -373,8 +398,7 @@ impl Workspace {
                 let copy = format!("{CONFLICTS}/{}/{path}", mount.store.name);
                 self.write_file(&copy, ours.as_bytes()).await?;
                 return Ok(Outcome {
-                    settled: Some(theirs.clone()),
-                    replace: Some(theirs),
+                    end: End::Replace(theirs),
                     note: Some(format!(
                         "{shown}: another session changed the same lines at the same time. The file now has its \
                          version, and yours is in {copy}. Read the file again and put in what is missing."
@@ -394,8 +418,7 @@ impl Workspace {
                 }
                 Written::Done => {
                     return Ok(Outcome {
-                        settled: Some(Some(merged.clone())),
-                        replace: Some(Some(merged)),
+                        end: End::Replace(Some(merged)),
                         note: Some(format!(
                             "{shown}: another session changed this file, too; both changes are in it now."
                         )),
@@ -462,7 +485,7 @@ impl Workspace {
     }
 
     async fn read_agreed(&self) -> Result<BTreeMap<String, String>, WorkspaceError> {
-        let content = match self.read_file(AGREED).await {
+        let content = match self.read_file(AGREED, MAX_LIST_BYTES).await {
             Ok(content) => content,
             Err(WorkspaceError::Sandbox(SandboxError::NoFile(_))) => Vec::new(),
             Err(error) => return Err(error),
@@ -487,17 +510,26 @@ impl Workspace {
 /// What came of storing one changed file.
 #[derive(Default)]
 struct Outcome {
-    /// What both sides have now (nothing: no file); absent when they still differ.
-    settled: Option<Option<String>>,
-    /// What the sandbox's file has to become.
-    replace: Option<Option<String>>,
+    end: End,
     note: Option<String>,
+}
+
+/// Contents are absent when there is no file.
+#[derive(Default)]
+enum End {
+    /// Both sides still differ.
+    #[default]
+    Open,
+    /// Both sides have this now.
+    Settled(Option<String>),
+    /// The sandbox's file has to become this.
+    Replace(Option<String>),
 }
 
 impl Outcome {
     fn settled(content: Option<String>) -> Self {
         Self {
-            settled: Some(content),
+            end: End::Settled(content),
             ..Self::default()
         }
     }
@@ -522,6 +554,28 @@ fn append(
         .append_data(&mut header, name, content.as_bytes())
         .map_err(Error::internal)?;
     Ok(())
+}
+
+/// Tells about a change in a directory no memory store has (any more), once.
+fn lost(
+    mounts: &[Mount],
+    path: String,
+    difference: Difference,
+    reported: &mut HashSet<(String, String)>,
+) -> Option<String> {
+    let hash = difference.now?;
+    let mut text = format!("{MEMORY_ROOT}/{path} is NOT saved: no memory store has this directory");
+    if !reported.insert((path, hash)) {
+        return None;
+    }
+    if !mounts.is_empty() {
+        let directories: Vec<String> = mounts
+            .iter()
+            .map(|mount| format!("{MEMORY_ROOT}/{}", mount.store.name))
+            .collect();
+        let _ = write!(text, ". The stores are in {}", directories.join(", "));
+    }
+    Some(text + ".")
 }
 
 fn find_mount<'a, 'b>(mounts: &'a [Mount], full: &'b str) -> Option<(&'a Mount, &'b str)> {

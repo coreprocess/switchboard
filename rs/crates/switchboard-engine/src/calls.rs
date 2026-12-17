@@ -166,12 +166,11 @@ impl Run {
         let Some(server) = server else {
             return Ok(CallEnd::error("The agent has no such MCP server."));
         };
-        let state = self
-            .servers
-            .connect(std::slice::from_ref(server))
-            .await
-            .pop();
-        let connected = match state {
+        let states = tokio::select! {
+            states = self.servers.connect(std::slice::from_ref(server)) => states,
+            () = interrupt.cancelled() => return Ok(CallEnd::error(INTERRUPTED)),
+        };
+        let connected = match states.into_iter().next() {
             Some(Ok(connected)) => connected,
             Some(Err(failed)) => {
                 return Ok(CallEnd::error(format!(

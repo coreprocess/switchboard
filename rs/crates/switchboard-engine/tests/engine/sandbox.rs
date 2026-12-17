@@ -420,3 +420,158 @@ async fn a_file_in_a_message_reaches_the_model() {
     let messages = stage.messages(&session).await;
     assert!(messages[0].contains("written down"), "{messages:?}");
 }
+
+#[tokio::test]
+async fn parallel_tool_calls_leave_the_memory_alone() {
+    let stage = Stage::new(|request| {
+        if latest(request) == "Go" {
+            let work = json!({"prompt": "work"});
+            return calls(&[("start_subagent", work.clone()), ("start_subagent", work)]);
+        }
+        if request.system.contains("You are a subagent") && request.messages.len() < 12 {
+            return calls(&[("bash", json!({"command": "true"}))]);
+        }
+        says("done")
+    })
+    .await;
+    stage.start();
+    let db = &stage.test_db.db;
+    let notes = db
+        .create_memory_store("notes", None)
+        .await
+        .expect("a store");
+    for number in 0..40 {
+        let content = format!("{number}\n").repeat(3_000);
+        db.write_memory(
+            &notes.id,
+            &format!("{number}.md"),
+            &content,
+            Expected::Absent,
+            &MemoryActor::Import,
+        )
+        .await
+        .expect("written");
+    }
+    let deployment = stage
+        .deploy(
+            json!({
+                "name": "a", "model": {"id": "big"}, "tools": toolset(),
+                "multiagent": {"inline_subagents": true},
+            }),
+            json!({"resources": [{"type": "memory_store", "memory_store_id": notes.id}]}),
+        )
+        .await;
+    let session = stage.begin(&deployment, "Go").await;
+    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+    for number in 0..40 {
+        let versions = db
+            .memory_versions(&notes.id, &format!("{number}.md"), 10)
+            .await
+            .expect("read");
+        assert_eq!(versions.len(), 1, "nobody changed {number}.md");
+    }
+    stage
+        .engine
+        .delete_session(&session.id)
+        .await
+        .expect("deleted");
+}
+
+#[tokio::test]
+async fn the_agent_learns_that_a_memory_store_has_moved() {
+    let stage = Stage::new(obedient).await;
+    stage.start();
+    let db = &stage.test_db.db;
+    let notes = db
+        .create_memory_store("notes", None)
+        .await
+        .expect("a store");
+    db.write_memory(
+        &notes.id,
+        "log.md",
+        "one\n",
+        Expected::Absent,
+        &MemoryActor::Import,
+    )
+    .await
+    .expect("written");
+    let deployment = stage
+        .deploy(
+            json!({"name": "a", "model": {"id": "big"}, "tools": toolset()}),
+            json!({"resources": [{"type": "memory_store", "memory_store_id": notes.id}]}),
+        )
+        .await;
+    let session = stage.begin(&deployment, "hello").await;
+    stage.idle(&session).await;
+    let bash = |command: &str| ("bash", json!({"command": command}));
+    let seen = run(&stage, &session, &[bash("cat /mnt/memory/notes/log.md")]).await;
+    assert_eq!(seen[0].0, "one");
+
+    db.update_memory_store(&notes.id, "journal", None)
+        .await
+        .expect("renamed");
+    let lost = run(
+        &stage,
+        &session,
+        &[
+            bash("cat /mnt/memory/journal/log.md; ls /mnt/memory/notes; echo two > /mnt/memory/notes/log.md"),
+            bash("true"),
+        ],
+    )
+    .await;
+    assert!(lost[0].0.starts_with("one\n"), "{lost:?}");
+    assert!(
+        lost[0].0.contains(
+            "/mnt/memory/notes/log.md is NOT saved: no memory store has this directory. The stores are in \
+             /mnt/memory/journal."
+        ),
+        "{lost:?}"
+    );
+    assert_eq!(
+        lost.iter()
+            .filter(|(text, _)| text.contains("NOT saved"))
+            .count(),
+        1,
+        "{lost:?}"
+    );
+    stage
+        .engine
+        .delete_session(&session.id)
+        .await
+        .expect("deleted");
+}
+
+#[tokio::test]
+async fn a_file_that_is_no_image_is_not_shown_as_one() {
+    let stage = Stage::new(obedient).await;
+    stage.start();
+    let deployment = stage
+        .deploy(
+            json!({"name": "a", "model": {"id": "big"}, "tools": toolset()}),
+            json!({}),
+        )
+        .await;
+    let session = stage.begin(&deployment, "hello").await;
+    stage.idle(&session).await;
+    let command = "echo '<html>404</html>' > logo.png; truncate -s 3G large.pdf";
+    let results = run(
+        &stage,
+        &session,
+        &[
+            ("bash", json!({"command": command})),
+            ("read", json!({"file_path": "logo.png"})),
+            ("read", json!({"file_path": "large.pdf"})),
+        ],
+    )
+    .await;
+    assert!(results[1].1 && results[1].0.contains("is not an image"));
+    assert!(
+        results[2].1 && results[2].0.contains("more than"),
+        "{results:?}"
+    );
+    stage
+        .engine
+        .delete_session(&session.id)
+        .await
+        .expect("deleted");
+}

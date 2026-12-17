@@ -49,15 +49,23 @@ pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, session_id
         .write_file(id, path, &content)
         .await
         .expect("a written file");
-    assert_eq!(provider.read_file(id, path).await.as_ref(), Ok(&content));
+    let size = content.len();
+    assert_eq!(
+        provider.read_file(id, path, size).await.as_ref(),
+        Ok(&content)
+    );
+    assert_eq!(
+        provider.read_file(id, path, size - 1).await,
+        Err(SandboxError::TooLarge(path.to_owned()))
+    );
     provider
         .write_file(id, path, b"")
         .await
         .expect("an empty file");
-    assert_eq!(provider.read_file(id, path).await, Ok(Vec::new()));
+    assert_eq!(provider.read_file(id, path, size).await, Ok(Vec::new()));
     let missing = "/workspace/missing".to_owned();
     assert_eq!(
-        provider.read_file(id, &missing).await,
+        provider.read_file(id, &missing, size).await,
         Err(SandboxError::NoFile(missing))
     );
 
@@ -107,7 +115,7 @@ pub async fn check_gone(provider: &dyn SandboxProvider, id: &str) {
         Err(SandboxError::Gone)
     );
     assert_eq!(
-        provider.read_file(id, "/etc/passwd").await,
+        provider.read_file(id, "/etc/passwd", 10_000).await,
         Err(SandboxError::Gone)
     );
     assert_eq!(
@@ -314,7 +322,7 @@ async fn check_output(runner: &Runner<'_>, provider: &dyn SandboxProvider, id: &
     assert!(output.output.contains(&output.output_path));
     assert!(output.output.len() < LIMIT + 300, "{}", output.output.len());
     let full = provider
-        .read_file(id, &output.output_path)
+        .read_file(id, &output.output_path, 10_000_000)
         .await
         .expect("the full output");
     assert_eq!(full.len(), 6_888_896);
@@ -441,8 +449,8 @@ impl SandboxProvider for Flaky<'_> {
     ) -> Result<ExecOutput, SandboxError> {
         self.pass(self.inner.exec(id, command, timeout)).await
     }
-    async fn read_file(&self, id: &str, path: &str) -> Result<Vec<u8>, SandboxError> {
-        self.pass(self.inner.read_file(id, path)).await
+    async fn read_file(&self, id: &str, path: &str, limit: usize) -> Result<Vec<u8>, SandboxError> {
+        self.pass(self.inner.read_file(id, path, limit)).await
     }
     async fn write_file(&self, id: &str, path: &str, content: &[u8]) -> Result<(), SandboxError> {
         self.pass(self.inner.write_file(id, path, content)).await

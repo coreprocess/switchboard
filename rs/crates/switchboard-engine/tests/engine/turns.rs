@@ -8,10 +8,10 @@ use std::{
 use crate::common::{Stage, calls, hangs, latest, says};
 use serde_json::json;
 use switchboard_core::{
-    content::{Block, ContentBlock},
+    content::{Block, ContentBlock, Source},
     event::{Confirmation, EventBody, IncomingEvent, StopReason},
     model::{ModelError, ModelResponse, ModelStop},
-    service::SessionService,
+    service::{NewSession, SessionService},
 };
 
 #[tokio::test]
@@ -482,4 +482,46 @@ async fn a_database_that_fails_for_a_moment_does_not_end_the_turn() {
     rename("threads_away", "threads").await;
     assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
     assert_eq!(stage.messages(&session).await, ["Hello"]);
+}
+
+#[tokio::test]
+async fn an_image_the_provider_refuses_does_not_spoil_the_session() {
+    let stage = Stage::new(|request| {
+        let has_image = request
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, Block::Image { .. }));
+        if has_image {
+            return Err(ModelError::Invalid("Could not process image".into()));
+        }
+        says(&latest(request))
+    })
+    .await;
+    stage.start();
+    let deployment = stage
+        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
+        .await;
+    let image = ContentBlock::Image {
+        source: Source::Base64 {
+            media_type: "image/png".into(),
+            data: "iVBORw0KGgo=".into(),
+        },
+    };
+    let session = stage
+        .engine
+        .create_session(NewSession {
+            deployment_id: deployment,
+            first_message: vec![image, ContentBlock::text("What is this?")],
+            ..NewSession::default()
+        })
+        .await
+        .expect("a session");
+    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+    let messages = stage.messages(&session).await;
+    assert!(
+        messages[0].contains("the model provider refused"),
+        "{messages:?}"
+    );
+    assert!(messages[0].contains("What is this?"), "{messages:?}");
 }

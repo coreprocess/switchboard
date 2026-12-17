@@ -36,6 +36,8 @@ pub(super) struct Call<'a> {
     pub query: &'a [(&'a str, &'a str)],
     pub body: Body<'a>,
     pub timeout: Duration,
+    /// The most an answer may have, in bytes.
+    pub limit: usize,
 }
 
 pub(super) enum CallError {
@@ -47,6 +49,8 @@ pub(super) enum CallError {
     },
     /// No answer; the service may have done what was asked.
     Transport(reqwest::Error),
+    /// The answer has more bytes than the call allows.
+    TooLarge,
     Token(TokenError),
 }
 
@@ -82,6 +86,7 @@ impl From<CallError> for SandboxError {
             CallError::Transport(error) => {
                 Self::Busy(format!("no answer: {}", error.without_url()))
             }
+            CallError::TooLarge => Self::Failed("the answer is too large".to_owned()),
             CallError::Token(error) => Self::Failed(error.to_string()),
         }
     }
@@ -150,7 +155,7 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("api-version", API_VERSION)
             .extend_pairs(call.query);
-        self.request(call.method.clone(), url, &call.body, call.timeout)
+        self.request(call.method.clone(), url, &call.body, call)
             .await
     }
 
@@ -176,9 +181,7 @@ impl Client {
                     "the next page is on another host".to_owned(),
                 ));
             }
-            let body = self
-                .request(Method::GET, url, &Body::Empty, call.timeout)
-                .await?;
+            let body = self.request(Method::GET, url, &Body::Empty, call).await?;
             page = parse(&body)?;
             items.append(&mut page.value);
         }
@@ -190,7 +193,7 @@ impl Client {
         method: Method,
         url: Url,
         body: &Body<'_>,
-        timeout: Duration,
+        Call { timeout, limit, .. }: &Call<'_>,
     ) -> Result<Vec<u8>, CallError> {
         let token = self.tokens.token(SCOPE).await.map_err(CallError::Token)?;
         let request = self
@@ -198,17 +201,23 @@ impl Client {
             .request(method, url)
             .bearer_auth(token)
             .header(ACCEPT, "application/json, application/octet-stream")
-            .timeout(timeout);
+            .timeout(*timeout);
         let request = match body {
             Body::Empty => request,
             Body::Json(value) => request.json(value),
             Body::Bytes(bytes) => request.body(bytes.to_vec()),
         };
-        let response = request.send().await.map_err(CallError::Transport)?;
+        let mut response = request.send().await.map_err(CallError::Transport)?;
         let status = response.status();
-        let body = response.bytes().await.map_err(CallError::Transport)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(CallError::Transport)? {
+            if body.len() + chunk.len() > *limit {
+                return Err(CallError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
         if status.is_success() {
-            return Ok(body.into());
+            return Ok(body);
         }
         let ErrorDetail { code, message } = serde_json::from_slice::<ErrorBody>(&body)
             .map(|body| body.error)

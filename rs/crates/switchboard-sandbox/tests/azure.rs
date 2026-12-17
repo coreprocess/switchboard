@@ -117,7 +117,7 @@ async fn the_provider_keeps_its_contract() {
 
         // Every call wakes a sandbox that was suspended meanwhile
         provider.suspend(&id).await.expect("a suspended sandbox");
-        let kept = provider.read_file(&id, "/root/kept").await;
+        let kept = provider.read_file(&id, "/root/kept", 100).await;
         assert_eq!(kept, Ok(b"kept\n".to_vec()));
 
         support::check_gone(&*provider, &id).await;

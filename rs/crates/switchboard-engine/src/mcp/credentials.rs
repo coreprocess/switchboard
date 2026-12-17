@@ -43,8 +43,16 @@ impl McpHttp {
             .ok_or_else(|| needs_attention(credential, "nobody has signed in yet"))
     }
 
-    /// Refreshes the tokens, unless someone else has done so since `old` was read.
+    /// Refreshes the tokens, unless someone else has done so since `old` was read. A task of its own does it: a refresh
+    /// token is valid once, so its successor has to be stored also when the caller is cancelled.
     async fn refreshed(&self, credential: &Credential, old: &str) -> Result<String, McpError> {
+        let (client, credential, old) = (self.clone(), credential.clone(), old.to_owned());
+        tokio::spawn(async move { client.refresh_now(&credential, &old).await })
+            .await
+            .map_err(|error| McpError::Failed(error.to_string()))?
+    }
+
+    async fn refresh_now(&self, credential: &Credential, old: &str) -> Result<String, McpError> {
         let mut locked = self
             .db
             .lock_credential(&credential.id)

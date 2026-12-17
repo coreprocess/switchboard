@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     compaction,
+    media::{forget_media, has_media},
     run::{Flow, Halt, Run},
     toolbox::{Prefix, Route},
     transcript::{storable, storable_value},
@@ -59,6 +60,8 @@ pub(crate) enum Reply {
     Answer(ModelResponse, Duration),
     TooLong,
     Stale,
+    /// The provider refuses the request, maybe for an image or a document in it.
+    Unshowable(String),
     Interrupted,
     /// The session's log says why.
     Failed,
@@ -100,7 +103,12 @@ impl Run {
         if thread.context_tokens > compaction::limit(&model) {
             return self.compact(thread, &model, messages, interrupt).await;
         }
-        let prefix = self.prefix(thread).await?;
+        // it waits for MCP servers
+        let prefix = tokio::select! {
+            prefix = self.prefix(thread) => prefix?,
+            () = interrupt.cancelled() => return Ok(Asked::Stop(StopReason::EndTurn)),
+            () = self.drain.cancelled() => return Err(Halt::Draining),
+        };
         let cut_offs = cut_offs(&messages);
         let request = self
             .request(thread, &model, &prefix, messages.clone())
@@ -119,6 +127,7 @@ impl Run {
             }
             Reply::TooLong => self.compact(thread, &model, messages, interrupt).await,
             Reply::Stale => self.forget_reasoning(thread, messages).await,
+            Reply::Unshowable(reason) => self.forget_media(thread, messages, &reason).await,
             Reply::Interrupted => Ok(Asked::Stop(StopReason::EndTurn)),
             Reply::Failed => Ok(Asked::Stop(StopReason::RetriesExhausted)),
         }
@@ -172,6 +181,9 @@ impl Run {
                 Err(ModelError::ContextTooLong) => return Ok(Reply::TooLong),
                 Err(ModelError::StaleReasoning(_)) if has_reasoning(&request.messages) => {
                     return Ok(Reply::Stale);
+                }
+                Err(ModelError::Invalid(reason)) if has_media(&request.messages) => {
+                    return Ok(Reply::Unshowable(reason));
                 }
                 Err(error) => error,
             };
@@ -340,9 +352,25 @@ impl Run {
                 .retain(|block| !matches!(block, Block::Opaque { .. }));
         }
         messages.retain(|message| !message.content.is_empty());
+        self.replace_transcript(thread, &messages).await
+    }
+
+    /// Goes on without images and documents: the one the provider refuses would make it refuse every later request.
+    async fn forget_media(
+        &self,
+        thread: &mut Thread,
+        mut messages: Vec<Message>,
+        reason: &str,
+    ) -> Flow<Asked> {
+        tracing::warn!(session = %self.session.id, reason, "images and documents were dropped");
+        forget_media(&mut messages);
+        self.replace_transcript(thread, &messages).await
+    }
+
+    async fn replace_transcript(&self, thread: &mut Thread, messages: &[Message]) -> Flow<Asked> {
         let context_tokens = thread.context_tokens;
         let mut step = self.step().await?;
-        step.restart_transcript(thread, &messages).await?;
+        step.restart_transcript(thread, messages).await?;
         step.set_context_tokens(thread, context_tokens).await?;
         step.commit().await?;
         Ok(Asked::GoOn)

@@ -86,6 +86,12 @@ impl McpHttp {
 
 impl McpConnection {
     async fn initialize(&self) -> Result<(), McpError> {
+        tokio::time::timeout(SETUP_TIMEOUT, self.start_session())
+            .await
+            .map_err(|_| too_slow())?
+    }
+
+    async fn start_session(&self) -> Result<(), McpError> {
         self.set_negotiated(Negotiated::default());
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -99,8 +105,7 @@ impl McpConnection {
             .get(SESSION_HEADER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let within = tokio::time::timeout(SETUP_TIMEOUT, self.read_answer(response, id));
-        let result = within.await.map_err(|_| too_slow())??;
+        let result = self.read_answer(response, id).await?;
         let version = result
             .get("protocolVersion")
             .and_then(Value::as_str)

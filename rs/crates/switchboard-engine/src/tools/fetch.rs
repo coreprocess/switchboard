@@ -42,7 +42,7 @@ pub(super) async fn web_fetch(workspace: &Workspace, input: FetchInput) -> ToolR
     let mut lines = output.stdout.lines();
     let mut next = || lines.next().unwrap_or_default().to_owned();
     let (status, media_type, address) = (next(), next(), next());
-    let content = workspace.read_file(&file).await?;
+    let content = workspace.read_file(&file, MAX_PAGE_BYTES).await?;
     let text = if is_text(&media_type) {
         workspace.exec(&format!("rm -f {file}")).await?;
         let page = as_text(&media_type, &content);

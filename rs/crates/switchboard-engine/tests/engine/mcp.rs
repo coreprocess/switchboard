@@ -17,7 +17,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use switchboard_core::{
-    event::{EventBody, StopReason},
+    event::{EventBody, IncomingEvent, StopReason},
     service::SessionService,
     vault::{CredentialAuth, CredentialStatus},
 };
@@ -362,4 +362,37 @@ async fn a_person_signs_in_once_and_tokens_are_refreshed() {
         .delete_session(&session.id)
         .await
         .expect("deleted");
+}
+
+/// The server takes the connection and never answers.
+#[tokio::test]
+async fn nobody_has_to_wait_for_a_silent_server() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let address = format!("http://{}", listener.local_addr().expect("an address"));
+    let (connected, mut connection) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok(accepted) = listener.accept().await {
+            connected.send(accepted).expect("the test still runs");
+        }
+    });
+    let stage = Stage::new(|_| says("hi")).await;
+    let pod = stage.start();
+    let deployment = stage.deploy(agent("a", &address), json!({})).await;
+    let session = stage.begin(&deployment, "Go").await;
+    let _held = connection.recv().await;
+    stage
+        .engine
+        .send(&session.id, vec![IncomingEvent::Interrupt {}])
+        .await
+        .expect("sent");
+    let idle = tokio::time::timeout(Duration::from_secs(10), stage.idle(&session));
+    assert_eq!(idle.await.expect("at once"), StopReason::EndTurn);
+
+    stage.say(&session, "Once more").await;
+    let _held = connection.recv().await;
+    stage.shutdown.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(10), pod).await;
+    stopped.expect("at once").expect("without a panic");
 }

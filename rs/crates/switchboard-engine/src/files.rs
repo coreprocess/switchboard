@@ -10,9 +10,8 @@ use switchboard_core::{
 use switchboard_db::Db;
 use tokio::sync::Mutex;
 
-/// What model providers take as an image.
-const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const PDF: &str = "application/pdf";
+use crate::media::{PDF, media_type, size_limit};
+
 /// Larger files stay in the sandbox; model providers refuse requests beyond some 30 MB.
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -106,7 +105,7 @@ impl FileReader {
             return Ok(loaded.clone());
         }
         let loaded = match self.db.file_content(id).await? {
-            Some((media_type, content)) => load(&media_type, content),
+            Some((_, content)) => load(content),
             None => Loaded::Unreadable("is not stored any more"),
         };
         read.insert(id.to_owned(), loaded.clone());
@@ -114,12 +113,14 @@ impl FileReader {
     }
 }
 
-fn load(media_type: &str, content: Vec<u8>) -> Loaded {
-    let media_type = media_type.split(';').next().unwrap_or_default().trim();
+fn load(content: Vec<u8>) -> Loaded {
     if content.len() > MAX_FILE_BYTES {
         return Loaded::Unreadable("is too large to be shown");
     }
-    if IMAGE_TYPES.contains(&media_type) || media_type == PDF {
+    if let Some(media_type) = media_type(&content) {
+        if content.len() > size_limit(media_type) {
+            return Loaded::Unreadable("is too large to be shown");
+        }
         return Loaded::Source(Source::Base64 {
             media_type: media_type.to_owned(),
             data: BASE64_STANDARD.encode(content),
@@ -142,20 +143,17 @@ mod tests {
     #[test]
     fn files_become_what_models_read() {
         assert!(matches!(
-            load("image/png", vec![1]),
+            load(b"\x89PNG\r\n\x1a\n".to_vec()),
             Loaded::Source(source) if is_image(&source)
         ));
         assert!(matches!(
-            load("application/pdf", vec![1]),
+            load(b"%PDF-1.7".to_vec()),
             Loaded::Source(source) if !is_image(&source)
         ));
         assert!(matches!(
-            load("text/csv; charset=utf-8", b"a,b".to_vec()),
+            load(b"a,b".to_vec()),
             Loaded::Source(Source::Text { data }) if data == "a,b"
         ));
-        assert!(matches!(
-            load("application/zip", vec![0xff, 0xfe]),
-            Loaded::Unreadable(_)
-        ));
+        assert!(matches!(load(vec![0xff, 0xfe]), Loaded::Unreadable(_)));
     }
 }

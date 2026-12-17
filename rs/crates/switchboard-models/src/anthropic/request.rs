@@ -98,11 +98,14 @@ fn messages(request: &ModelRequest, info: &ModelInfo) -> Result<Vec<Value>, Mode
         for block in content {
             blocks.extend(convert(block, info)?);
         }
-        if blocks.is_empty() {
-            continue;
-        }
         let role = match role {
+            // leaving it out would leave the agent's last message without an answer
+            Role::User if blocks.is_empty() => {
+                blocks.extend(text_block("(an empty message)"));
+                "user"
+            }
             Role::User => "user",
+            Role::Assistant if blocks.is_empty() => continue,
             Role::Assistant => "assistant",
         };
         messages.push(json!({"role": role, "content": blocks}));
@@ -127,9 +130,9 @@ fn convert(block: &Block, info: &ModelInfo) -> Result<Option<Value>, ModelError>
     })
 }
 
-/// The API refuses empty texts.
+/// The API refuses texts of nothing but spaces.
 fn text_block(text: &str) -> Option<Value> {
-    (!text.is_empty()).then(|| json!({"type": "text", "text": text}))
+    (!text.trim().is_empty()).then(|| json!({"type": "text", "text": text}))
 }
 
 fn tool_result(id: &str, content: &[ContentBlock], is_error: bool) -> Result<Value, ModelError> {
@@ -230,6 +233,26 @@ mod tests {
             role: Role::Assistant,
             content,
         }
+    }
+
+    #[test]
+    fn texts_of_nothing_but_spaces_are_left_out() {
+        let spaces = || Block::Text { text: " \n".into() };
+        let body = body(
+            &request(vec![
+                Message::user([ContentBlock::text("\n")]),
+                answer(vec![spaces()]),
+                answer(vec![spaces(), call("1")]),
+            ]),
+            &opus(),
+        )
+        .expect("valid");
+        assert_eq!(
+            body["messages"][0]["content"][0]["text"],
+            "(an empty message)"
+        );
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(2));
+        assert_eq!(body["messages"][1]["content"][0]["type"], "tool_use");
     }
 
     fn call(id: &str) -> Block {
@@ -421,7 +444,8 @@ mod tests {
         let body = body(&request, &opus()).expect("a body");
         assert_eq!(
             without_marks(body["messages"].clone()),
-            json!([{"role": "user", "content": [{
+            json!([{"role": "user", "content": [{"type": "text", "text": "(an empty message)"}]},
+                   {"role": "user", "content": [{
                 "type": "tool_result",
                 "tool_use_id": "a",
                 "content": [

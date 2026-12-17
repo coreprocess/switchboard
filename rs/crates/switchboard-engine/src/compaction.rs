@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     model_call::{Asked, Reply, book},
-    run::{Flow, Run},
+    run::{Flow, Halt, Run},
     transcript::{is_spoken, render, storable},
 };
 
@@ -57,7 +57,11 @@ impl Run {
             tokens = thread.context_tokens,
             "summarising the conversation"
         );
-        let prefix = self.prefix(thread).await?;
+        let prefix = tokio::select! {
+            prefix = self.prefix(thread) => prefix?,
+            () = interrupt.cancelled() => return Ok(Asked::Stop(StopReason::EndTurn)),
+            () = self.drain.cancelled() => return Err(Halt::Draining),
+        };
         // the same request with one more message finds the conversation in the provider's cache
         let mut whole = messages.clone();
         whole.push(Message::user([ContentBlock::text(INSTRUCTION)]));
@@ -103,7 +107,7 @@ impl Run {
                 step.commit().await?;
                 summary_of(&response).map_or(Summary::Unusable, Summary::Text)
             }
-            Reply::TooLong | Reply::Stale => Summary::Unusable,
+            Reply::TooLong | Reply::Stale | Reply::Unshowable(_) => Summary::Unusable,
             Reply::Interrupted => Summary::Stopped(StopReason::EndTurn),
             Reply::Failed => Summary::Stopped(StopReason::RetriesExhausted),
         })
