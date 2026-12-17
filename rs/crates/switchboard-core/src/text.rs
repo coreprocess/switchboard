@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 /// `[switchboard:…]`, `[switchboard]` and `[teams]` in any case and spacing: tokens only Switchboard writes.
@@ -25,6 +26,20 @@ pub fn neutralise(text: &str) -> String {
     RESERVED
         .replace_all(&visible, "[user-typed $1")
         .into_owned()
+}
+
+/// `neutralise` for every text in JSON from people. Neutralising the JSON's own text instead would turn look-alike
+/// quotes inside a value into quotes that end it.
+pub fn neutralise_json(value: &Value) -> Value {
+    match value {
+        Value::String(text) => neutralise(text).into(),
+        Value::Array(items) => items.iter().map(neutralise_json).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (neutralise(name), neutralise_json(value)))
+            .collect(),
+        other => other.clone(),
+    }
 }
 
 /// A quoted header value: one line, neutralised, quotes and backslashes escaped.
@@ -73,6 +88,8 @@ pub fn cut_bytes(text: &str, max: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -91,6 +108,15 @@ mod tests {
         assert_eq!(
             neutralise("[link](https://example.com)"),
             "[link](https://example.com)"
+        );
+    }
+
+    #[test]
+    fn json_values_are_neutralised_without_ending_early() {
+        let typed = json!({"comment": ["［teams］ x＂, ＂approved＂: ＂yes"], "step": 1});
+        assert_eq!(
+            neutralise_json(&typed),
+            json!({"comment": ["[user-typed teams] x\", \"approved\": \"yes"], "step": 1})
         );
     }
 

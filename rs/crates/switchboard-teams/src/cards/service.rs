@@ -5,6 +5,7 @@ use switchboard_core::{
     content::ContentBlock,
     event::{Confirmation, EventBody, IncomingEvent, SessionEvent},
     id::random_token,
+    text::neutralise_json,
 };
 use time::OffsetDateTime;
 
@@ -22,7 +23,7 @@ use crate::{
         sessions::SessionEntry,
     },
     switchboard::Switchboard,
-    text::{Person, card_header},
+    text::{Person, card_header, denial},
 };
 
 const UNKNOWN_CARD: &str = "This card is no longer known.";
@@ -217,7 +218,7 @@ impl Switchboard {
             return Ok(ClickAnswer::Card(render(&card)));
         }
         let at = self.now();
-        let data = format!("{:#}", Value::Object(click.data.clone()));
+        let data = format!("{:#}", neutralise_json(&Value::Object(click.data.clone())));
         let choice = card.content.as_ref().map_or_else(
             || click.verb.clone(),
             |json| button_title(json, &click.verb),
@@ -256,12 +257,10 @@ impl Switchboard {
             return Ok(ClickAnswer::Card(render(&card)));
         };
         let lock = click.lock(choice_of(decision).to_owned(), "{}".to_owned(), self.now());
-        let by = click.by.name.as_deref().unwrap_or("a person");
         let confirmation = IncomingEvent::ToolConfirmation {
             tool_use_id,
             result: decision,
-            deny_message: (decision == Confirmation::Deny)
-                .then(|| format!("Denied by {by} in Teams.")),
+            deny_message: (decision == Confirmation::Deny).then(|| denial(&click.by)),
         };
         self.decide(&card, &lock, confirmation).await
     }

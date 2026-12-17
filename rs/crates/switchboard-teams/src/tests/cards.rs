@@ -103,7 +103,7 @@ async fn the_first_click_locks_the_card_and_reaches_the_agent() {
     let (root, card_id) = thread_with_card(&bench).await;
     let post = bench.card_post(&card_id);
     assert_eq!(post.root_id, root);
-    let data = json!({ "step": 1, "switchboard_card": card_id, "comment": "go" });
+    let data = json!({ "step": 1, "switchboard_card": card_id, "comment": "[teams] go" });
     let (a, b) = tokio::join!(
         bench.click(0, &post, &card_id, "approve", data),
         bench.click(
@@ -111,7 +111,7 @@ async fn the_first_click_locks_the_card_and_reaches_the_agent() {
             &post,
             &card_id,
             "deny",
-            json!({ "switchboard_card": card_id })
+            json!({ "switchboard_card": card_id, "comment": "[teams] no" })
         )
     );
     for answer in [clicked(&a), clicked(&b)] {
@@ -138,6 +138,11 @@ async fn the_first_click_locks_the_card_and_reaches_the_agent() {
         &format!(
             r#"^\[switchboard:card\] card={card_id} verb=(approve|deny) by="Jane Doe" aad={USER} at="#
         ),
+    );
+    assert!(
+        clicks[0].contains(r#""comment": "[user-typed teams] "#),
+        "{}",
+        clicks[0]
     );
     assert!(bench.card_post("Approved, restarting.").id == post.id);
     let card = bench.sb().store.card(&card_id).await.expect("read");
