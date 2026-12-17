@@ -1,6 +1,6 @@
 //! One pod from start to end.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use switchboard_core::{azure::TokenSource, model::Models, sandbox::SandboxProvider};
 use switchboard_db::{Cipher, Db, wake::Wake};
@@ -75,12 +75,17 @@ pub async fn run() -> Result<(), Failure> {
     }
     let app = app(state, teams.as_ref().map(Teams::router));
     let server = axum::serve(listener, app).into_future();
-    tokio::select! {
-        ended = server => ended?,
-        () = told_to_stop() => {}
-    }
+    tokio::pin!(server);
+    let farewell = tokio::select! {
+        ended = &mut server => return Ok(ended?),
+        farewell = told_to_stop() => farewell,
+    };
     tracing::info!("stopping: sessions are handed over to other pods");
     stop.cancel();
+    tokio::select! {
+        ended = &mut server => ended?,
+        () = tokio::time::sleep(farewell) => {}
+    }
     if let Some(teams) = &teams {
         teams.stop().await;
     }
@@ -100,8 +105,12 @@ fn sandboxes(
     })
 }
 
-/// Resolves on Ctrl-C and on the signal a cluster sends before it removes a pod.
-async fn told_to_stop() {
+/// For this long after a cluster's signal to stop, its load balancer may still send requests.
+const FAREWELL: Duration = Duration::from_secs(5);
+
+/// Resolves on Ctrl-C and on the signal a cluster sends before it removes a pod. Returns for how long requests are
+/// still to be answered.
+async fn told_to_stop() -> Duration {
     let interrupted = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -114,7 +123,7 @@ async fn told_to_stop() {
         }
     };
     tokio::select! {
-        () = interrupted => {}
-        () = terminated => {}
+        () = interrupted => Duration::ZERO,
+        () = terminated => FAREWELL,
     }
 }

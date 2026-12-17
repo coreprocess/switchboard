@@ -57,7 +57,9 @@ spec:
     spec:
       serviceAccountName: switchboard
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      # Tool calls that run when the pod is removed get this long to end; later ones are reported to their agent as
+      # interrupted, with an unknown outcome
+      terminationGracePeriodSeconds: 300
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

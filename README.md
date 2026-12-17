@@ -153,6 +153,8 @@ Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token f
 ## Operations
 
 - **Several pods.** Run at least two with rolling updates. PostgreSQL is the only shared state. A session is run by the pod that holds its lease; when a pod dies, another continues within about a minute. A tool call that was running then is reported to the agent as interrupted, never repeated.
+- **Stopping a pod.** It hands its sessions over and lets running tool calls end. Give it time for that (`terminationGracePeriodSeconds`, five minutes in the example); a call that is cut off is reported to its agent with an unknown outcome.
+- **What grows.** Switchboard keeps sessions that were not started in Teams, uploaded files and all versions of memory files until someone deletes them. Plan the database's storage accordingly.
 - **Backup.** Back up the database, and keep `MASTER_KEY` separately. The database holds everything: definitions, sessions, memory, skills and files.
 - **OAuth sign-ins.** An MCP server's authorisation server must allow the redirect URI `<PUBLIC_URL>/oauth/callback`. Admins connect credentials in the web app; Switchboard refreshes the tokens.
 - **Sandboxes** sleep after 15 minutes without use and are deleted with their session or when it is archived.
