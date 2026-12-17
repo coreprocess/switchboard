@@ -138,10 +138,13 @@ impl Switchboard {
         };
         match self.sessions.send(&call.session_id, vec![result]).await {
             Ok(_) | Err(switchboard_core::Error::NotFound(_)) => {}
-            // the session does not wait for it (yet); it is sent again when the session pauses for it
+            // a session waits for the result from the moment its log shows the call, so it was answered another way:
+            // by an interrupt, or by an admin in the web app
             Err(switchboard_core::Error::Conflict(_)) => {
-                tracing::info!(session_id = call.session_id, "tool result not accepted");
-                return Ok(());
+                tracing::info!(
+                    session_id = call.session_id,
+                    "tool result not needed any more"
+                );
             }
             Err(error) => return Err(error.into()),
         }

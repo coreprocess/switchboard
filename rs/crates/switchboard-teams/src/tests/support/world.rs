@@ -57,6 +57,8 @@ pub struct World {
     reading: Mutex<Reading>,
     /// How often a channel was read.
     reads: Mutex<usize>,
+    /// A reply that begins like this is refused, once.
+    refused_reply: Mutex<Option<String>>,
     next_id: Mutex<u64>,
     clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
 }
@@ -68,6 +70,7 @@ impl World {
             images: Mutex::default(),
             reading: Mutex::default(),
             reads: Mutex::default(),
+            refused_reply: Mutex::default(),
             next_id: Mutex::new(1_793_400_000_000),
             clock: Box::new(clock),
         }
@@ -100,6 +103,19 @@ impl World {
 
     pub fn reads(&self) -> usize {
         *self.reads.lock().expect("no poison")
+    }
+
+    pub fn refuse_reply(&self, beginning: &str) {
+        *self.refused_reply.lock().expect("no poison") = Some(beginning.to_owned());
+    }
+
+    /// Whether this reply is the one to refuse.
+    pub fn refuses(&self, text: &str) -> bool {
+        self.refused_reply
+            .lock()
+            .expect("no poison")
+            .take_if(|beginning| text.starts_with(beginning.as_str()))
+            .is_some()
     }
 
     /// Switchboard posts; a new thread without a root.

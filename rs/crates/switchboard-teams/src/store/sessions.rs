@@ -266,6 +266,33 @@ impl Store {
         .await
     }
 
+    /// How many messages of the answer to this turn's end are posted.
+    pub async fn posted_parts(&self, session_id: &str, seq: i64) -> sqlx::Result<usize> {
+        let parts: Option<i32> = sqlx::query_scalar(
+            "select answer_parts from teams_sessions where session_id = $1 and answer_seq = $2",
+        )
+        .bind(session_id)
+        .bind(seq)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(parts.map_or(0, |parts| usize::try_from(parts).unwrap_or(0)))
+    }
+
+    /// One more message of the answer is posted.
+    pub async fn count_posted_part(&self, session_id: &str, seq: i64) -> sqlx::Result<()> {
+        sqlx::query(
+            "update teams_sessions set
+                 answer_parts = case when answer_seq = $2 then answer_parts else 0 end + 1,
+                 answer_seq = $2
+             where session_id = $1",
+        )
+        .bind(session_id)
+        .bind(seq)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Takes or keeps the lease of an active session; `None` when another pod holds it.
     pub async fn acquire_lease(
         &self,

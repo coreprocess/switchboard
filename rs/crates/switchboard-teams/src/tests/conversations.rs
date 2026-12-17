@@ -191,6 +191,33 @@ async fn a_long_answer_becomes_several_messages() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_long_answer_that_failed_halfway_goes_on_where_it_stopped() {
+    let bench = bench(Options::default()).await;
+    bench.sessions.script(async |turn| {
+        turn.say(format!("{}\n\n{}", "a".repeat(9_000), "b".repeat(9_000)));
+    });
+    bench.world.refuse_reply("bbb");
+    let root = bench.say("much please").await;
+    eventually("both parts", async || {
+        bench
+            .world
+            .shown(&root)
+            .iter()
+            .any(|text| text.starts_with('b'))
+    })
+    .await;
+    settle().await;
+    let beginnings: Vec<String> = bench
+        .world
+        .shown(&root)
+        .iter()
+        .map(|text| text.chars().take(1).collect())
+        .collect();
+    assert_eq!(beginnings, ["a", "b"]);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_event_of_a_session_is_lost_or_repeated() {
     let bench = bench(Options {
         pods: 2,

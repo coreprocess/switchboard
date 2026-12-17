@@ -135,7 +135,9 @@ impl Switchboard {
                 self.ensure_working(session_id).await?;
             }
             EventBody::StatusIdle { stop_reason } if !of_subagent => {
-                return self.turn_stopped(session_id, stop_reason, turn).await;
+                return self
+                    .turn_stopped(session_id, event.seq, stop_reason, turn)
+                    .await;
             }
             EventBody::StatusTerminated {} if !of_subagent => {
                 let Some(entry) = self.store.session_entry(session_id).await? else {
@@ -163,6 +165,7 @@ impl Switchboard {
     async fn turn_stopped(
         &self,
         session_id: &str,
+        seq: i64,
         stop: &StopReason,
         turn: &mut Turn,
     ) -> Result<Step> {
@@ -174,7 +177,7 @@ impl Switchboard {
             StopReason::EndTurn => {
                 // ending the run can be repeated, so it comes first: a retry then posts the answer once
                 self.job_turn_ended(&entry, &turn.final_text).await?;
-                self.post_answer(&entry, &turn.final_text).await?;
+                self.post_answer(&entry, seq, &turn.final_text).await?;
                 Next::People
             }
             StopReason::RequiresAction { event_ids } => {
@@ -182,18 +185,19 @@ impl Switchboard {
             }
             StopReason::BudgetReached => {
                 if !turn.final_text.is_empty() {
-                    self.post_answer(&entry, &turn.final_text).await?;
+                    self.post_answer(&entry, seq, &turn.final_text).await?;
                 }
                 self.end_session(session_id, "budget_reached").await?;
                 return Ok(Step::Ended);
             }
             StopReason::RetriesExhausted => {
-                self.turn_failed(&entry, turn, "retries_exhausted", RETRIES_EXHAUSTED)
+                self.turn_failed(&entry, seq, turn, "retries_exhausted", RETRIES_EXHAUSTED)
                     .await?;
                 Next::People
             }
             StopReason::Refusal { .. } => {
-                self.turn_failed(&entry, turn, "refusal", REFUSAL).await?;
+                self.turn_failed(&entry, seq, turn, "refusal", REFUSAL)
+                    .await?;
                 Next::People
             }
         };
@@ -224,13 +228,14 @@ impl Switchboard {
     async fn turn_failed(
         &self,
         entry: &SessionEntry,
+        seq: i64,
         turn: &Turn,
         reason: &str,
         notice: &str,
     ) -> Result<()> {
         self.job_turn_failed(entry, reason).await?;
         if let Some(root_id) = &entry.root_id {
-            self.post_answer(entry, &turn.final_text).await?;
+            self.post_answer(entry, seq, &turn.final_text).await?;
             self.note(&entry.channel(), root_id, notice).await;
         }
         Ok(())

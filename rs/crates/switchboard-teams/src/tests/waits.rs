@@ -257,3 +257,31 @@ async fn a_wait_is_answered_once_whichever_pods_see_its_end() {
     assert_eq!(call.expect("there").status, CallStatus::Done);
     bench.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_was_answered_another_way_is_not_sent_again() {
+    let bench = waiting_bench(1).await;
+    let root = bench.say(r#"wait {"minutes":1}"#).await;
+    is_waiting(&bench, &root).await;
+    let session_id = bench.owner(&root).await;
+    // as an interrupt in the web app does
+    let interrupt = switchboard_core::event::IncomingEvent::Interrupt {};
+    switchboard_core::service::SessionService::send(&*bench.sessions, &session_id, vec![interrupt])
+        .await
+        .expect("sent");
+    settle().await;
+    bench.advance(Duration::from_secs(61));
+    eventually("nothing is left to send", async || {
+        let store = &bench.sb().store;
+        let waiting = store
+            .end_waits(
+                crate::store::tool_calls::Waiting::Session(&session_id),
+                "{}",
+            )
+            .await
+            .expect("read");
+        waiting.is_empty() && store.unanswered_waits().await.expect("read").is_empty()
+    })
+    .await;
+    bench.stop().await;
+}

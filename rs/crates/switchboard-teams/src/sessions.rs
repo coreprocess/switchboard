@@ -233,8 +233,9 @@ impl Switchboard {
         }
     }
 
-    /// Posts the final answer of a turn, which replaces the "working…" message; an empty one only removes that.
-    pub async fn post_answer(&self, entry: &SessionEntry, text: &str) -> Result<()> {
+    /// Posts the final answer of a turn, which replaces the "working…" message; an empty one only removes that. `seq`
+    /// is the turn's end: when its answer was posted in part before (an error, a pod that died), the rest follows.
+    pub async fn post_answer(&self, entry: &SessionEntry, seq: i64, text: &str) -> Result<()> {
         let Some(root_id) = &entry.root_id else {
             return Ok(());
         };
@@ -244,14 +245,21 @@ impl Switchboard {
             session_id: Some(&entry.session_id),
         };
         let mut working = self.store.take_working_message(&entry.session_id).await?;
-        for chunk in split_message(text, MAX_MESSAGE_UNITS) {
+        let posted = self.store.posted_parts(&entry.session_id, seq).await?;
+        for chunk in split_message(text, MAX_MESSAGE_UNITS)
+            .into_iter()
+            .skip(posted)
+        {
             let content = Outbound::text(chunk);
             if let Some(message_id) = working.take() {
                 match self
                     .publish_message(&channel, root_id, &message_id, &content, posting)
                     .await
                 {
-                    Ok(()) => continue,
+                    Ok(()) => {
+                        self.store.count_posted_part(&entry.session_id, seq).await?;
+                        continue;
+                    }
                     // someone deleted the "working…" message: the answer is posted instead
                     Err(Error::Platform(PlatformError::MessageGone)) => {}
                     Err(error) => {
@@ -265,6 +273,7 @@ impl Switchboard {
             }
             self.post_message(&channel, root_id, &content, posting)
                 .await?;
+            self.store.count_posted_part(&entry.session_id, seq).await?;
         }
         if let Some(message_id) = working {
             self.remove_message(entry, root_id, &message_id).await;

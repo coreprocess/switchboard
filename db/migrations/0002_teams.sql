@@ -125,6 +125,9 @@ create table teams_sessions (
     lease_owner        text,
     lease_until        timestamptz,
     working_message_id text,
+    -- the turn's end whose answer was posted last, and how many of its messages are out
+    answer_seq         bigint,
+    answer_parts       integer not null default 0,
     -- why Switchboard itself is stopping the session
     stopping           text,
     created_at         timestamptz not null,

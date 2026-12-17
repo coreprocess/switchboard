@@ -78,6 +78,9 @@ impl ChannelPlatform for World {
         root_id: &str,
         content: &Outbound,
     ) -> PlatformResult<String> {
+        if matches!(content, Outbound::Text { text, .. } if self.refuses(text)) {
+            return Err(PlatformError::failed("the platform does not answer"));
+        }
         Ok(self.posted(&channel.channel_id, Some(root_id), content).id)
     }
 
