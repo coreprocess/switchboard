@@ -7,6 +7,7 @@ pub mod deployments;
 pub mod environments;
 pub mod events;
 pub mod files;
+pub mod mcp_sign_ins;
 pub mod memories;
 pub mod run;
 pub mod sandboxes;
@@ -60,6 +61,10 @@ impl Db {
 
     pub const fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub const fn cipher(&self) -> &Cipher {
+        &self.cipher
     }
 }
 

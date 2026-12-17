@@ -3,6 +3,9 @@
 mod access;
 mod common;
 mod definitions;
+mod entra;
+mod mcp;
+mod mcp_sign_in;
 mod sessions;
 
 #[test]

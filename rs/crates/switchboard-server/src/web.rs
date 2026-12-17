@@ -36,8 +36,10 @@ pub fn app(config: &Config) -> Router {
     let pages = ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")));
     Router::new()
         .nest("/assets", assets)
-        // a mistyped address of the API must not be answered with a page
+        // programs that look for something here must not be answered with a page
         .route("/v1/{*path}", any(not_found))
+        .route("/mcp", any(not_found))
+        .route("/.well-known/{*path}", any(not_found))
         .fallback_service(pages)
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,

@@ -72,6 +72,10 @@ impl ApiError {
         }
     }
 
+    pub const fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }

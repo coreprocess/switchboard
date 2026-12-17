@@ -1,76 +1,15 @@
 //! Who gets in.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use aws_lc_rs::signature::KeyPair;
-use axum::{Json, Router, http::StatusCode, routing::get};
-use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use switchboard_server::identity::Authenticator;
 
-use crate::common::Server;
-
-const TENANT: &str = "00000000-0000-0000-0000-000000000001";
-const APP: &str = "00000000-0000-0000-0000-0000000000aa";
+use crate::{
+    common::Server,
+    entra::{APP, Entra, TENANT},
+};
 
 type Change = fn(&mut Value);
-
-/// Stands in for Microsoft Entra ID.
-struct Entra {
-    key: aws_lc_rs::rsa::KeyPair,
-    authority: String,
-}
-
-impl Entra {
-    async fn start() -> Self {
-        let key =
-            aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).expect("a key");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let authority = format!("http://{}", listener.local_addr().expect("an address"));
-        let encode = |bytes: &[u8]| BASE64_URL_SAFE_NO_PAD.encode(bytes);
-        let public = key.public_key();
-        let keys = json!({"keys": [{
-            "kid": "k1", "kty": "RSA",
-            "n": encode(public.modulus().big_endian_without_leading_zero()),
-            "e": encode(public.exponent().big_endian_without_leading_zero()),
-        }]});
-        let metadata = json!({"jwks_uri": format!("{authority}/keys")});
-        let app = Router::new()
-            .route(
-                &format!("/{TENANT}/v2.0/.well-known/openid-configuration"),
-                get(move || async { Json(metadata) }),
-            )
-            .route("/keys", get(move || async { Json(keys) }));
-        tokio::spawn(axum::serve(listener, app).into_future());
-        Self { key, authority }
-    }
-
-    fn token(&self, change: impl FnOnce(&mut Value)) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after 1970")
-            .as_secs();
-        let mut claims = json!({
-            "aud": APP, "iss": format!("https://login.microsoftonline.com/{TENANT}/v2.0"), "tid": TENANT,
-            "oid": "person", "name": "Ada", "nbf": now - 10, "exp": now + 600, "roles": ["Switchboard.User"],
-        });
-        change(&mut claims);
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some("k1".to_owned());
-        let key =
-            aws_lc_rs::encoding::AsDer::<aws_lc_rs::encoding::Pkcs8V1Der<'_>>::as_der(&self.key)
-                .expect("the key as DER");
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            base64::prelude::BASE64_STANDARD.encode(key.as_ref())
-        );
-        let key = EncodingKey::from_rsa_pem(pem.as_bytes()).expect("a signing key");
-        encode(&header, &claims, &key).expect("a token")
-    }
-}
 
 async fn server(entra: &Entra) -> Server {
     let variables = [("ENTRA_TENANT_ID", TENANT), ("ENTRA_CLIENT_ID", APP)];
@@ -152,6 +91,7 @@ async fn users_work_with_sessions_and_admins_change_definitions() {
     let start = json!({"deployment_id": deployment, "content": []});
     let session = server.ok("POST", "/v1/sessions", Some(start)).await;
     assert_eq!(session["metadata"]["created_by"], "Ada");
+    assert_eq!(session["metadata"]["created_by_id"], "person");
     let path = format!("/v1/sessions/{}", session["id"].as_str().expect("an ID"));
     let result =
         json!({"events": [{"type": "user.custom_tool_result", "custom_tool_use_id": "x"}]});

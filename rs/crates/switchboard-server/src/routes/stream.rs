@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use switchboard_core::{Error, event::SessionEvent, service::EventQuery};
 use switchboard_db::wake::TextDelta;
 use tokio::{
-    sync::{broadcast::error::RecvError, mpsc},
+    sync::{
+        broadcast::{self, error::RecvError},
+        mpsc,
+    },
     time::Instant,
 };
 use utoipa::{IntoParams, ToSchema};
@@ -22,7 +25,7 @@ use crate::{
 };
 
 /// Finds events whose signal was lost.
-const SWEEP: Duration = Duration::from_secs(10);
+pub const SWEEP: Duration = Duration::from_secs(10);
 /// Ends a stream before the sign-in it was opened with gets old; the browser opens the next one.
 const MAX_AGE: Duration = Duration::from_secs(30 * 60);
 const BUFFER: usize = 64;
@@ -103,12 +106,7 @@ async fn send_all(
                 () = sender.closed() => return Ok(()),
                 () = tokio::time::sleep_until(end) => return Ok(()),
                 _ = sweep.tick() => break,
-                signal = signals.recv() => match signal {
-                    Ok(session) if session == id => break,
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => return Ok(()),
-                },
+                () = news_of(id, &mut signals) => break,
                 text = texts.recv() => {
                     if let Ok(text) = text
                         && text.session_id == id
@@ -118,6 +116,17 @@ async fn send_all(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Returns when the session may have new events; never when there are no signals any more.
+pub async fn news_of(id: &str, signals: &mut broadcast::Receiver<String>) {
+    loop {
+        match signals.recv().await {
+            Ok(session) if session != id => {}
+            Ok(_) | Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 }

@@ -51,14 +51,23 @@ struct Claims {
     name: Option<String>,
     #[serde(default)]
     roles: Vec<String>,
+    /// Only in the ID token of a sign-in that asked for it.
+    #[serde(default)]
+    nonce: Option<String>,
+}
+
+/// The app registration people sign in to.
+pub struct Entra {
+    pub tenant_id: String,
+    pub client_id: String,
+    /// The address of Microsoft Entra ID.
+    pub authority: String,
+    pub http: reqwest::Client,
+    keys: SigningKeys,
 }
 
 pub enum Authenticator {
-    Entra {
-        tenant_id: String,
-        client_id: String,
-        keys: Box<SigningKeys>,
-    },
+    Entra(Box<Entra>),
     Open,
 }
 
@@ -82,30 +91,45 @@ impl Authenticator {
                 let metadata =
                     format!("{authority}/{tenant_id}/v2.0/.well-known/openid-configuration");
                 let metadata = Url::parse(&metadata).expect("an address");
-                Ok(Self::Entra {
+                Ok(Self::Entra(Box::new(Entra {
                     tenant_id: tenant_id.clone(),
                     client_id: client_id.clone(),
-                    keys: Box::new(SigningKeys::new(metadata, http)),
-                })
+                    authority: authority.to_owned(),
+                    keys: SigningKeys::new(metadata, http.clone()),
+                    http,
+                })))
             }
         }
     }
 
     pub async fn identify(&self, headers: &HeaderMap) -> ApiResult<Identity> {
-        let Self::Entra {
-            tenant_id,
-            client_id,
-            keys,
-        } = self
-        else {
-            return Ok(Identity {
-                id: "developer".to_owned(),
-                name: "Developer".to_owned(),
-                role: Role::Admin,
-            });
-        };
-        let token = bearer(headers).ok_or_else(|| unauthenticated("Sign in first."))?;
-        let key = keys.key_of(token).await.map_err(|error| match error {
+        match self {
+            Self::Entra(entra) => {
+                let token = bearer(headers).ok_or_else(|| unauthenticated("Sign in first."))?;
+                entra.person(token).await
+            }
+            Self::Open => Ok(Identity::developer()),
+        }
+    }
+}
+
+impl Entra {
+    /// The person an access token of this app speaks for.
+    async fn person(&self, token: &str) -> ApiResult<Identity> {
+        self.verify(token).await?.into_identity()
+    }
+
+    /// The person of an ID token that answers the sign-in with this nonce; `None` for a renewed sign-in.
+    pub async fn signed_in(&self, id_token: &str, nonce: Option<&str>) -> ApiResult<Identity> {
+        let claims = self.verify(id_token).await?;
+        if nonce.is_some() && claims.nonce.as_deref() != nonce {
+            return Err(unauthenticated("The answer belongs to another sign-in."));
+        }
+        claims.into_identity()
+    }
+
+    async fn verify(&self, token: &str) -> ApiResult<Claims> {
+        let key = self.keys.key_of(token).await.map_err(|error| match error {
             KeyError::Refused(why) => unauthenticated(why),
             KeyError::NoKeys => ApiError::new(
                 ErrorKind::UnavailableError,
@@ -114,26 +138,43 @@ impl Authenticator {
         })?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.validate_nbf = true;
-        validation.set_audience(&[client_id]);
-        validation.set_issuer(&[format!("{AUTHORITY}/{tenant_id}/v2.0")]);
+        validation.set_audience(&[&self.client_id]);
+        validation.set_issuer(&[format!("{AUTHORITY}/{}/v2.0", self.tenant_id)]);
         validation.set_required_spec_claims(&["exp", "aud", "iss"]);
         let claims = decode::<Claims>(token, &key.decoding, &validation)
             .map_err(|error| unauthenticated(error.to_string()))?
             .claims;
-        if &claims.tid != tenant_id {
+        if claims.tid != self.tenant_id {
             return Err(unauthenticated("The sign-in belongs to another tenant."));
         }
-        let role = role_of(&claims.roles).ok_or_else(|| {
+        Ok(claims)
+    }
+}
+
+impl Claims {
+    fn into_identity(self) -> ApiResult<Identity> {
+        let role = role_of(&self.roles).ok_or_else(|| {
             ApiError::new(
                 ErrorKind::PermissionError,
                 "You have no role in Switchboard. Ask an administrator to assign one to you.",
             )
         })?;
         Ok(Identity {
-            name: claims.name.unwrap_or_else(|| claims.oid.clone()),
-            id: claims.oid,
+            name: self.name.unwrap_or_else(|| self.oid.clone()),
+            id: self.oid,
             role,
         })
+    }
+}
+
+impl Identity {
+    /// Who works with a server nobody signs in to.
+    pub fn developer() -> Self {
+        Self {
+            id: "developer".to_owned(),
+            name: "Developer".to_owned(),
+            role: Role::Admin,
+        }
     }
 }
 

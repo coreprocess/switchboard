@@ -137,6 +137,7 @@ pub async fn list(
         deployment_id: query.deployment_id,
         status: query.status,
         with_archived: query.include_archived,
+        created_by_id: None,
         before: query.page.as_deref().map(read_page).transpose()?,
         limit: limit + 1,
     };
@@ -164,19 +165,35 @@ fn read_page(page: &str) -> ApiResult<(Timestamp, String)> {
 pub async fn create(
     State(state): State<Arc<AppState>>,
     identity: Identity,
-    Body(start): Body<SessionStart>,
+    Body(start_from): Body<SessionStart>,
 ) -> ApiResult<(StatusCode, Json<Session>)> {
+    let session = start(&state, identity, start_from).await?;
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// Starts a session for a person. The metadata say who it was.
+pub async fn start(
+    state: &AppState,
+    identity: Identity,
+    start: SessionStart,
+) -> ApiResult<Session> {
+    let created_by = [
+        ("created_by", identity.name),
+        ("created_by_id", identity.id),
+    ];
     let session = state
         .engine
         .create_session(NewSession {
             deployment_id: start.deployment_id,
             title: start.title.filter(|title| !title.trim().is_empty()),
-            metadata: BTreeMap::from([("created_by".to_owned(), identity.name)]),
+            metadata: created_by
+                .map(|(name, value)| (name.to_owned(), value))
+                .into(),
             first_message: from_person(start.content),
             ..NewSession::default()
         })
         .await?;
-    Ok((StatusCode::CREATED, Json(session)))
+    Ok(session)
 }
 
 #[utoipa::path(get, path = "/v1/sessions/{id}", tag = "sessions", operation_id = "get_session",
@@ -271,7 +288,7 @@ pub async fn delete(
     Ok(DONE)
 }
 
-fn event_from_person(event: IncomingEvent) -> IncomingEvent {
+pub fn event_from_person(event: IncomingEvent) -> IncomingEvent {
     match event {
         IncomingEvent::Message { content } => IncomingEvent::Message {
             content: from_person(content),

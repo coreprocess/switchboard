@@ -18,6 +18,11 @@ fn error(text: impl Into<String>) -> ConfigError {
     ConfigError(text.into())
 }
 
+/// The version of the image; a build on a developer's machine has none.
+pub fn version() -> String {
+    std::env::var("SWITCHBOARD_VERSION").unwrap_or_else(|_| "dev".to_owned())
+}
+
 /// How people sign in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
@@ -45,6 +50,9 @@ pub struct Config {
     pub database_url: String,
     pub master_key: String,
     pub sign_in: SignIn,
+    /// The token the cluster gives the pod. The app registration trusts it in place of a secret when people sign in
+    /// for an MCP client.
+    pub federated_token_file: Option<PathBuf>,
     pub sandboxes: SandboxConfig,
     /// Where the sandboxes' egress proxies reach the hook.
     pub egress_hook_url: Url,
@@ -110,10 +118,16 @@ impl Config {
             database_url: required("DATABASE_URL")?,
             master_key: required("MASTER_KEY")?,
             sign_in,
+            federated_token_file: get("AZURE_FEDERATED_TOKEN_FILE").map(PathBuf::from),
             sandboxes,
             egress_hook_url,
             web_dir: get("WEB_DIR").map(PathBuf::from),
         })
+    }
+
+    /// The installation as other programs name it: without a path and a trailing slash.
+    pub fn origin(&self) -> String {
+        self.public_url.origin().ascii_serialization()
     }
 
     /// An address of this installation.

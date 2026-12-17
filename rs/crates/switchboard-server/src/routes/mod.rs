@@ -8,7 +8,7 @@ mod memory;
 mod models;
 mod oauth;
 mod services;
-mod sessions;
+pub mod sessions;
 mod setup;
 mod skills;
 pub mod stream;

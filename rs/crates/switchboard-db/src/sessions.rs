@@ -38,6 +38,8 @@ pub struct SessionFilter {
     pub deployment_id: Option<String>,
     pub status: Option<SessionStatus>,
     pub with_archived: bool,
+    /// Only sessions this person started (`metadata.created_by_id`).
+    pub created_by_id: Option<String>,
     /// Only sessions created before this one (its time and ID): the next page.
     pub before: Option<(Timestamp, String)>,
     pub limit: i64,
@@ -132,7 +134,8 @@ impl Db {
              where ($1::text is null or agent_id = $1) and ($2::text is null or deployment_id = $2)
                and ($3::text is null or status = $3) and ($4 or archived_at is null)
                and ($5::timestamptz is null or (created_at, id) < ($5, $6))
-             order by created_at desc, id desc limit $7",
+               and ($7::text is null or metadata ->> 'created_by_id' = $7)
+             order by created_at desc, id desc limit $8",
         )
         .bind(&filter.agent_id)
         .bind(&filter.deployment_id)
@@ -140,6 +143,7 @@ impl Db {
         .bind(filter.with_archived)
         .bind(before_time)
         .bind(before_id)
+        .bind(&filter.created_by_id)
         .bind(filter.limit.clamp(1, 200))
         .fetch_all(&self.pool)
         .await

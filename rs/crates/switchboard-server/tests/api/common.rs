@@ -12,7 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use switchboard_core::{
     azure::{TokenError, TokenSource},
-    content::Block,
+    content::{Block, Message},
     model::{
         ModelError, ModelInfo, ModelRequest, ModelResponse, ModelStop, Models, Processing,
         Provider, TextSink,
@@ -30,8 +30,34 @@ use switchboard_server::{
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-/// Repeats what it was told last.
+/// Repeats what it was told last. Some words make it do something else: `work` says so and uses a tool, `integrate`
+/// calls a custom tool, `recall` repeats the conversation's first message, `hang` goes on until it is interrupted.
 struct Echo;
+
+fn echo(messages: &[Message]) -> (Vec<Block>, ModelStop) {
+    let text = messages.last().expect("a message").text();
+    let calls = |name: &str, input: Value| Block::ToolUse {
+        id: format!("call_{}", messages.len()),
+        name: name.to_owned(),
+        input,
+    };
+    let says = |text: &str| Block::Text {
+        text: text.to_owned(),
+    };
+    match text.as_str() {
+        "" => (vec![says("Done.")], ModelStop::EndTurn),
+        "work" => {
+            let content = vec![
+                says("Let me look."),
+                calls("bash", json!({"command": "true"})),
+            ];
+            (content, ModelStop::ToolUse)
+        }
+        "integrate" => (vec![calls("order", json!({}))], ModelStop::ToolUse),
+        "recall" => (vec![says(&messages[0].text())], ModelStop::EndTurn),
+        _ => (vec![says(&text)], ModelStop::EndTurn),
+    }
+}
 
 #[async_trait]
 impl Models for Echo {
@@ -53,14 +79,21 @@ impl Models for Echo {
         &self,
         request: ModelRequest,
         sink: &dyn TextSink,
-        _cancel: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<ModelResponse, ModelError> {
         let text = request.messages.last().expect("a message").text();
-        sink.text(&text);
+        if text == "hang" {
+            cancel.cancelled().await;
+            return Err(ModelError::Cancelled);
+        }
+        let (content, stop) = echo(&request.messages);
+        if let Some(Block::Text { text }) = content.first() {
+            sink.text(text);
+        }
         Ok(ModelResponse {
-            content: vec![Block::Text { text }],
+            content,
             thinking_summary: None,
-            stop: ModelStop::EndTurn,
+            stop,
             usage: Usage::default(),
         })
     }
@@ -70,7 +103,7 @@ pub struct Server {
     app: Router,
     pub token: Option<String>,
     stop: CancellationToken,
-    _db: TestDb,
+    pub test_db: Arc<TestDb>,
 }
 
 impl Server {
@@ -86,7 +119,15 @@ impl Server {
         variables: &[(&str, &str)],
         authenticator: impl FnOnce(&SignIn) -> Authenticator,
     ) -> Self {
-        let test_db = TestDb::new().await;
+        Self::on(Arc::new(TestDb::new().await), variables, authenticator)
+    }
+
+    /// Another pod may use the same database.
+    pub fn on(
+        test_db: Arc<TestDb>,
+        variables: &[(&str, &str)],
+        authenticator: impl FnOnce(&SignIn) -> Authenticator,
+    ) -> Self {
         let base = [
             ("PUBLIC_URL", "http://localhost:8080"),
             ("SANDBOX_PROVIDER", "docker"),
@@ -125,7 +166,7 @@ impl Server {
             app: app(Arc::new(state), None),
             token: None,
             stop,
-            _db: test_db,
+            test_db,
         }
     }
 
@@ -148,15 +189,7 @@ impl Server {
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let response = self.send(method, path, body).await;
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("a body");
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        read(self.send(method, path, body).await).await
     }
 
     /// A request that has to succeed.
@@ -168,17 +201,89 @@ impl Server {
 
     /// An agent that repeats everything, ready to start; returns the deployment's ID.
     pub async fn deploy(&self) -> String {
-        let agent = json!({"name": "echo", "model": {"id": "echo"}});
+        self.deploy_agent(json!({"name": "echo", "model": {"id": "echo"}}))
+            .await
+    }
+
+    pub async fn deploy_agent(&self, agent: Value) -> String {
         let agent = self.ok("POST", "/v1/agents", Some(agent)).await;
         let environment =
-            json!({"name": "open", "config": {"networking": {"type": "unrestricted"}}});
+            json!({"name": agent["name"], "config": {"networking": {"type": "unrestricted"}}});
         let environment = self.ok("POST", "/v1/environments", Some(environment)).await;
         let deployment = json!({
-            "name": "echo", "agent": {"id": agent["id"]}, "environment_id": environment["id"],
+            "name": agent["name"], "agent": {"id": agent["id"]}, "environment_id": environment["id"],
         });
         let deployment = self.ok("POST", "/v1/deployments", Some(deployment)).await;
         deployment["id"].as_str().expect("an ID").to_owned()
     }
+}
+
+/// An MCP tool's result: Switchboard's facts and the agent's words.
+pub struct ToolResult {
+    pub facts: Value,
+    pub words: String,
+}
+
+impl Server {
+    /// A request of the Model Context Protocol, as clients of its current revision send it.
+    pub async fn mcp(&self, method: &str, mut params: Value) -> (StatusCode, Value) {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let mut request = Request::post("/mcp")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", method);
+        if let Some(name) = params["name"].as_str() {
+            request = request.header("Mcp-Name", name);
+        }
+        if let Some(token) = &self.token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let request = request.body(Body::from(body.to_string()));
+        read(self.raw(request.expect("a request")).await).await
+    }
+
+    async fn tool_texts(&self, name: &str, arguments: Value) -> (Vec<String>, bool) {
+        let params = json!({"name": name, "arguments": arguments});
+        let (status, answer) = self.mcp("tools/call", params).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let result = &answer["result"];
+        assert_eq!(result["resultType"], "complete");
+        let texts = result["content"].as_array().expect("content").iter();
+        let texts = texts.map(|part| part["text"].as_str().expect("text").to_owned());
+        (texts.collect(), result["isError"] == true)
+    }
+
+    /// A call that has to succeed.
+    pub async fn tool(&self, name: &str, arguments: Value) -> ToolResult {
+        let (mut texts, is_error) = self.tool_texts(name, arguments).await;
+        assert!(!is_error, "{name}: {texts:?}");
+        let facts = serde_json::from_str(&texts.remove(0)).expect("facts");
+        ToolResult {
+            facts,
+            words: texts.join("\n"),
+        }
+    }
+
+    /// A call that has to fail; returns why.
+    pub async fn refused_tool(&self, name: &str, arguments: Value) -> String {
+        let (texts, is_error) = self.tool_texts(name, arguments).await;
+        assert!(is_error, "{name}: {texts:?}");
+        texts.join("\n")
+    }
+}
+
+pub async fn read(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("a body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 impl Drop for Server {

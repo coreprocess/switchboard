@@ -7,6 +7,7 @@ Switchboard is a self-hosted agent platform. It stores agent definitions, runs a
 - **Sandboxes** are Azure Container Apps Sandboxes: one per session, with limited network access and without secrets.
 - **Memory** is a set of files with history, shared between the sessions that mount it.
 - **Teams channels** are bound to a deployment: every thread is a conversation with a session of its own, and jobs run on a schedule.
+- **Local agents** such as Claude Code talk to Switchboard's agents for their person, over the Model Context Protocol (MCP).
 
 The HTTP API follows the resource shapes of Claude Managed Agents, so definitions written for that platform carry over. It is a subset; [spec/architecture.md](spec/architecture.md) says what is left out.
 
@@ -27,6 +28,7 @@ flowchart LR
     subgraph People
         T[Teams channels]
         W[Web app]
+        L[Local agents]
     end
     subgraph Switchboard["Switchboard (2+ pods)"]
         A[API and Teams bot]
@@ -40,6 +42,7 @@ flowchart LR
     X[MCP servers]
     T <--> A
     W <--> A
+    L <-- MCP --> A
     A --- P
     E --- P
     E --> M
@@ -83,6 +86,14 @@ Create an app registration for the web app and the API:
 - assignment required, with your people or groups assigned to a role.
 
 Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token for `<client id>/.default`.
+
+For [local agents](#local-agents-mcp), Switchboard signs people in itself, through the same app registration. Add to it:
+
+- the platform **Web** with the redirect URI `https://<host>/oauth/mcp/callback`;
+- a federated credential for the pods' service account (issuer: the cluster's OIDC issuer, subject `system:serviceaccount:<namespace>:<service account>`, audience `api://AzureADTokenExchange`), like the one of step 1. It takes the place of a client secret;
+- consent to the delegated Microsoft Graph permissions `openid`, `profile` and `offline_access`, if people may not consent themselves.
+
+Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the log says so at the start.
 
 ### 5. Teams (optional)
 
@@ -148,7 +159,30 @@ Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token f
 | `/api/messages` | Bot Framework token | Teams |
 | `/hooks/egress` | token of a sandbox | Puts credentials into requests |
 | `/oauth/callback` | a running sign-in | End of an MCP server's OAuth sign-in |
+| `/mcp` | users, with a token of `/oauth/mcp` | MCP server for local agents |
+| `/oauth/mcp/register`, `/authorize`, `/callback`, `/token`, `/.well-known/oauth-*` | everyone; a token needs a role | Sign-in of MCP clients |
 | `/healthz`, `/readyz` | everyone | Liveness; readiness (the database answers) |
+
+## Local agents (MCP)
+
+People connect their local agent to `https://<host>/mcp`. In Claude Code:
+
+```sh
+claude mcp add --transport http switchboard https://<host>/mcp
+claude mcp login switchboard
+```
+
+The second command, or `/mcp` in a session, opens the browser for the sign-in. Other clients work if they register themselves (OAuth dynamic client registration) and receive the sign-in's result on the same computer (`http://localhost`, `127.0.0.1` or `[::1]`).
+
+| Tool | Does |
+|---|---|
+| `list_agents` | Lists the deployments: what each is for, its model, and where that processes data |
+| `start_conversation`, `send_message` | Start a session or continue one, and wait for the reply |
+| `wait_for_reply` | Goes on waiting while an agent works |
+| `list_conversations` | Lists the sessions the person started, here or in the web app |
+| `interrupt` | Stops the agent's current turn |
+
+A call waits at most 50 seconds and then returns what there is, so an agent may work for as long as it needs. A tool call that a person has to confirm cannot be decided through MCP: the local agent gets the link to the session in the web app for its person.
 
 ## Operations
 
@@ -158,6 +192,7 @@ Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token f
 - **Backup.** Back up the database, and keep `MASTER_KEY` separately. The database holds everything: definitions, sessions, memory, skills and files.
 - **OAuth sign-ins.** An MCP server's authorisation server must allow the redirect URI `<PUBLIC_URL>/oauth/callback`. Admins connect credentials in the web app; Switchboard refreshes the tokens.
 - **GitHub Apps.** Agents can work on GitHub as a GitHub App, without any stored secret. Import the app's private key into Azure Key Vault as an RSA key that may only `sign`, and let Switchboard's identity sign with it (role *Key Vault Crypto User*, or a custom role with the action `keys/sign`), or a managed identity per app that trusts the pods' service account with a federated credential. Add a credential of the kind *GitHub App* with the app's client ID, the key's address and the accounts the app is installed for; **Check** gets a token for each of them. Scripts and GitHub's MCP server then get tokens of one hour, each for the account the request is about. Put apps with different rights into different vaults: a deployment's vaults decide which one its sessions can use.
+- **MCP clients** stay signed in for up to 30 days. Switchboard asks Entra for the person's role at least once an hour while a client is in use; whoever lost it is signed out. A proxy in front must allow requests of 60 seconds and pass `/mcp`, `/oauth/mcp/*` and `/.well-known/oauth-*`. After a change of `MASTER_KEY`, clients have to be added and signed in again.
 - **Sandboxes** sleep after 15 minutes without use and are deleted with their session or when it is archived.
 - **Budgets** stop a session when its cost at list prices reaches the limit of its deployment.
 
@@ -168,6 +203,7 @@ Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token f
 - **Vaults** are encrypted with AES-256-GCM; the API never returns a secret.
 - **Roles** are checked for whole groups of routes. Only admins change definitions, so only they decide which agent can do what.
 - **Untrusted input on all sides.** Text from people, tools, memory and web pages is data. Only Switchboard writes `[teams]` and `[switchboard:…]` header lines; whoever types one gets `[user-typed …]`.
+- **Local agents** act with the role `Switchboard.User`, also for admins, and can neither confirm tool calls nor answer custom tools. Before a client gets a token, its person confirms it on a page of Switchboard; codes go only to the person's own computer. Tokens for `/mcp` are not valid for the API, and the API's not for `/mcp`.
 - **Teams.** Only activities with a valid Bot Framework token from configured tenants are handled. The first click on a card counts, only from the card's own thread, and the clicker comes from the verified activity.
 - **Everyone who can post in a bound channel can talk to its agent.** Choose channels accordingly.
 - **Logs** contain IDs, sizes and outcomes, not content or secrets.

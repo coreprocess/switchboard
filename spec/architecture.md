@@ -2,11 +2,11 @@
 
 Switchboard is an agent platform: it stores agent definitions, runs agent sessions, gives each session an isolated
 sandbox, keeps credentials away from models and scripts, and connects agents to people through Microsoft Teams and a
-web interface. Models come from the deploying project's own Azure resources.
+web interface, and to people's local agents through MCP. Models come from the deploying project's own Azure resources.
 
 The HTTP API follows the resource shapes and field names of Claude Managed Agents (agents, environments, vaults,
 memory stores, skills, deployments, sessions, events), so a setup written for that platform can be imported. It is a
-subset; section 10 lists what is left out. [README.md](../README.md) covers setup and configuration,
+subset; section 11 lists what is left out. [README.md](../README.md) covers setup and configuration,
 [teams.md](teams.md) the behaviour in Teams.
 
 ## 1. Workspaces
@@ -20,7 +20,7 @@ subset; section 10 lists what is left out. [README.md](../README.md) covers setu
 | `rs/crates/switchboard-engine` | The agent loop: tools, MCP, subagents, advisor, skills, memory, compaction, budgets |
 | `rs/crates/switchboard-openid` | Signing keys of OpenID providers (Entra ID, Bot Framework) |
 | `rs/crates/switchboard-teams` | Teams: bot, Graph, conversations, relay, cards, jobs, channel tools |
-| `rs/crates/switchboard-server` | The one binary: HTTP API, sign-in, web app hosting, workers |
+| `rs/crates/switchboard-server` | The one binary: HTTP API, MCP server for local agents, sign-in, web app hosting, workers |
 | `ts/app` | Web interface (React, Fluent UI, Vite) |
 | `ts/libs/api` | API client types, generated from `spec/openapi.json` |
 | `spec/` | This document and the generated `openapi.json` |
@@ -112,14 +112,49 @@ request's path or search, else the credential's first one; a script chooses anot
 `<placeholder>.<account>`, which GraphQL requests need. Calls of GitHub's MCP server choose by their `owner`, `org` or
 `query`.
 
-## 7. MCP
+## 7. MCP servers of agents
 
 Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
 vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, or `github_app`. A refresh is serialised
 through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
 OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
 
-## 8. Memory
+## 8. MCP server for local agents
+
+`/mcp` (`switchboard-server/src/mcp`) lets a person's local agent talk to the deployments. It is not part of
+`spec/openapi.json`; the protocol describes itself.
+
+**Protocol.** Streamable HTTP without sessions or streams: every request stands alone and gets one JSON answer, so any
+pod can serve it. Clients of revision 2026-07-28 and of the handshake revisions since 2025-03-26 are served.
+
+**Conversations.** A conversation is a session, started and continued through the same code as the API. Its metadata
+names the person (`created_by`, `created_by_id`). A tool that waits follows the session's events, woken like the event
+stream, and returns when the agent rests, needs a person, or 50 seconds are over. A result has two parts: facts from
+Switchboard as JSON (state, what to do next, link, cost, and `after`, the last event it covers), and the agent's words,
+marked as information from another program. `after` leaves out what the client has seen; the latest answer always comes,
+so a lost response loses nothing.
+
+**Confirmations.** No tool decides about tool calls: the local model would confirm in place of its person. The result
+says what the session waits for and links to it. A custom tool's result comes from the integration that knows the
+tool, so a waiting tool keeps waiting for it.
+
+**Sign-in.** Entra ID registers no clients by itself, so Switchboard is the authorisation server of MCP clients and
+signs people in at Entra behind it, as a confidential client whose assertion is the pod's federated token.
+
+1. Registration stores nothing: the client ID is the sealed registration. Only public clients with loopback redirect
+   URIs are accepted.
+2. `/oauth/mcp/authorize` shows which client asks. Only the person's confirmation, bound to the browser by a cookie,
+   leads on to Entra; without it, a foreign page could use an existing Entra session to get a code.
+3. The callback checks the role and gives the client a code (two minutes, once, PKCE).
+4. Access tokens last an hour; refresh tokens rotate, and each refresh asks Entra for the role again. A sign-in ends
+   after 30 days, when Entra refuses, or when a code or a used refresh token comes back. A refresh token works again
+   for a minute, for a client that lost the answer.
+
+Between these steps the state travels sealed under a key derived from `MASTER_KEY`. `mcp_sign_ins` and `mcp_tokens`
+hold codes and tokens as SHA-256 hashes and Entra's refresh token encrypted; codes and refresh tokens are redeemed with
+conditional writes.
+
+## 9. Memory
 
 A memory store is a set of text files (at most 100 kB each) with version history. A session sees its stores as
 directories. Before each sandbox tool call, changes by other sessions are written into the sandbox; after it, changed
@@ -127,15 +162,16 @@ files are stored with the hash they were based on. Concurrent changes are merged
 version wins, the session's own version is kept in `/tmp/memory-conflicts`, and the tool result says so. Changes in
 `read_only` stores are reverted.
 
-## 9. Security
+## 10. Security
 
 - People sign in with Microsoft Entra ID. App roles: `Switchboard.Admin` (everything), `Switchboard.User` (read,
-  start and continue sessions). The Teams endpoint verifies Bot Framework tokens.
+  start and continue sessions). The Teams endpoint verifies Bot Framework tokens. `/mcp` takes only tokens that
+  Switchboard issued for it, and always acts with the role `Switchboard.User`.
 - Vault secrets are encrypted with AES-256-GCM under `MASTER_KEY` and never returned by the API.
 - Content from people, tools and memory is data. Only Switchboard writes `[teams]` and `[switchboard:…]` header lines.
 - Logs carry IDs, sizes and outcomes, never secrets or content above `debug`.
 
-## 10. Left out
+## 11. Left out
 
 Workflows, outcomes, the web search tool, schedules on deployments (jobs belong to Teams channels), GitHub repository
 resources, webhooks, workspaces, and Anthropic's own skills (they are not redistributable).

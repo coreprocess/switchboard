@@ -13,8 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AppState, app,
-    config::{Config, SandboxConfig, SignIn},
+    config::{self, Config, SandboxConfig, SignIn},
     identity::Authenticator,
+    mcp,
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -59,7 +60,10 @@ pub async fn run() -> Result<(), Failure> {
         .transpose()?;
 
     let listener = TcpListener::bind(config.listen).await?;
-    let version = std::env::var("SWITCHBOARD_VERSION").unwrap_or_else(|_| "dev".to_owned());
+    if !mcp::is_offered(&config) {
+        tracing::info!("MCP is off: AZURE_FEDERATED_TOKEN_FILE is not set");
+    }
+    let version = config::version();
     tracing::info!(version, address = %config.listen, url = %config.public_url, "listening");
     let state = Arc::new(AppState {
         authenticator: Authenticator::new(&config.sign_in)?,

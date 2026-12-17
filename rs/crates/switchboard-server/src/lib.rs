@@ -25,6 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 pub mod config;
 pub mod error;
 pub mod identity;
+mod mcp;
 mod routes;
 pub mod serve;
 mod web;
@@ -102,7 +103,10 @@ pub fn app(state: Arc<AppState>, teams: Option<Router>) -> Router {
     let users = routes::for_users().route_layer(from_fn_with_state(state.clone(), require_user));
     let admins = routes::for_admins().route_layer(from_fn_with_state(state.clone(), require_admin));
     let (api, _) = describe(users, admins);
-    let mut app = api.merge(routes::for_services()).with_state(state.clone());
+    let mut app = api
+        .merge(routes::for_services())
+        .merge(mcp::router(&state))
+        .with_state(state.clone());
     if let Some(teams) = teams {
         app = app.merge(teams);
     }
