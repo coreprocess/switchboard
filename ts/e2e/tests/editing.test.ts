@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
@@ -12,6 +12,50 @@ async function send(page: Page, method: 'GET' | 'POST' | 'PUT', path: string, da
     expect(response.ok(), `${method} ${path}: ${response.status()}`).toBe(true);
     return response.status() === 204 ? undefined : response.json();
 }
+
+/** Types into the field after its earlier text was sent, and before the server's answer arrives. */
+async function typeWhileSaving(page: Page, input: Locator, save: string) {
+    const held = Promise.withResolvers<void>();
+    await page.route('**/v1/**', async (route) => {
+        if (route.request().method() === 'PUT') {
+            await held.promise;
+        }
+        await route.continue();
+    });
+    await input.fill('sent');
+    const sent = page.waitForRequest((request) => request.method() === 'PUT');
+    await button(page, save).click();
+    await sent;
+    await input.fill('sent, and typed while saving');
+    held.resolve();
+    await expect(page.getByText(/^Saved /).last()).toBeVisible();
+    await expect(input).toHaveValue('sent, and typed while saving');
+    await button(page, save).click();
+    await expect(button(page, save)).toBeDisabled();
+}
+
+test('what is typed into an agent while it is saved stays', async ({ page }) => {
+    const agent = await send(page, 'POST', '/agents', { name: uniqueName(), model: { id: 'any' } });
+    await page.goto(`/agents/${agent.id}`);
+    await typeWhileSaving(page, field(page, 'Description'), 'Save as new version');
+    await expect
+        .poll(() => send(page, 'GET', `/agents/${agent.id}`))
+        .toMatchObject({
+            version: 3,
+            description: 'sent, and typed while saving',
+        });
+    await send(page, 'POST', `/agents/${agent.id}/archive`);
+});
+
+test('what is typed into a memory file while it is saved stays', async ({ page }) => {
+    const store = await send(page, 'POST', '/memory_stores', { name: uniqueName() });
+    const file = `/memory_stores/${store.id}/memory?path=notes.md`;
+    await send(page, 'PUT', file, { content: 'old' });
+    await page.goto(`/memory/${store.id}?path=notes.md`);
+    await typeWhileSaving(page, field(page, 'Content'), 'Save');
+    await expect.poll(() => send(page, 'GET', file)).toMatchObject({ content: 'sent, and typed while saving' });
+    await send(page, 'POST', `/memory_stores/${store.id}/archive`);
+});
 
 /** Two people change the description; the other one also changes the name. */
 async function changeTogether(page: Page, path: string) {

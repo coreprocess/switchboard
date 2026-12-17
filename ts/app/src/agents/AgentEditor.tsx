@@ -40,9 +40,10 @@ export function AgentEditor({ agent, start, save, onSaved }: Props) {
         setForm(toForm(kept));
     };
     const saving = useMutation({
-        mutationFn: () => save(spec, base.version),
-        onSuccess: (saved) => {
-            adopt(saved, saved);
+        mutationFn: (sent: { spec: AgentSpec; basedOn: number }) => save(sent.spec, sent.basedOn),
+        onSuccess: (saved, sent) => {
+            // the form stays as it is: typing goes on while saving. A version after the next one is someone else's.
+            setBase({ version: Math.min(saved.version, sent.basedOn + 1), spec: sent.spec });
             setClashes([]);
             onSaved(saved);
         },
@@ -75,7 +76,7 @@ export function AgentEditor({ agent, start, save, onSaved }: Props) {
                     isPending={saving.isPending}
                     problem={hasProblem ? 'Correct the schema of the custom tool first' : undefined}
                     saveLabel={agent === undefined ? 'Create agent' : 'Save as new version'}
-                    onSave={() => saving.mutate()}
+                    onSave={() => saving.mutate({ spec, basedOn: base.version })}
                     onDiscard={
                         agent &&
                         (() => {

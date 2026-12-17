@@ -43,11 +43,15 @@ export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: P
         setText(content);
     };
     const saving = useMutation({
-        mutationFn: () => writeMemory(storeId, memory.path, text, base.content_sha256),
-        onSuccess: (saved) => {
+        mutationFn: (sent: { text: string; basedOn: string }) =>
+            writeMemory(storeId, memory.path, sent.text, sent.basedOn),
+        onSuccess: (saved, sent) => {
             // until the file is read again, its old content would look like someone else's change
             queries.setQueryData(memoryQuery(storeId, memory.path).queryKey, saved);
-            adopt(saved);
+            // the text stays as it is: typing goes on while saving. Other content is someone else's, who was as fast.
+            if (saved.content === sent.text) {
+                setBase(saved);
+            }
             notify(`Saved ${memory.path}`);
         },
     });
@@ -101,7 +105,7 @@ export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: P
                     <Button
                         appearance="primary"
                         disabled={!isDirty || isNewer || saving.isPending}
-                        onClick={() => saving.mutate()}
+                        onClick={() => saving.mutate({ text, basedOn: base.content_sha256 })}
                     >
                         Save
                     </Button>
