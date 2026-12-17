@@ -3,16 +3,28 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
+use serde::Deserialize;
 use switchboard_core::{
-    Error,
+    Error, Timestamp,
     deployment::{Deployment, DeploymentSpec},
 };
+use utoipa::ToSchema;
 
 use super::{Archived, DONE, List};
 use crate::{
     AppState,
     error::{ApiResult, Body, Failures, Ids, Params},
 };
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeploymentUpdate {
+    /// The `updated_at` the change is based on; refused when someone saved since. Without it, the deployment is
+    /// replaced whatever it holds now.
+    #[serde(default)]
+    pub expected_updated_at: Option<Timestamp>,
+    #[serde(flatten)]
+    pub spec: DeploymentSpec,
+}
 
 #[utoipa::path(get, path = "/v1/deployments", tag = "deployments", operation_id = "list_deployments", params(Archived),
     responses((status = 200, body = List<Deployment>), Failures))]
@@ -48,13 +60,18 @@ pub async fn get(
 
 /// Replaces everything that can be configured. Sessions that exist keep what they started with.
 #[utoipa::path(put, path = "/v1/deployments/{id}", tag = "deployments", operation_id = "update_deployment",
-    params(("id" = String, Path)), request_body = DeploymentSpec, responses((status = 200, body = Deployment), Failures))]
+    params(("id" = String, Path)), request_body = DeploymentUpdate,
+    responses((status = 200, body = Deployment), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
     Ids(id): Ids<String>,
-    Body(spec): Body<DeploymentSpec>,
+    Body(update): Body<DeploymentUpdate>,
 ) -> ApiResult<Json<Deployment>> {
-    Ok(Json(state.db.update_deployment(&id, &spec).await?))
+    let saved = state
+        .db
+        .update_deployment(&id, update.expected_updated_at, &update.spec)
+        .await?;
+    Ok(Json(saved))
 }
 
 #[utoipa::path(post, path = "/v1/deployments/{id}/archive", tag = "deployments", operation_id = "archive_deployment",

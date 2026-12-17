@@ -46,6 +46,8 @@ One binary, several identical pods, PostgreSQL as the only shared state. Every p
 
 - IDs come from Switchboard alone. Whoever brings definitions from elsewhere matches them by name.
 - A change replaces the whole definition (`PUT`). Agents are versioned: the change names the version it is based on.
+  Changes to deployments and environments can name the `updated_at` they are based on, changes to memory files the hash.
+  When someone else saved since, the answer is `409`.
 - Definitions are archived, not deleted, so sessions keep what they were made from.
 - The role check sits on groups of routes (everyone, users, admins, services), not in the handlers.
 - `spec/openapi.json` is generated from the code; a test fails when it is out of date. The web app's types come from it.

@@ -1,5 +1,5 @@
 import { ArchiveRegular } from '@fluentui/react-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
 import type { Environment } from '@this/switchboard-api/types.ts';
 import { useNavigate, useParams } from 'react-router';
@@ -15,7 +15,7 @@ import { Moment } from '../ui/Moment.tsx';
 import { useNotify } from '../ui/notify.tsx';
 import { Page } from '../ui/Page.tsx';
 import { EnvironmentFields } from './EnvironmentFields.tsx';
-import { NEW_ENVIRONMENT, toForm, toSpec } from './environmentForm.ts';
+import { ENVIRONMENT_NAMES, NEW_ENVIRONMENT, toForm, toSpec } from './environmentForm.ts';
 
 const parent = { label: 'Environments', to: '/environments' };
 
@@ -25,8 +25,8 @@ export function NewEnvironmentPage() {
     return (
         <Page title="New environment" parent={parent}>
             <DefinitionEditor
-                start={NEW_ENVIRONMENT}
-                isNew
+                current={NEW_ENVIRONMENT}
+                names={ENVIRONMENT_NAMES}
                 canEdit={useIsAdmin()}
                 save={(form) => answer(api.POST('/v1/environments', { body: toSpec(form) }))}
                 onSaved={({ id, name }) => {
@@ -43,6 +43,7 @@ export function NewEnvironmentPage() {
 function EnvironmentView({ environment }: { environment: Environment }) {
     const navigate = useNavigate();
     const notify = useNotify();
+    const queries = useQueryClient();
     const canEdit = useIsAdmin() && !environment.archived_at;
     const params = { path: { id: environment.id } };
     return (
@@ -69,11 +70,19 @@ function EnvironmentView({ environment }: { environment: Environment }) {
             }
         >
             <DefinitionEditor
-                start={toForm(environment)}
-                isNew={false}
+                current={toForm(environment)}
+                updatedAt={environment.updated_at}
+                names={ENVIRONMENT_NAMES}
                 canEdit={canEdit}
-                save={(form) => answer(api.PUT('/v1/environments/{id}', { params, body: toSpec(form) }))}
-                onSaved={({ name }) => notify(`Saved ${name}`)}
+                save={(form, basedOn) => {
+                    const body = { ...toSpec(form), expected_updated_at: basedOn };
+                    return answer(api.PUT('/v1/environments/{id}', { params, body }));
+                }}
+                onSaved={(saved) => {
+                    // until it is read again, the old state would look like someone else's change
+                    queries.setQueryData(environmentQuery(saved.id).queryKey, saved);
+                    notify(`Saved ${saved.name}`);
+                }}
             >
                 {(form, change) => <EnvironmentFields form={form} onChange={change} />}
             </DefinitionEditor>

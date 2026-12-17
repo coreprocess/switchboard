@@ -1,4 +1,4 @@
-import { Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle } from '@fluentui/react-components';
+import { Button, MessageBar, MessageBarActions, MessageBarBody } from '@fluentui/react-components';
 import { useMutation } from '@tanstack/react-query';
 import type { Agent, AgentSpec } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
@@ -6,6 +6,7 @@ import { useIsAdmin } from '../signin/SignInContext.ts';
 import { EditingContext } from '../ui/Editing.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { LeaveGuard } from '../ui/LeaveGuard.tsx';
+import { NewerNotice } from '../ui/NewerNotice.tsx';
 import { SaveBar } from '../ui/SaveBar.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { AgentComparison } from './AgentComparison.tsx';
@@ -87,16 +88,7 @@ export function AgentEditor({ agent, start, save, onSaved }: Props) {
                     {newer === undefined ? (
                         <ErrorMessage error={saving.error} title="Not saved" />
                     ) : (
-                        <MessageBar intent="warning" layout="multiline">
-                            <MessageBarBody>
-                                <MessageBarTitle>Someone saved version {newer.version} meanwhile.</MessageBarTitle> Your
-                                changes are still here. Take over the newer version to go on: what you changed stays as
-                                you wrote it, everything else becomes the newer version’s.
-                            </MessageBarBody>
-                            <MessageBarActions>
-                                <Button onClick={() => combine(newer)}>Take over version {newer.version}</Button>
-                            </MessageBarActions>
-                        </MessageBar>
+                        <NewerNotice what={`version ${newer.version}`} onTakeOver={() => combine(newer)} />
                     )}
                     {clashes.length > 0 && (
                         <>

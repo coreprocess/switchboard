@@ -13,6 +13,7 @@ use switchboard_core::{
     vault::{CredentialAuth, CredentialStatus},
 };
 use switchboard_db::{
+    Db,
     credentials::Secret,
     memories::{Expected, Written},
     testing::TestDb,
@@ -109,6 +110,43 @@ async fn deployments_protect_what_they_use() {
         .await
         .expect("archived");
     db.archive_vault(&vault.id).await.expect("free now");
+}
+
+#[tokio::test]
+async fn of_two_changes_on_the_same_state_one_is_refused() {
+    let test = TestDb::new().await;
+    let other_pod = Db::connect(&test.url, TestDb::cipher())
+        .await
+        .expect("a second connection");
+    let spec = |name: &str| -> EnvironmentSpec {
+        serde_json::from_value(
+            json!({"name": name, "config": {"networking": {"type": "unrestricted"}}}),
+        )
+        .expect("an environment")
+    };
+    let seen = test
+        .db
+        .create_environment(&spec("env"))
+        .await
+        .expect("created");
+    let (one, two) = (spec("one"), spec("two"));
+    let (one, two) = tokio::join!(
+        test.db
+            .update_environment(&seen.id, Some(seen.updated_at), &one),
+        other_pod.update_environment(&seen.id, Some(seen.updated_at), &two),
+    );
+    let ((Ok(saved), Err(Error::Conflict(_))) | (Err(Error::Conflict(_)), Ok(saved))) = (one, two)
+    else {
+        panic!("exactly one of them is saved");
+    };
+    let stored = test.db.environment(&seen.id).await.expect("read");
+    assert_eq!(stored, Some(saved));
+    assert!(matches!(
+        test.db
+            .update_environment("env_unknown1", None, &spec("x"))
+            .await,
+        Err(Error::NotFound(_))
+    ));
 }
 
 #[tokio::test]

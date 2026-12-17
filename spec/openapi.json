@@ -971,7 +971,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeploymentSpec"
+                "$ref": "#/components/schemas/DeploymentUpdate"
               }
             }
           },
@@ -1306,7 +1306,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnvironmentSpec"
+                "$ref": "#/components/schemas/EnvironmentUpdate"
               }
             }
           },
@@ -4432,6 +4432,29 @@
           }
         }
       },
+      "DeploymentUpdate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DeploymentSpec"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "expected_updated_at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Timestamp",
+                    "description": "The `updated_at` the change is based on; refused when someone saved since. Without it, the deployment is\nreplaced whatever it holds now."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
       "Effort": {
         "type": "string",
         "description": "How much a model thinks before it answers.",
@@ -4539,6 +4562,29 @@
             }
           }
         }
+      },
+      "EnvironmentUpdate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnvironmentSpec"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "expected_updated_at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Timestamp",
+                    "description": "The `updated_at` the change is based on; refused when someone saved since. Without it, the environment is\nreplaced whatever it holds now."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
       },
       "ErrorBody": {
         "type": "object",

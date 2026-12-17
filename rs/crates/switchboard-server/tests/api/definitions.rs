@@ -4,7 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common::Server;
 
@@ -34,6 +34,47 @@ async fn an_agent_is_changed_on_the_version_one_has_seen() {
         .ok("GET", "/v1/agents?include_archived=true", None)
         .await;
     assert_eq!(all["data"].as_array().expect("a list").len(), 1);
+}
+
+#[tokio::test]
+async fn deployments_and_environments_are_changed_on_the_state_one_has_seen() {
+    let server = Server::open().await;
+    server.deploy().await;
+    for list in ["/v1/deployments", "/v1/environments"] {
+        let listed = server.ok("GET", list, None).await;
+        let seen = &listed["data"][0];
+        let path = format!("{list}/{}", seen["id"].as_str().expect("an ID"));
+        let change = |description: &str, expected: &Value| {
+            let mut body = seen.clone();
+            body["description"] = json!(description);
+            body["expected_updated_at"] = expected.clone();
+            Some(body)
+        };
+        let first = change("first", &seen["updated_at"]);
+        let first = server.ok("PUT", &path, first).await;
+        let stale = change("stale", &seen["updated_at"]);
+        let (status, body) = server.call("PUT", &path, stale).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["type"], "conflict_error");
+        let kept = server.ok("GET", &path, None).await;
+        assert_eq!(kept, first);
+
+        let second = change("second", &first["updated_at"]);
+        server.ok("PUT", &path, second).await;
+        server
+            .ok("PUT", &path, change("whatever", &Value::Null))
+            .await;
+        let (status, _) = server
+            .call("PUT", &path, change("x", &json!("yesterday")))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        server.ok("POST", &format!("{path}/archive"), None).await;
+        let late = server
+            .call("PUT", &path, change("late", &Value::Null))
+            .await;
+        assert_eq!(late.0, StatusCode::CONFLICT, "it is archived");
+    }
 }
 
 #[tokio::test]

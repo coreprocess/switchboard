@@ -742,6 +742,9 @@ export interface components {
                 [key: string]: string;
             };
         };
+        DeploymentUpdate: components["schemas"]["DeploymentSpec"] & {
+            expected_updated_at?: components["schemas"]["Timestamp"] | null;
+        };
         /**
          * @description How much a model thinks before it answers.
          * @enum {string}
@@ -769,6 +772,9 @@ export interface components {
             metadata?: {
                 [key: string]: string;
             };
+        };
+        EnvironmentUpdate: components["schemas"]["EnvironmentSpec"] & {
+            expected_updated_at?: components["schemas"]["Timestamp"] | null;
         };
         /** @description The body of every answer that is not a success. */
         ErrorBody: {
@@ -2121,7 +2127,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeploymentSpec"];
+                "application/json": components["schemas"]["DeploymentUpdate"];
             };
         };
         responses: {
@@ -2341,7 +2347,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EnvironmentSpec"];
+                "application/json": components["schemas"]["EnvironmentUpdate"];
             };
         };
         responses: {

@@ -2,7 +2,7 @@
 
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
-    Error, Result,
+    Error, Result, Timestamp,
     deployment::{Deployment, DeploymentSpec},
     id::{Kind, new_id},
     session::Resource,
@@ -76,11 +76,18 @@ impl Db {
         Ok(row.into())
     }
 
-    pub async fn update_deployment(&self, id: &str, spec: &DeploymentSpec) -> Result<Deployment> {
+    /// Replaces the deployment; when `expected` is given, only if it was last changed at that moment.
+    pub async fn update_deployment(
+        &self,
+        id: &str,
+        expected: Option<Timestamp>,
+        spec: &DeploymentSpec,
+    ) -> Result<Deployment> {
         self.check_deployment(spec).await?;
         let query = format!(
             "update deployments set name = $2, agent_id = $3, environment_id = $4, spec = $5, updated_at = now()
-             where id = $1 and archived_at is null returning {COLUMNS}"
+             where id = $1 and archived_at is null and ($6::timestamptz is null or updated_at = $6)
+             returning {COLUMNS}"
         );
         let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
@@ -88,11 +95,16 @@ impl Db {
             .bind(&spec.agent.id)
             .bind(&spec.environment_id)
             .bind(Json(spec))
+            .bind(expected.map(OffsetDateTime::from))
             .fetch_optional(&self.pool)
             .await
             .map_err(db_error("a deployment"))?;
-        row.map(Deployment::from)
-            .ok_or_else(|| Error::not_found("the deployment"))
+        match row {
+            Some(row) => Ok(row.into()),
+            None => Err(self
+                .refused_update("deployments", id, "the deployment")
+                .await),
+        }
     }
 
     pub async fn archive_deployment(&self, id: &str) -> Result<()> {

@@ -205,4 +205,19 @@ impl Db {
         }
         Ok(())
     }
+
+    /// Why a conditional update of a definition found nothing to change.
+    pub(crate) async fn refused_update(&self, table: &'static str, id: &str, what: &str) -> Error {
+        let query = format!("select archived_at is not null from {table} where id = $1");
+        let found = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await;
+        match found {
+            Ok(None) => Error::not_found(what),
+            Ok(Some(true)) => Error::conflict(format!("{what} is archived")),
+            Ok(Some(false)) => Error::conflict(format!("{what} was changed meanwhile")),
+            Err(error) => Error::internal(error),
+        }
+    }
 }

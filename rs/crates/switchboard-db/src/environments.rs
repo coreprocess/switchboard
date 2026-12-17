@@ -2,7 +2,7 @@
 
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
-    Error, Result,
+    Error, Result, Timestamp,
     environment::{Environment, EnvironmentSpec},
     id::{Kind, new_id},
 };
@@ -67,24 +67,32 @@ impl Db {
         Ok(row.into())
     }
 
+    /// Replaces the environment; when `expected` is given, only if it was last changed at that moment.
     pub async fn update_environment(
         &self,
         id: &str,
+        expected: Option<Timestamp>,
         spec: &EnvironmentSpec,
     ) -> Result<Environment> {
         spec.validate()?;
         let row: Option<Row> = sqlx::query_as(
             "update environments set name = $2, spec = $3, updated_at = now()
-             where id = $1 and archived_at is null returning *",
+             where id = $1 and archived_at is null and ($4::timestamptz is null or updated_at = $4)
+             returning *",
         )
         .bind(id)
         .bind(&spec.name)
         .bind(Json(spec))
+        .bind(expected.map(OffsetDateTime::from))
         .fetch_optional(&self.pool)
         .await
         .map_err(db_error("an environment"))?;
-        row.map(Environment::from)
-            .ok_or_else(|| Error::not_found("the environment"))
+        match row {
+            Some(row) => Ok(row.into()),
+            None => Err(self
+                .refused_update("environments", id, "the environment")
+                .await),
+        }
     }
 
     pub async fn archive_environment(&self, id: &str) -> Result<()> {

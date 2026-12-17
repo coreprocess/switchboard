@@ -16,6 +16,20 @@ export type DeploymentForm = {
     metadata: [string, string][];
 };
 
+/** What the fields are called on the page. */
+export const DEPLOYMENT_NAMES: Record<keyof DeploymentForm, string> = {
+    name: 'Name',
+    description: 'Description',
+    agent: 'Agent',
+    environmentId: 'Environment',
+    vaultIds: 'Vaults',
+    resources: 'Memory and files',
+    opening: 'First message',
+    openingFiles: 'Files of the first message',
+    budget: 'Budget per session',
+    metadata: 'Metadata',
+};
+
 export const NEW_DEPLOYMENT: DeploymentForm = {
     name: '',
     description: '',

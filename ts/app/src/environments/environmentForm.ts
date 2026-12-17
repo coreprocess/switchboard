@@ -15,6 +15,20 @@ export type EnvironmentForm = {
     metadata: [string, string][];
 };
 
+/** What the fields are called on the page. */
+export const ENVIRONMENT_NAMES: Record<keyof EnvironmentForm, string> = {
+    name: 'Name',
+    description: 'Description',
+    apt: 'Packages (apt)',
+    npm: 'Packages (npm)',
+    pip: 'Packages (pip)',
+    isLimited: 'What the sandbox reaches',
+    hosts: 'Allowed hosts',
+    allowsPackageManagers: 'Hosts of package managers',
+    allowsMcpServers: 'Hosts of MCP servers',
+    metadata: 'Metadata',
+};
+
 export const NEW_ENVIRONMENT: EnvironmentForm = {
     name: '',
     description: '',

@@ -1,6 +1,7 @@
 // What the agent editor works on, and the way from an agent's definition and back.
 
 import type { AgentRef, AgentSpec, ModelConfig, SkillRef, Tool } from '@this/switchboard-api/types.ts';
+import { isSame, mergeChanges } from '../ui/mergeChanges.ts';
 import { ALLOW_ALL, type ToolRules } from './toolRules.ts';
 
 /** The tools every agent toolset offers; they act inside the session's sandbox. */
@@ -161,33 +162,12 @@ export function toSpec(form: AgentForm): AgentSpec {
 }
 
 export function isSameSpec(one: AgentSpec, other: AgentSpec): boolean {
-    return JSON.stringify(toSpec(toForm(one))) === JSON.stringify(toSpec(toForm(other)));
+    return isSame(toSpec(toForm(one)), toSpec(toForm(other)));
 }
 
-type Part = keyof AgentSpec;
-const PARTS: Part[] = [
-    'name',
-    'description',
-    'model',
-    'system',
-    'tools',
-    'mcp_servers',
-    'skills',
-    'multiagent',
-    'metadata',
-];
-
-/**
- * Puts a person's changes on top of a newer version that someone else saved. `clashes` names what both changed: there
- * the person's own text stays.
- */
+/** Puts a person's changes on top of a newer version that someone else saved; see `mergeChanges`. */
 export function mergeSpecs(base: AgentSpec, mine: AgentSpec, theirs: AgentSpec) {
     const normal = (spec: AgentSpec) => toSpec(toForm(spec));
-    const [start, own, newer] = [normal(base), normal(mine), normal(theirs)] as const;
-    const differs = (part: Part, one: AgentSpec, other: AgentSpec) =>
-        JSON.stringify(one[part]) !== JSON.stringify(other[part]);
-    const changed = PARTS.filter((part) => differs(part, start, own));
-    const clashes = changed.filter((part) => differs(part, start, newer) && differs(part, own, newer));
-    const kept = Object.fromEntries(changed.map((part) => [part, own[part]]));
-    return { spec: { ...newer, ...kept } satisfies AgentSpec, clashes };
+    const { merged, clashes } = mergeChanges(normal(base), normal(mine), normal(theirs));
+    return { spec: merged, clashes };
 }

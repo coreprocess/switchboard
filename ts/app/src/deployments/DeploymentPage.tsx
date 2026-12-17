@@ -1,6 +1,6 @@
 import { Button } from '@fluentui/react-components';
 import { ArchiveRegular, PlayRegular } from '@fluentui/react-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
 import type { Deployment } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
@@ -19,7 +19,7 @@ import { useNotify } from '../ui/notify.tsx';
 import { Page } from '../ui/Page.tsx';
 import { TextLink } from '../ui/TextLink.tsx';
 import { DeploymentFields } from './DeploymentFields.tsx';
-import { NEW_DEPLOYMENT, toForm, toSpec } from './deploymentForm.ts';
+import { DEPLOYMENT_NAMES, NEW_DEPLOYMENT, toForm, toSpec } from './deploymentForm.ts';
 
 const parent = { label: 'Deployments', to: '/deployments' };
 
@@ -29,8 +29,8 @@ export function NewDeploymentPage() {
     return (
         <Page title="New deployment" parent={parent}>
             <DefinitionEditor
-                start={NEW_DEPLOYMENT}
-                isNew
+                current={NEW_DEPLOYMENT}
+                names={DEPLOYMENT_NAMES}
                 canEdit={useIsAdmin()}
                 save={(form) => answer(api.POST('/v1/deployments', { body: toSpec(form) }))}
                 onSaved={({ id, name }) => {
@@ -47,6 +47,7 @@ export function NewDeploymentPage() {
 function DeploymentView({ deployment }: { deployment: Deployment }) {
     const navigate = useNavigate();
     const notify = useNotify();
+    const queries = useQueryClient();
     const isAdmin = useIsAdmin();
     const [isStarting, setIsStarting] = useState(false);
     const canEdit = isAdmin && !deployment.archived_at;
@@ -83,11 +84,19 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
             }
         >
             <DefinitionEditor
-                start={toForm(deployment)}
-                isNew={false}
+                current={toForm(deployment)}
+                updatedAt={deployment.updated_at}
+                names={DEPLOYMENT_NAMES}
                 canEdit={canEdit}
-                save={(form) => answer(api.PUT('/v1/deployments/{id}', { params, body: toSpec(form) }))}
-                onSaved={({ name }) => notify(`Saved ${name}`)}
+                save={(form, basedOn) => {
+                    const body = { ...toSpec(form), expected_updated_at: basedOn };
+                    return answer(api.PUT('/v1/deployments/{id}', { params, body }));
+                }}
+                onSaved={(saved) => {
+                    // until it is read again, the old state would look like someone else's change
+                    queries.setQueryData(deploymentQuery(saved.id).queryKey, saved);
+                    notify(`Saved ${saved.name}`);
+                }}
             >
                 {(form, change) => <DeploymentFields form={form} onChange={change} />}
             </DefinitionEditor>
