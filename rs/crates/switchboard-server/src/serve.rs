@@ -74,8 +74,7 @@ pub async fn run() -> Result<(), Failure> {
         teams.start();
     }
     let app = app(state, teams.as_ref().map(Teams::router));
-    let server = axum::serve(listener, app).into_future();
-    tokio::pin!(server);
+    let mut server = Box::pin(axum::serve(listener, app).into_future());
     let farewell = tokio::select! {
         ended = &mut server => return Ok(ended?),
         farewell = told_to_stop() => farewell,
@@ -86,6 +85,8 @@ pub async fn run() -> Result<(), Failure> {
         ended = &mut server => ended?,
         () = tokio::time::sleep(farewell) => {}
     }
+    // a connection that is refused goes to another pod, one that nobody accepts waits
+    drop(server);
     if let Some(teams) = &teams {
         teams.stop().await;
     }

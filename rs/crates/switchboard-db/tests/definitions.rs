@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 use switchboard_core::{
     Error, Timestamp,
-    agent::AgentSpec,
+    agent::{AgentRef, AgentSpec},
     deployment::DeploymentSpec,
     environment::EnvironmentSpec,
     memory::MemoryActor,
@@ -277,9 +277,29 @@ async fn skills_keep_every_version() {
     );
     let mut spec = agent("ops");
     spec.skills = serde_json::from_value(json!([{"skill_id": skill.id}])).expect("a reference");
-    db.create_agent(&spec).await.expect("agent");
+    let user = db.create_agent(&spec).await.expect("agent");
+    let is_kept = async || {
+        let deleted = db.delete_skill(&skill.id).await;
+        matches!(deleted, Err(Error::Conflict(_)))
+    };
+    assert!(is_kept().await);
+
+    // the latest version does without the skill, but another agent names the one before
+    let mut lead = agent("lead");
+    lead.multiagent.subagents = vec![AgentRef {
+        id: user.id.clone(),
+        version: Some(1),
+    }];
+    let lead = db.create_agent(&lead).await.expect("agent");
+    db.update_agent(&user.id, 1, &agent("ops"))
+        .await
+        .expect("changed");
+    assert!(is_kept().await);
     assert!(matches!(
-        db.delete_skill(&skill.id).await,
+        db.archive_agent(&user.id).await,
         Err(Error::Conflict(_))
     ));
+    db.archive_agent(&lead.id).await.expect("archived");
+    db.archive_agent(&user.id).await.expect("archived");
+    db.delete_skill(&skill.id).await.expect("deleted");
 }

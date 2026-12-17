@@ -37,6 +37,23 @@ const SELECT: &str =
     "select a.id, v.version, v.spec, a.created_at, v.created_at as updated_at, a.archived_at
     from agents a join agent_versions v on v.agent_id = a.id";
 
+/// The versions of agents new sessions can get: the latest ones, and those a deployment or another agent names.
+pub(crate) const AGENTS_IN_USE: &str = "with in_use as (
+    select a.id, a.name, v.spec from agents a join agent_versions v on v.agent_id = a.id
+    where a.archived_at is null and (
+        v.version = a.latest_version
+        or exists (
+            select 1 from deployments d where d.archived_at is null and d.agent_id = a.id
+            and (d.spec -> 'agent' ->> 'version')::integer = v.version
+        )
+        or exists (
+            select 1 from agents p join agent_versions l on l.agent_id = p.id and l.version = p.latest_version
+            where p.archived_at is null and l.spec -> 'multiagent' -> 'subagents'
+                @> jsonb_build_array(jsonb_build_object('id', a.id, 'version', v.version))
+        )
+    )
+)";
+
 impl Db {
     /// The newest version of every agent, sorted by name.
     pub async fn agents(&self, with_archived: bool) -> Result<Vec<Agent>> {
@@ -156,6 +173,19 @@ impl Db {
         if let Some((name,)) = used {
             return Err(Error::conflict(format!(
                 "the deployment '{name}' still uses the agent"
+            )));
+        }
+        let used: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{AGENTS_IN_USE} select name from in_use where id <> $1
+             and spec -> 'multiagent' -> 'subagents' @> jsonb_build_array(jsonb_build_object('id', $1)) limit 1"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        if let Some((name,)) = used {
+            return Err(Error::conflict(format!(
+                "the agent '{name}' still has it as a subagent"
             )));
         }
         self.archive("agents", id, "the agent").await

@@ -236,6 +236,7 @@ create table tool_calls (
     finished_at timestamptz
 );
 create index tool_calls_open on tool_calls (session_id) where not delivered;
+create index tool_calls_thread on tool_calls (thread_id) where not delivered;
 
 create table events (
     session_id text not null references sessions on delete cascade,

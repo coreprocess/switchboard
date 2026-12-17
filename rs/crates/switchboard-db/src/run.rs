@@ -430,7 +430,7 @@ impl Step {
     /// The results of the thread's calls are part of its transcript now.
     pub async fn deliver_results(&mut self, thread: &Thread) -> Result<()> {
         sqlx::query(
-            "update tool_calls set delivered = true where thread_id = $1 and status = 'done'",
+            "update tool_calls set delivered = true where thread_id = $1 and status = 'done' and not delivered",
         )
         .bind(&thread.id)
         .execute(&mut *self.tx)

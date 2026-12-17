@@ -8,7 +8,7 @@ use switchboard_core::{
 };
 use time::OffsetDateTime;
 
-use crate::{Db, db_error};
+use crate::{Db, agents::AGENTS_IN_USE, db_error};
 
 #[derive(FromRow)]
 struct Row {
@@ -121,11 +121,10 @@ impl Db {
     }
 
     pub async fn delete_skill(&self, id: &str) -> Result<()> {
-        let user: Option<(String,)> = sqlx::query_as(
-            "select a.name from agents a join agent_versions v on v.agent_id = a.id and v.version = a.latest_version
-             where a.archived_at is null and v.spec -> 'skills' @> jsonb_build_array(jsonb_build_object('skill_id', $1))
-             limit 1",
-        )
+        let user: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{AGENTS_IN_USE} select name from in_use
+             where spec -> 'skills' @> jsonb_build_array(jsonb_build_object('skill_id', $1)) limit 1"
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await
