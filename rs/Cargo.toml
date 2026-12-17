@@ -45,7 +45,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 # Runtime-checked queries only: the compile-time `query!` macros need a live database at build time.
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "derive", "time", "migrate", "macros", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs-native-roots", "postgres", "derive", "time", "migrate", "macros", "json"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
 # The one date library of the workspace; chrono is not used.

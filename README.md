@@ -115,7 +115,7 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 |---|---|---|
 | `PUBLIC_URL` | yes | Where people reach the installation; HTTPS except on `localhost` |
 | `LISTEN` | no | Address and port, default `127.0.0.1:8080`; the image sets `0.0.0.0:8080` |
-| `DATABASE_URL` | yes, secret | PostgreSQL connection |
+| `DATABASE_URL` | yes, secret | PostgreSQL connection; for a database outside the cluster add `?sslmode=verify-full`, which checks the server's certificate against the system's CA certificates (`SSL_CERT_FILE` names others) |
 | `MASTER_KEY` | yes, secret | 32 random bytes in Base64 (`openssl rand -base64 32`); encrypts the vaults. **Without it the stored credentials are lost.** |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID` | yes | The app registration of the web app and the API |
 | `SIGN_IN` | no | `open`: nobody signs in and everyone is an admin. Refused unless `LISTEN` is a loopback address |
