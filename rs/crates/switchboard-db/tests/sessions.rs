@@ -29,9 +29,14 @@ fn message(text: &str) -> IncomingEvent {
 }
 
 async fn session(db: &Db, first: &str) -> String {
+    session_with_id(db, None, first).await
+}
+
+async fn session_with_id(db: &Db, id: Option<String>, first: &str) -> String {
     let agent: SessionAgent =
         serde_json::from_value(json!({"name": "ops", "model": {"id": "m"}})).expect("an agent");
     let record = SessionRecord {
+        id,
         title: None,
         agent,
         deployment_id: None,
@@ -114,6 +119,14 @@ fn result(call: &ToolCall) -> IncomingEvent {
 
 async fn status(db: &Db, id: &str) -> SessionStatus {
     db.session(id).await.expect("read").expect("found").status
+}
+
+#[tokio::test]
+async fn a_session_gets_the_id_its_caller_recorded() {
+    let test = TestDb::new().await;
+    let recorded = new_id(Kind::Session);
+    let id = session_with_id(&test.db, Some(recorded.clone()), "hello").await;
+    assert_eq!(id, recorded);
 }
 
 #[tokio::test]

@@ -41,6 +41,9 @@ One binary, several identical pods, PostgreSQL as the only shared state. Every p
   sweep every 15 s finds what a lost notification missed. Notifications only wake; the tables decide.
 - **At most once.** A tool call is recorded (event committed) before it runs. If a pod dies while a call runs, the
   next pod reports the call to the model as interrupted with unknown outcome; it never repeats the call.
+- **Recorded first.** The Teams part records a session, with the ID it will have, before it creates it. If the pod dies
+  in between, another pod notices that the session does not exist and ends the record; a session that was created is
+  always followed.
 
 ## 3. API
 

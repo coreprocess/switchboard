@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use switchboard_core::{
     content::ContentBlock,
     event::IncomingEvent,
+    id::{Kind, new_id},
     service::NewSession,
     session::{Resource, SessionStatus},
     text::clip,
@@ -78,8 +79,9 @@ impl Switchboard {
         }
     }
 
-    /// Creates the session from its deployment (it starts working at once), records it and starts following it:
-    /// the creating pod holds its lease.
+    /// Creates the session from its deployment (it starts working at once) and starts following it: the creating pod
+    /// holds its lease. The session is recorded before it exists, so one whose pod dies meanwhile is followed by
+    /// another pod, or its end is noticed when it was never created.
     pub async fn create_session(&self, new: CreateSession<'_>) -> Result<SessionEntry> {
         self.require_deployment(new.deployment_id, new.kind).await?;
         let mut metadata = BTreeMap::from([
@@ -105,22 +107,10 @@ impl Switchboard {
             );
         }
         let title = clip(&self.session_title(&new), MAX_METADATA_CHARS);
-        let session = self
-            .sessions
-            .create_session(NewSession {
-                deployment_id: new.deployment_id.to_owned(),
-                title: Some(title),
-                metadata,
-                system_appendix: Some(system_appendix()),
-                extra_tools: tools_for(new.kind),
-                extra_resources: new.resources,
-                first_message: new.first_message,
-            })
-            .await?;
         let now = self.now();
         let (job_id, run_key) = new.run.map(|run| (run.job_id, run.run_key)).unzip();
         let entry = SessionEntry {
-            session_id: session.id,
+            session_id: new_id(Kind::Session),
             team_id: new.binding.team_id.clone(),
             channel_id: new.binding.channel_id.clone(),
             kind: new.kind,
@@ -140,12 +130,35 @@ impl Switchboard {
             created_at: now,
             last_activity: now,
         };
-        if let Err(error) = self.store.insert_session(&entry).await {
-            // nobody would ever read what it does
-            if let Err(error) = self.sessions.delete_session(&entry.session_id).await {
-                tracing::warn!(%error, session_id = entry.session_id, "unrecorded session not deleted");
+        self.store.insert_session(&entry).await?;
+        let created = self
+            .sessions
+            .create_session(NewSession {
+                id: Some(entry.session_id.clone()),
+                deployment_id: entry.deployment_id.clone(),
+                title: Some(title),
+                metadata,
+                system_appendix: Some(system_appendix()),
+                extra_tools: tools_for(new.kind),
+                extra_resources: new.resources,
+                first_message: new.first_message,
+            })
+            .await;
+        let session = match created {
+            Ok(session) => session,
+            Err(error) => {
+                if let Err(error) = self.forget_session(&entry.session_id).await {
+                    tracing::warn!(%error, session_id = entry.session_id, "failed session not removed");
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
+        };
+        // meanwhile the channel may have been disconnected, which ended the record
+        if let Ok(Some(known)) = self.store.session_entry(&entry.session_id).await
+            && !known.is_active()
+        {
+            self.forget_session(&entry.session_id).await?;
+            return Err(Error::refused("the session was ended while it started"));
         }
         tracing::info!(
             session_id = entry.session_id,
@@ -156,6 +169,12 @@ impl Switchboard {
         );
         self.wake(&entry.session_id);
         Ok(entry)
+    }
+
+    /// Deletes a session with everything about it; one that does not exist (any more) loses its record.
+    pub async fn forget_session(&self, session_id: &str) -> Result<()> {
+        self.sessions.delete_session(session_id).await?;
+        Ok(self.store.delete_session_entry(session_id).await?)
     }
 
     /// Sends a message to a session, which always takes it: an idle session starts a turn with it, any other reads

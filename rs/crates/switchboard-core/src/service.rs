@@ -17,6 +17,9 @@ use crate::{
 /// A session to start from a deployment.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NewSession {
+    /// The ID the session gets (`id::new_id`), for callers that record it before the session exists; a new one when
+    /// absent.
+    pub id: Option<String>,
     pub deployment_id: String,
     pub title: Option<String>,
     pub metadata: BTreeMap<String, String>,

@@ -54,6 +54,8 @@ pub(super) struct State {
     pub(super) refusing: HashSet<String>,
     /// How many of the next events are lost to a passing error.
     pub(super) failing_sends: usize,
+    /// Whether the next session cannot be created.
+    pub(super) failing_creation: bool,
 }
 
 pub struct FakeSessions {
@@ -149,6 +151,10 @@ impl FakeSessions {
 
     pub fn fail_sends(&self, count: usize) {
         self.state().failing_sends = count;
+    }
+
+    pub fn fail_creation(&self) {
+        self.state().failing_creation = true;
     }
 
     /// Session IDs in the order they were created.

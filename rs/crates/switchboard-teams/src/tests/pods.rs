@@ -6,11 +6,18 @@ use serde_json::json;
 use switchboard_core::event::EventBody;
 
 use super::support::{
+    CHANNEL, CONVERSATION_DEPLOYMENT, TEAM,
     agent::{Gate, Turn},
     bench::{Bench, Options, Said, bench},
-    eventually, settle,
+    eventually, jane, settle,
 };
-use crate::sessions::WORKING_TEXT;
+use crate::{
+    sessions::{WORKING_TEXT, end_notice},
+    store::{
+        jobs::RunStatus,
+        sessions::{RunRef, SessionEntry, SessionKind, SessionState},
+    },
+};
 
 async fn two_pods() -> Bench {
     bench(Options {
@@ -179,5 +186,98 @@ async fn answers_are_relayed_without_any_report() {
         _ => None,
     });
     assert_eq!(answers.len(), 2);
+    bench.stop().await;
+}
+
+/// What a pod leaves behind that died between recording a session and creating it.
+async fn record_without_session(bench: &Bench, root_id: Option<&str>, run: Option<RunRef>) {
+    let now = bench.clock.now();
+    let (job_id, run_key) = run.map(|run| (run.job_id, run.run_key)).unzip();
+    let entry = SessionEntry {
+        session_id: "sesn_neverborn".to_owned(),
+        team_id: TEAM.to_owned(),
+        channel_id: CHANNEL.to_owned(),
+        kind: job_id
+            .as_ref()
+            .map_or(SessionKind::Conversation, |_| SessionKind::Job),
+        root_id: root_id.map(str::to_owned),
+        job_id,
+        run_key,
+        deployment_id: CONVERSATION_DEPLOYMENT.to_owned(),
+        ordinal: 1,
+        state: SessionState::Active,
+        end_reason: None,
+        ended_at: None,
+        watermark: 0,
+        lease_owner: Some("pod-dead".to_owned()),
+        lease_until: Some(now + Duration::from_secs(1)),
+        working_message_id: None,
+        stopping: None,
+        created_at: now,
+        last_activity: now,
+    };
+    let stored = bench.sb().store.insert_session(&entry).await;
+    stored.expect("stored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_pod_died_before_creating_it_is_told_once() {
+    let bench = two_pods().await;
+    let post = bench.person_post(None, "hello", &jane());
+    bench.world.person_posted(post.clone());
+    record_without_session(&bench, Some(&post.id), None).await;
+    let notice = end_notice("deleted");
+    bench.shows(&post.id, &notice).await;
+    bench.reply(&post.id, "anyone?").await;
+    bench.shows(&post.id, "Echo: anyone?").await;
+    settle().await;
+    assert_eq!(bench.world.shown(&post.id), [&notice, "Echo: anyone?"]);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_pod_died_before_creating_its_session_fails() {
+    let bench = two_pods().await;
+    let job = bench.add_job("0 3 * * *", false).await;
+    let store = &bench.sb().store;
+    let now = bench.clock.now();
+    assert!(store.claim_run(&job, "manual", now).await.expect("stored"));
+    let run = RunRef {
+        job_id: job.job_id.clone(),
+        run_key: "manual".to_owned(),
+    };
+    record_without_session(&bench, None, Some(run)).await;
+    eventually("the channel learns of it", async || {
+        !bench
+            .world
+            .own_threads("⚠️ **A job run failed**")
+            .is_empty()
+    })
+    .await;
+    settle().await;
+    assert_eq!(bench.world.own_threads("").len(), 1);
+    let run = store.latest_run(&job.job_id).await.expect("read");
+    assert_eq!(run.expect("there").status, RunStatus::Failed);
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_known_by_the_id_it_was_recorded_with() {
+    let bench = two_pods().await;
+    bench.sessions.fail_creation();
+    let root = bench.say("hello").await;
+    let count = async || {
+        let count = sqlx::query_scalar("select count(*) from teams_sessions");
+        let count: i64 = count
+            .fetch_one(bench.sb().store.pool())
+            .await
+            .expect("read");
+        count
+    };
+    assert_eq!(count().await, 0, "what was not created is not recorded");
+    bench.reply(&root, "again").await;
+    bench.shows(&root, "Echo: again").await;
+    assert_eq!(bench.sessions.ids(), [bench.owner(&root).await]);
+    assert_eq!(count().await, 1);
     bench.stop().await;
 }

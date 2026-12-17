@@ -42,6 +42,7 @@ impl Engine {
         let mut first_message = spec.initial_message;
         first_message.extend(new.first_message);
         Ok(SessionRecord {
+            id: new.id,
             title: new.title,
             agent,
             deployment_id: Some(deployment.id),

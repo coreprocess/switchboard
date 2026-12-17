@@ -108,7 +108,7 @@ impl Switchboard {
                 remaining = true;
                 continue;
             }
-            self.delete_session(&session.session_id).await?;
+            self.forget_session(&session.session_id).await?;
         }
         // the augmentation goes only once all its sessions are gone, so nothing about the thread stays behind
         if remaining {
@@ -140,11 +140,6 @@ impl Switchboard {
             );
         }
         Ok(())
-    }
-
-    async fn delete_session(&self, session_id: &str) -> Result<()> {
-        self.sessions.delete_session(session_id).await?;
-        Ok(self.store.delete_session_entry(session_id).await?)
     }
 
     /// Sessions without a thread, mostly of jobs: archived once their run ended (normally at once), deleted
@@ -187,7 +182,7 @@ impl Switchboard {
         if ended_at >= cutoff {
             return Ok(());
         }
-        self.delete_session(&session.session_id).await?;
+        self.forget_session(&session.session_id).await?;
         tracing::info!(session_id = session.session_id, "job session deleted");
         Ok(())
     }

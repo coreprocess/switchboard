@@ -18,6 +18,8 @@ use crate::{Db, events::EventLog};
 
 /// A session with every reference resolved.
 pub struct SessionRecord {
+    /// A new one when absent.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub agent: SessionAgent,
     pub deployment_id: Option<String>,
@@ -152,7 +154,7 @@ impl Db {
     }
 
     pub async fn create_session(&self, record: &SessionRecord) -> Result<Session> {
-        let id = new_id(Kind::Session);
+        let id = record.id.clone().unwrap_or_else(|| new_id(Kind::Session));
         let starts = !record.first_message.is_empty();
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query(

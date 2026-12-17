@@ -45,11 +45,14 @@ impl SessionService for FakeSessions {
     }
 
     async fn create_session(&self, new: NewSession) -> Result<Session> {
-        let id = self.id("sesn_");
+        let id = new.id.clone().unwrap_or_else(|| self.id("sesn_"));
         let message_id = self.id("sevt_");
         let running_id = self.id("sevt_");
         let (session, starts) = {
             let mut state = self.state();
+            if std::mem::take(&mut state.failing_creation) {
+                return Err(Error::internal("the database does not answer"));
+            }
             let deployment = state
                 .deployments
                 .get(&new.deployment_id)
