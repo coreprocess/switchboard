@@ -142,6 +142,7 @@ impl Switchboard {
                 extra_tools: tools_for(new.kind),
                 extra_resources: new.resources,
                 first_message: new.first_message,
+                uploads: Vec::new(),
             })
             .await;
         let session = match created {

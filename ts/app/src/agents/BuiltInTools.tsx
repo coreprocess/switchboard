@@ -12,6 +12,7 @@ const HINTS: Record<(typeof BUILT_IN_TOOLS)[number], string> = {
     glob: 'finds files by name',
     grep: 'searches in files',
     web_fetch: 'loads a web address',
+    share_file: 'offers a file for download',
 };
 
 function rowsOf(rules: ToolRules, onChange: (rules: ToolRules) => void) {

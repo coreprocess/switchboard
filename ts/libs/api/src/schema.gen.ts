@@ -853,6 +853,13 @@ export interface components {
             /** @enum {string} */
             type: "agent.custom_tool_use";
         } | {
+            file_id: string;
+            name: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @enum {string} */
+            type: "agent.file";
+        } | {
             /** @enum {string} */
             type: "agent.thread_context_compacted";
         } | {

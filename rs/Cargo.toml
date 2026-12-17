@@ -57,6 +57,7 @@ tower-http = { version = "0.7", features = ["trace", "fs", "set-header", "limit"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
+percent-encoding = "2"
 url = { version = "2", features = ["serde"] }
 # The interface description is derived from the handler and type definitions.
 utoipa = { version = "6", features = ["time", "preserve_order"] }

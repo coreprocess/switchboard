@@ -2801,6 +2801,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "jsonwebtoken",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

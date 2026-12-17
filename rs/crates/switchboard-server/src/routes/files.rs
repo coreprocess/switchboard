@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, HeaderName, StatusCode, header},
 };
 use serde::{Deserialize, Serialize};
-use switchboard_core::Error;
+use switchboard_core::{Error, text::neutralise};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::routes;
 
@@ -18,8 +18,15 @@ use crate::{
     error::{ApiError, ApiResult, Failures, Ids, Params},
 };
 
-const MAX_FILE_BYTES: usize = 30 * 1024 * 1024;
-const MAX_NAME_CHARS: usize = 200;
+pub const MAX_FILE_BYTES: usize = 30 * 1024 * 1024;
+/// File systems take 255.
+const MAX_NAME_BYTES: usize = 200;
+
+/// Files come from people and agents: a browser must never show one as a page of this site.
+pub const UNTRUSTED: [(HeaderName, &str); 2] = [
+    (header::CONTENT_DISPOSITION, "attachment"),
+    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+];
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -39,6 +46,23 @@ pub fn for_users() -> ApiRouter {
         .routes(routes!(content))
 }
 
+/// A file's name without a folder, safe to be read by agents.
+pub fn file_name(name: &str) -> ApiResult<String> {
+    // first: what looks like a slash may become one
+    let name = neutralise(name.trim());
+    let is_name = !name.is_empty()
+        && name.len() <= MAX_NAME_BYTES
+        && !name.contains(|c: char| c == '/' || c == '\\' || c.is_control())
+        && name != "."
+        && name != "..";
+    if is_name {
+        return Ok(name);
+    }
+    Err(ApiError::invalid(
+        "name: a file name without a folder, not too long",
+    ))
+}
+
 /// Stores the request's body; its `Content-Type` is the file's.
 #[utoipa::path(post, path = "/v1/files", tag = "files", operation_id = "create_file", params(Upload),
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
@@ -49,15 +73,7 @@ pub async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<StoredFile>)> {
-    let name = upload.name.trim();
-    let is_name = !name.is_empty()
-        && name.chars().count() <= MAX_NAME_CHARS
-        && !name.contains(|c: char| c == '/' || c == '\\' || c.is_control())
-        && name != "."
-        && name != "..";
-    if !is_name {
-        return Err(ApiError::invalid("name: a file name without a folder"));
-    }
+    let name = file_name(&upload.name)?;
     if body.is_empty() {
         return Err(ApiError::invalid("The file is empty."));
     }
@@ -65,7 +81,7 @@ pub async fn create(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream");
-    let id = state.db.put_file(name, media_type, &body).await?;
+    let id = state.db.put_file(&name, media_type, &body).await?;
     Ok((StatusCode::CREATED, Json(StoredFile { id })))
 }
 
@@ -75,17 +91,15 @@ pub async fn create(
 pub async fn content(
     State(state): State<Arc<AppState>>,
     Ids(id): Ids<String>,
-) -> ApiResult<([(HeaderName, String); 3], Vec<u8>)> {
+) -> ApiResult<(
+    [(HeaderName, &'static str); 2],
+    [(HeaderName, String); 1],
+    Vec<u8>,
+)> {
     let (media_type, content) = state
         .db
         .file_content(&id)
         .await?
         .ok_or_else(|| Error::not_found("the file"))?;
-    // files come from people and agents: a browser must never show one as a page of this site
-    let headers = [
-        (header::CONTENT_TYPE, media_type),
-        (header::CONTENT_DISPOSITION, "attachment".to_owned()),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-    ];
-    Ok((headers, content))
+    Ok((UNTRUSTED, [(header::CONTENT_TYPE, media_type)], content))
 }

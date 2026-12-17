@@ -173,4 +173,4 @@ Idle sessions never end on their own; a daily cleanup bounds their life (one pod
 - **Job sessions** that did not become conversations are archived when their run ends and deleted `CONVERSATION_RETENTION_DAYS` later; job run entries are kept independently (the last 200 per job).
 - **Disconnect** cancels the active job run, archives the channel's sessions (a running one is interrupted first) and closes their cards. The augmentation stays until its retention ends.
 
-**Not supported:** custom HTML dialogs (task modules), conversations across channels, several jobs per binding, attachments other than images, files sent by agents, passing on edits and deletions, a multi-tenant bot registration.
+**Not supported:** custom HTML dialogs (task modules), conversations across channels, several jobs per binding, attachments other than images, files sent by agents (what `share_file` offers is on the session's page in the web app only), passing on edits and deletions, a multi-tenant bot registration.

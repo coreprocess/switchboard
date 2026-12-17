@@ -31,6 +31,8 @@ pub struct NewSession {
     pub extra_resources: Vec<Resource>,
     /// Follows the deployment's initial message, in the same message. When both are empty the session starts idle.
     pub first_message: Vec<ContentBlock>,
+    /// Uploads for the session's sandbox; the message should say where they are.
+    pub uploads: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

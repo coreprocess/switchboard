@@ -2,6 +2,7 @@
 
 mod memory;
 mod setup;
+mod uploads;
 
 use std::{
     collections::BTreeMap,
@@ -91,6 +92,8 @@ pub(crate) struct Workspace {
     variables: OnceCell<Vec<Variable>>,
     /// Held while a subagent is started, so that two calls don't take the same one.
     pub starting: Mutex<()>,
+    /// Held while uploads are written into the sandbox.
+    placing: Mutex<()>,
 }
 
 struct Sandbox {
@@ -146,6 +149,7 @@ impl Workspace {
             mounts: OnceCell::new(),
             variables: OnceCell::new(),
             starting: Mutex::default(),
+            placing: Mutex::default(),
         }
     }
 
@@ -261,9 +265,9 @@ impl Workspace {
         self.seen(&id, written).await
     }
 
-    /// Makes sure that the sandbox runs and has the newest memory.
+    /// Makes sure that the sandbox runs and has the latest uploads and the newest memory.
     pub async fn ready(&self) -> Result<(), WorkspaceError> {
-        self.id().await?;
+        self.place_uploads().await?;
         self.pull_memory().await
     }
 

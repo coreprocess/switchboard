@@ -6,7 +6,9 @@
 mod conversation;
 mod oauth;
 mod protocol;
+mod sealed;
 mod tools;
+mod transfers;
 
 use std::sync::Arc;
 
@@ -39,7 +41,7 @@ pub fn router(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         return Router::new();
     }
     let server = post(answer).layer(from_fn_with_state(state.clone(), let_in));
-    let router = Router::new().route(PATH, server);
+    let router = Router::new().route(PATH, server).merge(transfers::router());
     match state.config.sign_in {
         SignIn::Open => router,
         SignIn::Entra { .. } => router.merge(oauth::router()),

@@ -17,7 +17,6 @@
 mod clients;
 mod entra;
 mod pages;
-mod sealed;
 
 use std::{sync::Arc, time::Duration};
 
@@ -40,8 +39,8 @@ use switchboard_db::mcp_sign_ins::{ACCESS_LIFETIME, CodeBinding, Person, Tokens}
 use tower_http::set_header::SetResponseHeaderLayer;
 use url::Url;
 
-use self::{clients::Client, entra::EntraClient, sealed::Sealer};
-use super::PATH;
+use self::{clients::Client, entra::EntraClient};
+use super::{PATH, sealed::Sealer};
 use crate::{
     AppState,
     error::{ApiError, Params},

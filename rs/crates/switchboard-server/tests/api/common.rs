@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 /// Repeats what it was told last. Some words make it do something else: `work` says so and uses a tool, `integrate`
-/// calls a custom tool, `recall` repeats the conversation's first message, `hang` goes on until it is interrupted.
+/// calls a custom tool, `hand back` shares the files that came with it, `recall` repeats the conversation's first message, `hang` goes on until it is interrupted.
 struct Echo;
 
 fn echo(messages: &[Message]) -> (Vec<Block>, ModelStop) {
@@ -44,6 +44,18 @@ fn echo(messages: &[Message]) -> (Vec<Block>, ModelStop) {
     let says = |text: &str| Block::Text {
         text: text.to_owned(),
     };
+    if text.starts_with("hand back") {
+        let paths = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("- ")?.rsplit_once(" ("))
+            .enumerate();
+        let content = paths.map(|(index, (path, _))| Block::ToolUse {
+            id: format!("call_{}_{index}", messages.len()),
+            name: "share_file".to_owned(),
+            input: json!({"file_path": path}),
+        });
+        return (content.collect(), ModelStop::ToolUse);
+    }
     match text.as_str() {
         "" => (vec![says("Done.")], ModelStop::EndTurn),
         "work" => {

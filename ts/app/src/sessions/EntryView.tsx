@@ -11,7 +11,7 @@ import { memo, type ReactNode } from 'react';
 import { formatCompact, formatDuration, formatMoment, formatUsd, inputTokens } from '../ui/format.ts';
 import { Markdown } from '../ui/Markdown.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
-import { ContentView } from './ContentView.tsx';
+import { ContentView, DocumentView } from './ContentView.tsx';
 import type { Entry, Turn } from './conversation.ts';
 import { Disclosure } from './Disclosure.tsx';
 import { stopText } from './words.ts';
@@ -117,6 +117,8 @@ export const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
                     <ContentView id={entry.id} content={entry.content} textAs="markdown" />
                 </div>
             );
+        case 'file':
+            return <DocumentView source={{ type: 'file', file_id: entry.fileId }} title={entry.name} />;
         case 'thinking':
             return (
                 <Disclosure header={<span className={small}>Thinking</span>}>

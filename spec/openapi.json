@@ -4914,6 +4914,34 @@
           },
           {
             "type": "object",
+            "description": "The agent shared a file of its sandbox with the people it works for.",
+            "required": [
+              "file_id",
+              "name",
+              "size_bytes",
+              "type"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "agent.file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "The conversation grew too long and was replaced by a summary.",
             "required": [
               "type"
