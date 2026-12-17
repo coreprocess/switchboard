@@ -16,8 +16,9 @@ use crate::{
     switchboard::Switchboard,
 };
 
-/// IDs used for deduplication, and results of tool calls, are kept this long.
-const SHORT_LIVED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// IDs used for deduplication, and results of tool calls, are kept this long: a day longer than edits of messages
+/// count (`EDITS_COUNT_FOR`), which are new only when the message's ID is unknown.
+const SHORT_LIVED: Duration = Duration::from_secs(8 * 24 * 60 * 60);
 /// A run that ended just now may still be moving its session into a thread.
 const SETTLING: Duration = Duration::from_secs(60 * 60);
 

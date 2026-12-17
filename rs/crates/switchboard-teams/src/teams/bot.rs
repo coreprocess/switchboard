@@ -2,7 +2,7 @@
 //! agent; every other message in a bound channel does, so a thread becomes a conversation with its first message
 //! that is not a command.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -22,6 +22,7 @@ use crate::{
     },
     conversations::PersonMessage,
     error::Result,
+    moment,
     platform::{Outbound, PlatformError},
     store::{bindings::Team, seen::Once},
     switchboard::Switchboard,
@@ -33,6 +34,10 @@ const ONLY_IN_CHANNELS: &str =
 const MESSAGE: &str = "message";
 const INVOKE: &str = "invoke";
 const MAX_VERB_CHARS: usize = 200;
+
+/// Edits of older messages are ignored: what tells whether a message was received before is kept only a little longer
+/// than this.
+const EDITS_COUNT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The value of an `adaptiveCard/action` invoke.
 #[derive(Debug, Deserialize)]
@@ -150,13 +155,18 @@ impl TeamsBot {
 
     /// An edited message. If Switchboard received the message before, the edit is ignored: sessions are not told
     /// about edits. If it never did (Teams lost the message, or someone added the @mention afterwards), the edited
-    /// message is handled as the message itself, once.
+    /// message is handled as the message itself, once. Whether it did is not known any more for old messages.
     async fn edited(&self, activity: Activity, origin: &Origin, tenant_id: String) -> Result<()> {
         let is_edit = origin.event_type.as_deref() == Some("editMessage");
         let Some(message_id) = activity.id.clone().filter(|_| is_edit) else {
             tracing::debug!(event_type = origin.event_type, "message update ignored");
             return Ok(());
         };
+        let sent_at = moment::of_message_id(&message_id);
+        if sent_at.is_some_and(|sent_at| sent_at + EDITS_COUNT_FOR < self.sb.now()) {
+            tracing::info!(message_id, "edit ignored: the message is old");
+            return Ok(());
+        }
         if !self.first_time(origin, MESSAGE, &message_id).await? {
             tracing::info!(message_id, "edit ignored: the message was received before");
             return Ok(());

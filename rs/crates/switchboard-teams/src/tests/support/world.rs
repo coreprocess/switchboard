@@ -74,7 +74,7 @@ pub struct World {
     outage: Mutex<Option<Outage>>,
     /// How many posts failed because of an outage.
     failed_posts: Mutex<usize>,
-    next_id: Mutex<u64>,
+    last_id: Mutex<i128>,
     clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
 }
 
@@ -88,7 +88,7 @@ impl World {
             refused_reply: Mutex::default(),
             outage: Mutex::default(),
             failed_posts: Mutex::default(),
-            next_id: Mutex::new(1_793_400_000_000),
+            last_id: Mutex::default(),
             clock: Box::new(clock),
         }
     }
@@ -99,9 +99,10 @@ impl World {
 
     /// A message ID, as Teams gives them: the time in milliseconds.
     pub fn new_id(&self) -> String {
-        let mut next = self.next_id.lock().expect("no poison");
-        *next += 1;
-        next.to_string()
+        let mut last = self.last_id.lock().expect("no poison");
+        let now = self.now().unix_timestamp_nanos() / 1_000_000;
+        *last = now.max(*last + 1);
+        last.to_string()
     }
 
     pub fn posts(&self) -> MutexGuard<'_, Vec<Post>> {

@@ -1,5 +1,7 @@
 //! Activities at the endpoint: what reaches an agent, what is answered, and what is ignored.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use switchboard_core::content::ContentBlock;
@@ -110,17 +112,38 @@ async fn an_activity_delivered_twice_counts_once() {
     bench.teams.stop().await;
 }
 
+fn edit_of(message: &Value, text: &str) -> Value {
+    let mut edit = with(
+        message.clone(),
+        json!({ "type": "messageUpdate", "text": text }),
+    );
+    edit["channelData"]["eventType"] = "editMessage".into();
+    edit
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_an_old_message_is_ignored() {
+    let bench = bound().await;
+    let root = bench.message(None, "First wording");
+    bench.deliver(&root).await;
+    bench.shows(id(&root), "Echo: First wording").await;
+    let lost = bench.message(None, "Is it broken?");
+    for _ in 0..8 {
+        bench.clock.advance(Duration::from_secs(24 * 60 * 60));
+        bench.sb().clean_up().await;
+        bench.deliver(&edit_of(&root, "Second wording")).await;
+    }
+    bench.deliver(&edit_of(&lost, "Is it broken again?")).await;
+    settle().await;
+    assert_eq!(bench.sessions.count(), 1);
+    let session_id = bench.sessions.ids().remove(0);
+    assert_eq!(bench.sessions.received(&session_id).len(), 1);
+    bench.teams.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_counts_only_when_the_message_never_arrived() {
     let bench = bound().await;
-    let edit_of = |message: &Value, text: &str| {
-        let mut edit = with(
-            message.clone(),
-            json!({ "type": "messageUpdate", "text": text }),
-        );
-        edit["channelData"]["eventType"] = "editMessage".into();
-        edit
-    };
     let received = bench.message(None, "First wording");
     bench.deliver(&received).await;
     bench.shows(id(&received), "Echo: First wording").await;
