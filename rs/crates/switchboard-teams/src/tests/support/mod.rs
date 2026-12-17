@@ -47,6 +47,7 @@ pub const FAST: Timing = Timing {
     claim: Duration::from_secs(4),
     claim_wait: Duration::from_secs(8),
     claim_poll: Duration::from_millis(50),
+    repeat: Duration::from_millis(20),
     wait_tick: Duration::from_millis(100),
     access_check: Duration::from_secs(15 * 60),
 };

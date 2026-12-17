@@ -71,7 +71,7 @@ pub(super) struct Trigger {
 }
 
 impl Switchboard {
-    /// A person posted in a bound channel: a new thread or a reply.
+    /// A person posted in a bound channel: a new thread or a reply. An error means that no session got the message.
     pub async fn deliver_from_person(&self, message: PersonMessage) -> Result<()> {
         let PersonMessage {
             binding,
@@ -90,9 +90,18 @@ impl Switchboard {
         };
         self.end_waits_watching(&binding.channel_id, &root_id, &seen)
             .await;
-        self.store
-            .ensure_conversation(&binding.team_id, &binding.channel_id, &root_id, self.now())
-            .await?;
+        self.persistently(async || {
+            let Binding {
+                team_id,
+                channel_id,
+                ..
+            } = &binding;
+            let known = self
+                .store
+                .ensure_conversation(team_id, channel_id, &root_id, self.now());
+            Ok(known.await?)
+        })
+        .await?;
         let prepared = self
             .prepare_attachments(&binding.channel_id, &root_id, attachments)
             .await;
@@ -125,12 +134,20 @@ impl Switchboard {
             text: human_message(&from, at, &lines.join("\n")),
             images: prepared.blocks,
         };
-        let Some(owner) = self.deliver(&binding, &root_id, &trigger).await? else {
+        let delivered = self
+            .persistently(|| self.deliver(&binding, &root_id, &trigger))
+            .await?;
+        let Some(owner) = delivered else {
             return Ok(());
         };
-        if self.store.confirmation_open(&owner).await? {
-            self.note(&channel, &root_id, CONFIRMATION_PENDING_NOTE)
-                .await;
+        match self.store.confirmation_open(&owner).await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.note(&channel, &root_id, CONFIRMATION_PENDING_NOTE)
+                    .await;
+            }
+            // the message is delivered; only the hint is missing
+            Err(error) => tracing::warn!(%error, session_id = owner, "confirmations not read"),
         }
         Ok(())
     }
@@ -217,7 +234,7 @@ impl Switchboard {
     }
 
     /// Gets a message to the thread's owning session, creating one (under a claim) when there is none. Returns the
-    /// session that was there already and took the message.
+    /// session that was there already and took the message. After an error no session has the message.
     async fn deliver(
         &self,
         binding: &Binding,
@@ -326,19 +343,28 @@ impl Switchboard {
             .await
         {
             Ok(entry) => {
-                if self
-                    .store
-                    .attach_session(channel_id, root_id, claim, &entry.session_id)
-                    .await?
-                {
-                    return Ok(true);
+                let session_id = &entry.session_id;
+                let attached = self
+                    .persistently(async || {
+                        let attached = self
+                            .store
+                            .attach_session(channel_id, root_id, claim, session_id);
+                        Ok(attached.await?)
+                    })
+                    .await;
+                match attached {
+                    Ok(true) => Ok(true),
+                    Ok(false) => {
+                        tracing::warn!(session_id, "claim lost while creating a session");
+                        self.discard_session(entry).await;
+                        Ok(false)
+                    }
+                    // it has the message and answers in the thread; the next message starts another session
+                    Err(error) => {
+                        tracing::error!(%error, session_id, "session not attached to its thread");
+                        Ok(true)
+                    }
                 }
-                tracing::warn!(
-                    session_id = entry.session_id,
-                    "claim lost while creating a session"
-                );
-                self.discard_session(entry).await;
-                Ok(false)
             }
             Err(error) => {
                 tracing::warn!(%error, channel_id, root_id, "conversation session not created");

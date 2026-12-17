@@ -433,3 +433,79 @@ async fn a_throttled_answer_is_posted_in_the_end() {
     assert_eq!(team.bot_id, BOT);
     bench.teams.stop().await;
 }
+
+/// Takes a table away for a moment, as if the database did not answer.
+async fn without_table(bench: &TeamsBench, table: &str, meanwhile: impl Future<Output = ()>) {
+    let rename = async |from: &str, to: &str| {
+        let statement = sqlx::AssertSqlSafe(format!("alter table {from} rename to {to}"));
+        let renamed = sqlx::query(statement).execute(bench.sb().store.pool());
+        renamed.await.expect("renamed");
+    };
+    rename(table, "taken_away").await;
+    meanwhile.await;
+    rename("taken_away", table).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_survives_a_passing_error() {
+    let bench = bound().await;
+    let root = bench.message(None, "First");
+    bench.deliver(&root).await;
+    bench.shows(id(&root), "Echo: First").await;
+    let session_id = bench.sessions.ids().remove(0);
+
+    bench.sessions.fail_sends(3);
+    bench
+        .deliver(&bench.message(Some(id(&root)), "Second"))
+        .await;
+    bench.shows(id(&root), "Echo: Second").await;
+
+    for (table, text) in [("teams_seen", "Third"), ("teams_bindings", "Fourth")] {
+        let reply = bench.message(Some(id(&root)), text);
+        let meanwhile = tokio::time::sleep(Duration::from_millis(100));
+        tokio::join!(without_table(&bench, table, meanwhile), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            bench.deliver(&reply).await;
+        });
+        bench.deliver(&reply).await;
+        bench.shows(id(&root), &format!("Echo: {text}")).await;
+    }
+    settle().await;
+    assert_eq!(bench.sessions.received(&session_id).len(), 4, "each once");
+    assert_eq!(bench.sessions.count(), 1);
+    let shown = bench.world.shown(id(&root)).join("\n");
+    assert!(!shown.contains("⚠️"), "{shown}");
+    bench.teams.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_learn_that_their_message_was_lost() {
+    const PROBLEM: &str = "⚠️ Switchboard had a problem with this message";
+    let bench = bound().await;
+    let root = bench.message(None, "First");
+    bench.deliver(&root).await;
+    bench.shows(id(&root), "Echo: First").await;
+    let session_id = bench.sessions.ids().remove(0);
+    let told = || {
+        let shown = bench.world.shown(id(&root));
+        shown
+            .iter()
+            .filter(|text| text.starts_with(PROBLEM))
+            .count()
+    };
+
+    let reply = bench.message(Some(id(&root)), "Second");
+    let delivered = async {
+        assert_eq!(bench.deliver(&reply).await.status, StatusCode::OK);
+    };
+    without_table(&bench, "teams_seen", delivered).await;
+    assert_eq!(told(), 1, "the database did not answer");
+
+    bench.sessions.refuse(&session_id);
+    bench
+        .deliver(&bench.message(Some(id(&root)), "Third"))
+        .await;
+    assert_eq!(told(), 2, "the session took nothing");
+    assert_eq!(bench.sessions.received(&session_id).len(), 1);
+    bench.teams.stop().await;
+}

@@ -12,10 +12,12 @@ use time::OffsetDateTime;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    config::TeamsConfig, moment::system_now, platform::ChannelPlatform, relay::Followers,
-    store::Store,
+    config::TeamsConfig, error::Result, moment::system_now, platform::ChannelPlatform,
+    relay::Followers, store::Store,
 };
 
+/// How often a step is repeated that should not be lost.
+const REPEATS: u32 = 5;
 /// How long a pod works on after it was told to stop.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -33,6 +35,8 @@ pub struct Timing {
     pub claim: Duration,
     pub claim_wait: Duration,
     pub claim_poll: Duration,
+    /// The pause before a step of a delivery is repeated; it doubles every time.
+    pub repeat: Duration,
     pub wait_tick: Duration,
     /// How often one pod checks that the bound channels can be read.
     pub access_check: Duration,
@@ -49,6 +53,7 @@ impl Default for Timing {
             claim: Duration::from_secs(90),
             claim_wait: Duration::from_secs(30),
             claim_poll: Duration::from_millis(500),
+            repeat: Duration::from_secs(1),
             wait_tick: Duration::from_secs(10),
             access_check: Duration::from_secs(15 * 60),
         }
@@ -161,6 +166,28 @@ impl Switchboard {
             tracing::warn!("background work did not finish in time");
         }
         self.release_followed().await;
+    }
+
+    /// Repeats a step that fails for a passing reason, for about half a minute. A step that fails must not have had
+    /// its effect.
+    pub async fn persistently<T, F>(&self, step: impl Fn() -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let mut pause = self.timing.repeat;
+        for _ in 0..REPEATS {
+            match step().await {
+                Err(error) if error.is_passing() => {
+                    tracing::warn!(%error, "a step of a delivery failed; it is repeated");
+                }
+                done => return done,
+            }
+            if !self.pause(pause).await {
+                break;
+            }
+            pause *= 2;
+        }
+        step().await
     }
 
     /// Waits; `false` when the pod stops meanwhile.

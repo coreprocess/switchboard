@@ -52,6 +52,8 @@ pub(super) struct State {
     pub(super) deleted_sessions: Vec<String>,
     /// Sessions that refuse every event.
     pub(super) refusing: HashSet<String>,
+    /// How many of the next events are lost to a passing error.
+    pub(super) failing_sends: usize,
 }
 
 pub struct FakeSessions {
@@ -143,6 +145,10 @@ impl FakeSessions {
 
     pub fn refuse(&self, session_id: &str) {
         self.state().refusing.insert(session_id.to_owned());
+    }
+
+    pub fn fail_sends(&self, count: usize) {
+        self.state().failing_sends = count;
     }
 
     /// Session IDs in the order they were created.

@@ -98,28 +98,63 @@ impl TeamsBot {
         else {
             return Ok(None);
         };
-        self.remember_team(&activity, &origin, &tenant_id).await?;
-        let kind = activity.kind.clone().unwrap_or_default();
-        match kind.as_str() {
-            "messageUpdate" => self.edited(activity, &origin, tenant_id).await?,
-            MESSAGE | INVOKE => {
-                if let Some(id) = &activity.id
-                    && !self.first_time(&origin, &kind, id).await?
-                {
+        match activity.kind.as_deref().unwrap_or_default() {
+            // nothing is repeated here: Teams waits only briefly for the answer, and people can click again
+            INVOKE => {
+                self.remember_team(&activity, &origin, &tenant_id).await?;
+                if !self.is_new(&activity, &origin, INVOKE).await? {
                     return Ok(None);
                 }
-                if kind == INVOKE {
-                    return self.invoked(&activity, &origin, tenant_id).await;
-                }
-                self.message(activity, &origin, tenant_id).await?;
+                return self.invoked(&activity, &origin, tenant_id).await;
             }
-            _ => tracing::debug!(kind, "activity ignored"),
+            MESSAGE => {
+                let handled = self.posted(&activity, &origin, tenant_id).await;
+                self.tell_if_failed(&activity, handled).await?;
+            }
+            "messageUpdate" => self.edited(&activity, &origin, tenant_id).await?,
+            kind => {
+                tracing::debug!(kind, "activity ignored");
+                self.remember_team(&activity, &origin, &tenant_id).await?;
+            }
         }
         Ok(None)
     }
 
+    /// A new message, handled once however often Teams delivers it.
+    async fn posted(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
+        self.sb
+            .persistently(|| self.remember_team(activity, origin, &tenant_id))
+            .await?;
+        let is_new = self
+            .sb
+            .persistently(|| self.is_new(activity, origin, MESSAGE))
+            .await?;
+        if !is_new {
+            return Ok(());
+        }
+        self.message(activity, origin, tenant_id).await
+    }
+
+    /// Whoever wrote a message that could not be handled learns of it. The answer needs nothing but Teams, since the
+    /// database may be what does not work.
+    async fn tell_if_failed(&self, activity: &Activity, handled: Result<()>) -> Result<()> {
+        if let Err(error) = &handled {
+            let text = format!(
+                "⚠️ Switchboard had a problem with this message: {}. If nothing came of it, please send it again.",
+                error.reason()
+            );
+            if let Err(error) = self.teams.answer(activity, &Outbound::text(text)).await {
+                tracing::warn!(%error, activity_id = activity.id, "a lost message was not reported");
+            }
+        }
+        handled
+    }
+
     /// Whether this is the first time any pod handles the activity: Teams may deliver one twice.
-    async fn first_time(&self, origin: &Origin, kind: &str, id: &str) -> Result<bool> {
+    async fn is_new(&self, activity: &Activity, origin: &Origin, kind: &str) -> Result<bool> {
+        let Some(id) = &activity.id else {
+            return Ok(true);
+        };
         let key = format!("{}|{kind}|{id}", origin.conversation_id);
         Ok(self
             .sb
@@ -156,7 +191,10 @@ impl TeamsBot {
     /// An edited message. If Switchboard received the message before, the edit is ignored: sessions are not told
     /// about edits. If it never did (Teams lost the message, or someone added the @mention afterwards), the edited
     /// message is handled as the message itself, once. Whether it did is not known any more for old messages.
-    async fn edited(&self, activity: Activity, origin: &Origin, tenant_id: String) -> Result<()> {
+    async fn edited(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
+        self.sb
+            .persistently(|| self.remember_team(activity, origin, &tenant_id))
+            .await?;
         let is_edit = origin.event_type.as_deref() == Some("editMessage");
         let Some(message_id) = activity.id.clone().filter(|_| is_edit) else {
             tracing::debug!(event_type = origin.event_type, "message update ignored");
@@ -167,7 +205,11 @@ impl TeamsBot {
             tracing::info!(message_id, "edit ignored: the message is old");
             return Ok(());
         }
-        if !self.first_time(origin, MESSAGE, &message_id).await? {
+        let is_new = self
+            .sb
+            .persistently(|| self.is_new(activity, origin, MESSAGE))
+            .await?;
+        if !is_new {
             tracing::info!(message_id, "edit ignored: the message was received before");
             return Ok(());
         }
@@ -175,14 +217,15 @@ impl TeamsBot {
             message_id,
             "edited message handled: the message was not received before"
         );
-        self.message(activity, origin, tenant_id).await
+        let handled = self.message(activity, origin, tenant_id).await;
+        self.tell_if_failed(activity, handled).await
     }
 
-    async fn message(&self, activity: Activity, origin: &Origin, tenant_id: String) -> Result<()> {
+    async fn message(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
         let mentioned = activity.mentions_bot();
         let answer_mention = async |text: &str| {
             if mentioned {
-                self.teams.answer(&activity, &Outbound::text(text)).await?;
+                self.teams.answer(activity, &Outbound::text(text)).await?;
             }
             Ok(())
         };
@@ -195,11 +238,15 @@ impl TeamsBot {
                 tenant_id: tenant_id.clone(),
                 team_name: origin.team_name.clone(),
             };
-            let actor = actor(&activity, tenant_id);
+            let actor = actor(activity, tenant_id);
             let answer = self.admin.command(command, &context, &actor).await?;
-            return Ok(self.teams.answer(&activity, &answer).await?);
+            return Ok(self.teams.answer(activity, &answer).await?);
         }
-        let Some(binding) = self.sb.store.binding(&channel).await? else {
+        let binding = self
+            .sb
+            .persistently(async || Ok(self.sb.store.binding(&channel).await?))
+            .await?;
+        let Some(binding) = binding else {
             return answer_mention(NOT_SET_UP).await;
         };
         let (Some(aad_object_id), Some(message_id)) =

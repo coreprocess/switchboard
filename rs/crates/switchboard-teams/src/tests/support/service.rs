@@ -120,6 +120,10 @@ impl SessionService for FakeSessions {
             if state.refusing.contains(session_id) {
                 return Err(Error::invalid("the session takes no events"));
             }
+            if state.failing_sends > 0 {
+                state.failing_sends -= 1;
+                return Err(Error::internal("the database does not answer"));
+            }
             let stored = state
                 .sessions
                 .get_mut(session_id)
