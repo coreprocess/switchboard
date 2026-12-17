@@ -26,21 +26,21 @@ type Props = { error: unknown; title?: string; actions?: ReactNode };
 /** What went wrong, in the server's own words. Shows nothing while there is no error. */
 export function ErrorMessage({ error, title, actions }: Props) {
     const styles = useStyles();
-    const person = useContext(SignInContext);
+    const signIn = useContext(SignInContext)?.signIn;
     if (error === null || error === undefined) {
         return null;
     }
     // leaving the page at once would lose what the person is writing, so they decide when to sign in again
-    const isSignedOut = error instanceof SignInEndedError;
+    const signInAgain = error instanceof SignInEndedError ? signIn?.signIn : undefined;
     return (
         <MessageBar intent="error" layout="multiline" role="alert">
             <MessageBarBody className={styles.body}>
                 {title !== undefined && <MessageBarTitle>{title}</MessageBarTitle>} {errorText(error)}
-                {isSignedOut && ' Copy what you do not want to lose, then sign in again.'}
+                {signInAgain && ' Copy what you do not want to lose, then sign in again.'}
             </MessageBarBody>
-            {(actions !== undefined || isSignedOut) && (
+            {(actions !== undefined || signInAgain !== undefined) && (
                 <MessageBarActions>
-                    {isSignedOut && <Button onClick={() => person?.signIn.signIn()}>Sign in again</Button>}
+                    {signInAgain && <Button onClick={() => signInAgain()}>Sign in again</Button>}
                     {actions}
                 </MessageBarActions>
             )}

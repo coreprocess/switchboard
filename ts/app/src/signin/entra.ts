@@ -29,7 +29,7 @@ export async function startEntraSignIn(config: EntraConfig): Promise<SignIn | un
     });
     await msal.initialize();
     const returned = await msal.handleRedirectPromise();
-    const account = returned?.account ?? msal.getAllAccounts()[0];
+    const account = returned?.account ?? msal.getActiveAccount() ?? msal.getAllAccounts()[0];
     if (account === undefined) {
         await msal.loginRedirect({ scopes });
         return undefined;
@@ -51,8 +51,10 @@ export async function startEntraSignIn(config: EntraConfig): Promise<SignIn | un
     };
     return {
         isOpen: false,
+        isFresh: returned !== null,
         accessToken,
         signIn: () => msal.acquireTokenRedirect({ scopes, account }),
+        switchAccount: () => msal.loginRedirect({ scopes, prompt: 'select_account' }),
         signOut: () => msal.logoutRedirect({ account }),
     };
 }
