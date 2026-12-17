@@ -9,3 +9,5 @@ teams-app/build/
 *.log
 .DS_Store
 *.local.yaml
+/rs/target/
+/dev/.run/

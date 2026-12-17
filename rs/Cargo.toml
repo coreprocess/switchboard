@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Every third-party crate is declared here once, with its version and features; a member crate names it with
+# `workspace = true` and never carries a version of its own.
+[workspace.dependencies]
+switchboard-core = { path = "crates/switchboard-core" }
+switchboard-db = { path = "crates/switchboard-db" }
+switchboard-models = { path = "crates/switchboard-models" }
+switchboard-sandbox = { path = "crates/switchboard-sandbox" }
+switchboard-engine = { path = "crates/switchboard-engine" }
+switchboard-teams = { path = "crates/switchboard-teams" }
+
+async-trait = "0.1"
+axum = "0.8"
+axum-extra = { version = "0.12", features = ["typed-header"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+croner = "4"
+futures = "0.3"
+getrandom = "0.4"
+html2text = "0.16"
+jsonwebtoken = "9"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "query", "form", "http2", "charset", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+# Runtime-checked queries only: the compile-time `query!` macros need a live database at build time.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "derive", "time", "migrate", "macros", "json"] }
+thiserror = "2"
+# The one date library of the workspace; chrono is not used.
+time = { version = "0.3", features = ["serde-well-known", "serde-human-readable", "macros", "formatting", "parsing"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "process", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "fs", "set-header", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
+url = { version = "2", features = ["serde"] }
+# The interface description is derived from the handler and type definitions.
+utoipa = { version = "6", features = ["time", "preserve_order"] }
+utoipa-axum = "0.3"
+
+[profile.dev]
+debug = "line-tables-only"

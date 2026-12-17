@@ -1,0 +1,114 @@
+# Architecture
+
+Switchboard is an agent platform: it stores agent definitions, runs agent sessions, gives each session an isolated
+sandbox, keeps credentials away from models and scripts, and connects agents to people through Microsoft Teams and a
+web interface. Models come from the deploying project's own Azure resources.
+
+The HTTP API follows the resource shapes and field names of Claude Managed Agents (agents, environments, vaults,
+memory stores, skills, deployments, sessions, events), so a setup written for that platform can be imported. It is a
+subset; section 9 lists what is left out.
+
+## 1. Workspaces
+
+| Path | Holds |
+|---|---|
+| `rs/crates/switchboard-core` | Domain types, IDs, validation, ports (traits) and text rules. No I/O. |
+| `rs/crates/switchboard-db` | PostgreSQL: migrations (`db/migrations`), typed access, leases, notifications |
+| `rs/crates/switchboard-models` | Model providers (Claude and OpenAI on Azure), model catalogue, Azure credentials |
+| `rs/crates/switchboard-sandbox` | Sandbox providers: Azure Container Apps Sandboxes, Docker (development) |
+| `rs/crates/switchboard-engine` | The agent loop: tools, MCP, subagents, advisor, skills, memory, compaction, budgets |
+| `rs/crates/switchboard-teams` | Teams: bot, Graph, conversations, relay, cards, jobs, channel tools |
+| `rs/crates/switchboard-server` | The one binary: HTTP API, sign-in, web app hosting, workers, importer |
+| `ts/app` | Web interface (React, Fluent UI, Vite) |
+| `ts/libs/api` | API client types, generated from `spec/openapi.json` |
+| `spec/` | This document and the generated `openapi.json` |
+| `dev/` | Local operation, development resources in Azure |
+| `sandbox/` | The sandbox image |
+
+Dependencies point one way: `core` ← `db`, `models`, `sandbox` ← `engine` ← `teams` ← `server`. `engine` reaches
+models and sandboxes only through the ports in `core`; `teams` reaches sessions only through `SessionService` in
+`core`.
+
+## 2. Runtime
+
+One binary, several identical pods, PostgreSQL as the only shared state. Every pod serves HTTP and runs the workers.
+
+- **Session lease.** A session is run by the pod that holds its lease (`sessions.lease_owner`, `lease_until`, 60 s,
+  renewed every 20 s). A pod stops at once when a renewal fails. After a crash another pod takes over.
+- **Wake-up.** `NOTIFY switchboard_events` carries `<session id>` after events are committed. Every pod listens; a
+  sweep every 15 s finds what a lost notification missed. Notifications only wake; the tables decide.
+- **At most once.** A tool call is recorded (event committed) before it runs. If a pod dies while a call runs, the
+  next pod reports the call to the model as interrupted with unknown outcome; it never repeats the call.
+
+## 3. Sessions, events, transcripts
+
+- `events` is the append-only log people and integrations see, numbered by `seq` per session without gaps in the order
+  of commits. Incoming events (`user.*`) have `processed_at = null` until the session takes them.
+- `transcript` is what the model sees, per thread: provider-neutral messages. Reasoning that a provider needs back is
+  kept as an opaque block tagged with provider and model, and is dropped when the model changes.
+- A **thread** is one agent's conversation inside a session: the main thread and one per subagent. All threads of a
+  session share its sandbox.
+
+A turn: take queued messages → call the model → record and run tool calls → repeat until the model ends its turn.
+Messages that arrive during a turn wait for its end; `user.interrupt` stops it. Custom tools and confirmations pause
+the session (`session.status_idle` with `requires_action`); their results resume it.
+
+Status: `running`, `idle`, `terminated`. A model error is retried within the turn; `session.error` says so.
+
+## 4. Models
+
+Terraform deploys models and names the AI resources in `MODEL_RESOURCES` (Azure resource IDs). Switchboard lists each
+resource's deployments through Azure Resource Manager (cached five minutes) and offers them by deployment name. The
+catalogue shows provider, model, version and where inference runs (`eu`, `us`, `global` or the region), derived from
+the deployment's SKU and location. Which model an agent uses is a field of the agent; nothing is blocked globally.
+`MODEL_CATALOG` (JSON) can list deployments statically instead, and carries prices and context windows that the
+built-in table does not know. A budget needs a price: a session with a budget on a model without one is refused.
+
+Calls use the pod's Entra identity; role "Cognitive Services User" covers listing and calling. Claude goes through
+the Messages API, OpenAI models through the Responses API with `store: false`.
+
+## 5. Sandboxes
+
+One sandbox per session, created at the first tool call that needs it. Commands run as short polls on a detached
+process, so a command may outlive a poll, a proxy limit or a pod. The sandbox is suspended when the session is idle
+and deleted with the session (or when archived).
+
+Layout: `/workspace` (working directory), `/workspace/skills/<name>`, `/mnt/memory/<store>`,
+`/mnt/session/uploads/<path>`.
+
+**Network.** An environment is `unrestricted` or `limited` to hosts; everything else is denied by the sandbox's egress
+proxy.
+
+**Credentials.** Nothing secret enters a sandbox. An `environment_variable` credential appears there as a random
+placeholder. For the credential's hosts the egress policy calls `POST /hooks/egress` on Switchboard, authenticated by
+a token per sandbox; Switchboard replaces the placeholder in the request's headers (also inside `Basic` credentials)
+and returns the changed headers. A placeholder sent to any other host stays a placeholder. The Docker provider has no
+egress proxy: it passes real values, does not limit the network, and is refused outside development.
+
+## 6. MCP
+
+Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
+vaults, matched by server URL: `static_bearer` or `mcp_oauth` with refresh. A refresh is serialised through a row
+lock, since refresh tokens rotate. Admins connect an OAuth credential in the web interface (discovery, dynamic client
+registration, PKCE).
+
+## 7. Memory
+
+A memory store is a set of text files (at most 100 kB each) with version history. A session sees its stores as
+directories. Before each sandbox tool call, changes by other sessions are written into the sandbox; after it, changed
+files are stored with the hash they were based on. Concurrent changes are merged by line; when that fails, the stored
+version wins, the session's own version is kept in `/tmp/memory-conflicts`, and the tool result says so. Changes in
+`read_only` stores are reverted.
+
+## 8. Security
+
+- People sign in with Microsoft Entra ID. App roles: `Switchboard.Admin` (everything), `Switchboard.User` (read,
+  start and continue sessions). The Teams endpoint verifies Bot Framework tokens.
+- Vault secrets are encrypted with AES-256-GCM under `MASTER_KEY` and never returned by the API.
+- Content from people, tools and memory is data. Only Switchboard writes `[teams]` and `[switchboard:…]` header lines.
+- Logs carry IDs, sizes and outcomes, never secrets or content above `debug`.
+
+## 9. Left out
+
+Workflows, outcomes, the web search tool, schedules on deployments (jobs belong to Teams channels), GitHub repository
+resources, webhooks, workspaces, and Anthropic's own skills (they are not redistributable).
