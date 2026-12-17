@@ -69,6 +69,41 @@ pub struct Secret {
     pub hosts: Vec<String>,
 }
 
+/// Where a request carries a placeholder it may exchange here.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mention {
+    /// A name that follows the placeholder after a dot: `<placeholder>.<name>`. The script chooses with it among
+    /// several values a credential has.
+    pub choice: Option<String>,
+}
+
+/// Looks for the placeholder in the headers, if the host may receive its value.
+pub fn mention(request: &OutboundRequest, placeholder: &str, hosts: &[&str]) -> Option<Mention> {
+    let host = without_port(&request.host);
+    if !request.scheme.eq_ignore_ascii_case("https")
+        || !hosts.iter().any(|pattern| host_matches(pattern, host))
+    {
+        return None;
+    }
+    request.headers.values().find_map(|value| {
+        let decoded = basic_credentials(value).map(|(_, credentials)| credentials);
+        let text = std::iter::once(value.as_str()).chain(decoded.as_deref());
+        let mut after = text.filter_map(|text| Some(text.split_once(placeholder)?.1));
+        let choice = after.next()?.strip_prefix('.').map(|rest| {
+            let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            rest.chars().take_while(|c| is_part(*c)).collect()
+        });
+        Some(Mention {
+            choice: choice.filter(|choice: &String| !choice.is_empty()),
+        })
+    })
+}
+
+/// Refuses a request, for a reason whoever made it may read.
+pub fn deny(reason: String) -> HookResponse {
+    response(Decision::Deny, Some(reason))
+}
+
 /// Puts the credentials the host may receive into the headers of the request, also inside `Basic` credentials.
 /// Every other request passes unchanged: a placeholder is worth nothing to whoever receives it.
 pub fn substitute(request: &OutboundRequest, secrets: &[Secret]) -> HookResponse {
@@ -128,16 +163,22 @@ fn without_port(host: &str) -> &str {
 /// The new value of the header, or nothing when it holds no placeholder.
 fn substitute_header(value: &str, secrets: &[&Secret]) -> Option<String> {
     substitute_text(value, secrets).or_else(|| {
-        let (scheme, credentials) = value.trim().split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("basic") {
-            return None;
-        }
-        let decoded = BASE64_STANDARD_NO_PAD
-            .decode(credentials.trim().trim_end_matches('='))
-            .ok()?;
-        let changed = substitute_text(&String::from_utf8(decoded).ok()?, secrets)?;
+        let (scheme, credentials) = basic_credentials(value)?;
+        let changed = substitute_text(&credentials, secrets)?;
         Some(format!("{scheme} {}", STANDARD.encode(changed)))
     })
+}
+
+/// The scheme as it is written, and the decoded text.
+fn basic_credentials(value: &str) -> Option<(&str, String)> {
+    let (scheme, credentials) = value.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded = BASE64_STANDARD_NO_PAD
+        .decode(credentials.trim().trim_end_matches('='))
+        .ok()?;
+    Some((scheme, String::from_utf8(decoded).ok()?))
 }
 
 fn substitute_text(text: &str, secrets: &[&Secret]) -> Option<String> {
@@ -251,6 +292,27 @@ mod tests {
                 allowed(),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn a_script_chooses_among_the_values_of_a_credential() {
+        let mentioned = |scheme: &str, host: &str, value: String| {
+            let request = request(scheme, host, json!({ "authorization": value }));
+            mention(&request, "placeholder", &["api.example.com"]).map(|mention| mention.choice)
+        };
+        let of = |value: &str| mentioned("https", "api.example.com", value.to_owned());
+        assert_eq!(of("token placeholder"), Some(None));
+        assert_eq!(
+            of("token placeholder.acme-labs"),
+            Some(Some("acme-labs".into()))
+        );
+        assert_eq!(of("token placeholder. x"), Some(None));
+        assert_eq!(of("token other"), None);
+        let basic = STANDARD.encode("x-access-token:placeholder.acme");
+        assert_eq!(of(&format!("Basic {basic}")), Some(Some("acme".into())));
+        for (scheme, host) in [("http", "api.example.com"), ("https", "example.com")] {
+            assert_eq!(mentioned(scheme, host, "placeholder".into()), None);
         }
     }
 

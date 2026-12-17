@@ -7,6 +7,7 @@ import { errorText } from '../ui/ErrorMessage.tsx';
 import { FormDialog } from '../ui/FormDialog.tsx';
 import { cleanLines, LinesField, TextField } from '../ui/fields.tsx';
 import { hostProblem } from '../ui/hosts.ts';
+import { GithubAppFields, githubAppAuth, githubAppForm } from './GithubAppFields.tsx';
 import { storeSecret } from './storeSecret.ts';
 import { KINDS } from './words.ts';
 
@@ -17,6 +18,8 @@ const EXPLANATIONS: Record<Kind, string> = {
     mcp_oauth: 'You sign in at the server once; Switchboard keeps the sign-in alive.',
     environment_variable:
         'Scripts see a placeholder in the variable. The real value is put in on the way to the allowed hosts.',
+    github_app:
+        'For scripts and GitHub’s MCP server. Azure Key Vault signs with the app’s key, so there is no secret to enter; each request gets a token of one hour.',
 };
 const ALL_KINDS = Object.keys(KINDS) as Kind[];
 
@@ -32,17 +35,24 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
     const auth = credential?.auth;
     const [kind, setKind] = useState<Kind>(auth?.type ?? 'static_bearer');
     const [name, setName] = useState(credential?.display_name ?? '');
-    const [server, setServer] = useState(auth && 'mcp_server_url' in auth ? auth.mcp_server_url : '');
+    const [server, setServer] = useState((auth && 'mcp_server_url' in auth && auth.mcp_server_url) || '');
     const [variable, setVariable] = useState(auth?.type === 'environment_variable' ? auth.secret_name : '');
     const [hosts, setHosts] = useState(auth?.type === 'environment_variable' ? auth.allowed_hosts : []);
+    const [githubApp, setGithubApp] = useState(() => githubAppForm(auth));
     const [secret, setSecret] = useState('');
     // set when the credential exists already but its secret was refused: the next attempt sends only that
     const [created, setCreated] = useState<Credential>();
 
-    const toAuth = (): CredentialAuth =>
-        kind === 'environment_variable'
+    const needsSecret = kind === 'static_bearer' || kind === 'environment_variable';
+
+    const toAuth = (): CredentialAuth => {
+        if (kind === 'github_app') {
+            return githubAppAuth(githubApp);
+        }
+        return kind === 'environment_variable'
             ? { type: kind, secret_name: variable.trim(), allowed_hosts: cleanLines(hosts) }
             : { type: kind, mcp_server_url: server.trim() };
+    };
 
     const submit = async () => {
         const body = { display_name: name, auth: toAuth() };
@@ -51,7 +61,7 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
         }
         const params = { path: { id: vaultId } };
         const added = created ?? (await answer(api.POST('/v1/vaults/{id}/credentials', { params, body })));
-        if (kind !== 'mcp_oauth' && secret !== '') {
+        if (needsSecret && secret !== '') {
             setCreated(added);
             await storeSecret(added.id, secret).catch((error: unknown) => {
                 throw new Error(`The credential was created, but its secret was not stored: ${errorText(error)}`);
@@ -82,7 +92,8 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
                 </Field>
             )}
             <TextField label="Name" isRequired value={name} onChange={setName} />
-            {kind === 'environment_variable' ? (
+            {kind === 'github_app' && <GithubAppFields form={githubApp} onChange={setGithubApp} />}
+            {kind === 'environment_variable' && (
                 <>
                     <TextField
                         label="Variable"
@@ -102,20 +113,19 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
                         onChange={setHosts}
                     />
                 </>
-            ) : (
-                isNew && (
-                    <TextField
-                        label="Address of the MCP server"
-                        isRequired
-                        type="url"
-                        placeholder="https://mcp.example.com/mcp"
-                        hint="Exactly as the agent names it."
-                        value={server}
-                        onChange={setServer}
-                    />
-                )
             )}
-            {isNew && kind !== 'mcp_oauth' && (
+            {isNew && (kind === 'static_bearer' || kind === 'mcp_oauth') && (
+                <TextField
+                    label="Address of the MCP server"
+                    isRequired
+                    type="url"
+                    placeholder="https://mcp.example.com/mcp"
+                    hint="Exactly as the agent names it."
+                    value={server}
+                    onChange={setServer}
+                />
+            )}
+            {isNew && needsSecret && (
                 <TextField
                     label={kind === 'static_bearer' ? 'Token' : 'Value'}
                     type="password"

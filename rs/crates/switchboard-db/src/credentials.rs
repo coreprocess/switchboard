@@ -46,7 +46,8 @@ struct Row {
 
 impl Row {
     fn into_credential(self) -> Credential {
-        let usable = self.status == "active" && self.secret.is_some();
+        let has_secret = self.secret.is_some() || !self.auth.needs_secret();
+        let usable = self.status == "active" && has_secret;
         Credential {
             id: self.id,
             vault_id: self.vault_id,
@@ -115,6 +116,7 @@ impl Db {
         let sealed = secret
             .map(|secret| self.cipher.seal(&id, secret))
             .transpose()?;
+        let is_usable = sealed.is_some() || !auth.needs_secret();
         let row: Row = sqlx::query_as(
             "insert into credentials (id, vault_id, display_name, auth, secret, status, status_reason)
              values ($1, $2, $3, $4, $5, $6, $7) returning *",
@@ -124,8 +126,8 @@ impl Db {
         .bind(display_name.trim())
         .bind(Json(auth))
         .bind(&sealed)
-        .bind(if sealed.is_some() { "active" } else { "needs_attention" })
-        .bind(sealed.is_none().then_some(NO_SECRET))
+        .bind(if is_usable { "active" } else { "needs_attention" })
+        .bind((!is_usable).then_some(NO_SECRET))
         .fetch_one(&self.pool)
         .await
         .map_err(|error| match db_error("a credential")(error) {
@@ -149,9 +151,9 @@ impl Db {
             .credential(id)
             .await?
             .ok_or_else(|| Error::not_found("the credential"))?;
-        let same_kind = std::mem::discriminant(&current.auth) == std::mem::discriminant(auth)
-            && current.auth.mcp_server_url() == auth.mcp_server_url();
-        if !same_kind {
+        let same_kind = std::mem::discriminant(&current.auth) == std::mem::discriminant(auth);
+        let same_server = current.auth.mcp_server_url() == auth.mcp_server_url();
+        if !same_kind || (auth.needs_secret() && !same_server) {
             // a secret must not reach another server than the one it was entered for
             return Err(Error::invalid(
                 "a credential keeps its kind and its server; create a new one",

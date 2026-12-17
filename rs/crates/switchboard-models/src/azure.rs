@@ -21,7 +21,8 @@ struct AccessToken {
 /// Where new tokens come from; [`CachedTokens`] decides when one is needed.
 #[async_trait]
 trait TokenIssuer: Send + Sync + 'static {
-    async fn issue(&self, scope: &str) -> Result<AccessToken, TokenError>;
+    /// `identity` is the client ID of another identity than the issuer's own.
+    async fn issue(&self, identity: Option<&str>, scope: &str) -> Result<AccessToken, TokenError>;
 }
 
 /// The token source this process can use: workload identity inside a cluster, otherwise the Azure CLI.

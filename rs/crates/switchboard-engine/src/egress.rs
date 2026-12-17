@@ -1,11 +1,14 @@
 //! The egress hook: puts credentials into requests that leave a sandbox.
 
 use sha2::{Digest, Sha256};
-use switchboard_core::{Result, vault::CredentialAuth};
+use switchboard_core::{
+    Result,
+    vault::{CredentialAuth, GITHUB_HOSTS, GithubApp},
+};
 use switchboard_db::credentials::Secret;
-use switchboard_sandbox::hook::{self, HookRequest, HookResponse};
+use switchboard_sandbox::hook::{self, HookRequest, HookResponse, OutboundRequest};
 
-use crate::Engine;
+use crate::{Engine, github};
 
 /// What the database keeps of a hook's token.
 pub(crate) fn token_hash(token: &str) -> String {
@@ -30,17 +33,66 @@ impl Engine {
             let Some(credential) = self.db.credential(&credential_id).await? else {
                 continue;
             };
-            let CredentialAuth::EnvironmentVariable { allowed_hosts, .. } = credential.auth else {
-                continue;
-            };
-            if let Some(Secret::Token { token }) = self.db.secret(&credential_id).await? {
-                secrets.push(hook::Secret {
-                    placeholder,
-                    value: token,
-                    hosts: allowed_hosts,
-                });
+            match &credential.auth {
+                CredentialAuth::EnvironmentVariable { allowed_hosts, .. } => {
+                    if let Some(Secret::Token { token }) = self.db.secret(&credential_id).await? {
+                        secrets.push(hook::Secret {
+                            placeholder,
+                            value: token,
+                            hosts: allowed_hosts.clone(),
+                        });
+                    }
+                }
+                CredentialAuth::GithubApp(app) => {
+                    match self.github_secret(app, &request.request, placeholder).await {
+                        Ok(secret) => secrets.extend(secret),
+                        Err(reason) => {
+                            tracing::warn!(
+                                session = session.session_id,
+                                credential = credential_id,
+                                reason,
+                                "a request to GitHub got no token"
+                            );
+                            return Ok(Some(hook::deny(reason)));
+                        }
+                    }
+                }
+                CredentialAuth::StaticBearer { .. } | CredentialAuth::McpOauth { .. } => {}
             }
         }
         Ok(Some(hook::substitute(&request.request, &secrets)))
+    }
+
+    /// The token of a GitHub App for this request, when the request asks for one.
+    async fn github_secret(
+        &self,
+        app: &GithubApp,
+        request: &OutboundRequest,
+        placeholder: String,
+    ) -> std::result::Result<Option<hook::Secret>, String> {
+        let Some(mention) = hook::mention(request, &placeholder, &GITHUB_HOSTS) else {
+            return Ok(None);
+        };
+        let (placeholder, account) = match mention.choice {
+            Some(name) => {
+                let account = app.account(&name).ok_or_else(|| {
+                    format!(
+                        "the credential is for {}, not for '{name}'",
+                        app.accounts.join(", ")
+                    )
+                })?;
+                (format!("{placeholder}.{name}"), account)
+            }
+            None => {
+                let account = github::of_request(app, &request.host, &request.path);
+                (placeholder, account)
+            }
+        };
+        let token = self.github.token(app, account).await;
+        Ok(Some(hook::Secret {
+            placeholder,
+            value: token.map_err(|error| error.to_string())?,
+            hosts: GITHUB_HOSTS.map(str::to_owned).into(),
+        }))
     }
 }

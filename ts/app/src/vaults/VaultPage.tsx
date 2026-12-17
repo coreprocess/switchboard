@@ -18,6 +18,7 @@ import { Loaded } from '../ui/Loaded.tsx';
 import { useNotify } from '../ui/notify.tsx';
 import { Page } from '../ui/Page.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
+import { CheckButton } from './CheckButton.tsx';
 import { CredentialDialog } from './CredentialDialog.tsx';
 import { SecretDialog } from './SecretDialog.tsx';
 import { SignInButton } from './SignInButton.tsx';
@@ -26,6 +27,13 @@ import { KINDS } from './words.ts';
 
 function StatusView({ credential }: { credential: Credential }) {
     const { small } = useLayoutStyles();
+    if (credential.auth.type === 'github_app') {
+        return (
+            <Badge appearance="tint" color="informative">
+                No secret needed
+            </Badge>
+        );
+    }
     const { status, status_reason, expires_at } = credential;
     return (
         <>
@@ -42,6 +50,15 @@ function StatusView({ credential }: { credential: Credential }) {
 
 function Purpose({ auth }: Pick<Credential, 'auth'>) {
     const { small } = useLayoutStyles();
+    if (auth.type === 'github_app') {
+        return (
+            <>
+                <code>{auth.secret_name}</code>
+                {auth.mcp_server_url && <> and {auth.mcp_server_url}</>}
+                <div className={small}>for {auth.accounts.join(', ')}</div>
+            </>
+        );
+    }
     if (auth.type !== 'environment_variable') {
         return <>{auth.mcp_server_url}</>;
     }
@@ -71,9 +88,9 @@ function Credentials({ vault, onOpen }: { vault: Vault; onOpen: (open: Open) => 
                 const { id, display_name: name, auth, status } = credential;
                 return (
                     <div className={rowCentered}>
-                        {auth.type === 'mcp_oauth' ? (
-                            <SignInButton credential={credential} />
-                        ) : (
+                        {auth.type === 'mcp_oauth' && <SignInButton credential={credential} />}
+                        {auth.type === 'github_app' && <CheckButton credential={credential} />}
+                        {(auth.type === 'static_bearer' || auth.type === 'environment_variable') && (
                             <Button
                                 size="small"
                                 appearance={status === 'active' ? 'secondary' : 'primary'}

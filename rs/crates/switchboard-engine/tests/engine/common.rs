@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use switchboard_core::{
     agent::AgentSpec,
+    azure::{TokenError, TokenSource},
     content::{Block, ContentBlock},
     deployment::DeploymentSpec,
     environment::EnvironmentSpec,
@@ -310,6 +311,16 @@ fn engine(test_db: &TestDb, models: Arc<ScriptedModels>) -> Engine {
         wake,
         models,
         Arc::new(sandboxes),
+        Arc::new(NoAzure),
         EngineConfig::default(),
     )
+}
+
+struct NoAzure;
+
+#[async_trait]
+impl TokenSource for NoAzure {
+    async fn token(&self, _scope: &str) -> Result<String, TokenError> {
+        Err(TokenError("there is no Azure in tests".into()))
+    }
 }

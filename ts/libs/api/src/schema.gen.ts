@@ -84,6 +84,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/credentials/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gets a token for each account of a GitHub App, to see whether everything is set up. */
+        post: operations["check_credential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/credentials/{id}/secret": {
         parameters: {
             query?: never;
@@ -694,7 +711,10 @@ export interface components {
             allowed_hosts: string[];
             /** @enum {string} */
             type: "environment_variable";
-        };
+        } | (components["schemas"]["GithubApp"] & {
+            /** @enum {string} */
+            type: "github_app";
+        });
         CredentialSpec: {
             display_name: string;
             auth: components["schemas"]["CredentialAuth"];
@@ -852,6 +872,27 @@ export interface components {
         EventInput: {
             /** @description Recorded together or not at all. */
             events: components["schemas"]["IncomingEvent"][];
+        };
+        /**
+         * @description A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.
+         *     Scripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.
+         */
+        GithubApp: {
+            /** @description The client ID of the app. */
+            app_client_id: string;
+            /** @description The app's key: `https://<vault>.vault.azure.net/keys/<name>`, with a version or without. */
+            key_url: string;
+            /** @description The client ID of the managed identity that may sign with the key; Switchboard's own identity when absent. */
+            identity_client_id?: string | null;
+            /**
+             * @description The organisations and users the app is installed for. Requests that name none of them get a token for the
+             *     first one.
+             */
+            accounts: string[];
+            /** @description The environment variable scripts find the placeholder in. */
+            secret_name: string;
+            /** @description The MCP server that gets the app's tokens, too. */
+            mcp_server_url?: string | null;
         };
         Identity: {
             /** @description The Entra object ID. */
@@ -1768,6 +1809,47 @@ export interface operations {
         };
     };
     delete_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    check_credential: {
         parameters: {
             query?: never;
             header?: never;

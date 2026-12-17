@@ -16,7 +16,7 @@ The HTTP API follows the resource shapes of Claude Managed Agents, so definition
 |---|---|
 | **Agent** | Prompt, model and effort, tools, MCP servers, skills, and the agents it may use as subagents or advisor. Every change makes a new version. |
 | **Environment** | What the sandbox has: packages to install, and which hosts it may reach. |
-| **Vault** | Credentials: tokens for MCP servers (fixed or OAuth) and secrets that scripts use as environment variables. |
+| **Vault** | Credentials: tokens for MCP servers (fixed or OAuth), secrets that scripts use as environment variables, and GitHub Apps. |
 | **Memory store** | Text files that sessions read and write under `/mnt/memory/<name>`. |
 | **Skill** | A directory with a `SKILL.md`, available to agents under `/workspace/skills/<name>`. |
 | **Deployment** | What a session starts from: an agent (a fixed version or the latest), an environment, vaults, memory stores, files, a first message and a budget. |
@@ -157,6 +157,7 @@ Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`. Scripts call the API with a token f
 - **What grows.** Switchboard keeps sessions that were not started in Teams, uploaded files and all versions of memory files until someone deletes them. Plan the database's storage accordingly.
 - **Backup.** Back up the database, and keep `MASTER_KEY` separately. The database holds everything: definitions, sessions, memory, skills and files.
 - **OAuth sign-ins.** An MCP server's authorisation server must allow the redirect URI `<PUBLIC_URL>/oauth/callback`. Admins connect credentials in the web app; Switchboard refreshes the tokens.
+- **GitHub Apps.** Agents can work on GitHub as a GitHub App, without any stored secret. Import the app's private key into Azure Key Vault as an RSA key that may only `sign`, and let Switchboard's identity sign with it (role *Key Vault Crypto User*, or a custom role with the action `keys/sign`), or a managed identity per app that trusts the pods' service account with a federated credential. Add a credential of the kind *GitHub App* with the app's client ID, the key's address and the accounts the app is installed for; **Check** gets a token for each of them. Scripts and GitHub's MCP server then get tokens of one hour, each for the account the request is about. Put apps with different rights into different vaults: a deployment's vaults decide which one its sessions can use.
 - **Sandboxes** sleep after 15 minutes without use and are deleted with their session or when it is archived.
 - **Budgets** stop a session when its cost at list prices reaches the limit of its deployment.
 

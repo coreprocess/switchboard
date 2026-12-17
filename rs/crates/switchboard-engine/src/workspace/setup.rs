@@ -86,9 +86,17 @@ impl Workspace {
         }
         if !self.engine.sandboxes.supports_egress_hook() {
             for variable in variables {
-                if let Some(Secret::Token { token }) = db.secret(&variable.credential_id).await? {
-                    env.insert(variable.name.clone(), token);
-                }
+                let value = match &variable.github {
+                    Some(app) => {
+                        let token = self.engine.github.token(app, app.first_account()).await;
+                        Some(token.map_err(|error| SandboxError::Failed(error.to_string()))?)
+                    }
+                    None => match db.secret(&variable.credential_id).await? {
+                        Some(Secret::Token { token }) => Some(token),
+                        _ => None,
+                    },
+                };
+                env.extend(value.map(|value| (variable.name.clone(), value)));
             }
             return Ok((env, None));
         }

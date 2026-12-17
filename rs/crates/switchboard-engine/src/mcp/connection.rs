@@ -12,10 +12,14 @@ use futures::StreamExt;
 use reqwest::{Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use switchboard_core::{sse::Parser, vault::Credential};
+use switchboard_core::{
+    sse::Parser,
+    vault::{Credential, CredentialAuth},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{CLIENT_NAME, McpError, McpHttp, describe};
+use crate::github;
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -128,7 +132,9 @@ impl McpConnection {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let result = self.request("tools/list", params, SETUP_TIMEOUT).await?;
+            let result = self
+                .request("tools/list", params, None, SETUP_TIMEOUT)
+                .await?;
             let page: Page = serde_json::from_value(result).map_err(|error| {
                 McpError::Failed(format!("the list of tools is not readable: {error}"))
             })?;
@@ -148,8 +154,12 @@ impl McpConnection {
         cancel: &CancellationToken,
     ) -> Result<Value, McpError> {
         let params = json!({"name": tool, "arguments": arguments});
+        let account = match self.credential.as_ref().map(|credential| &credential.auth) {
+            Some(CredentialAuth::GithubApp(app)) => Some(github::of_arguments(app, arguments)),
+            _ => None,
+        };
         tokio::select! {
-            result = self.request("tools/call", params, CALL_TIMEOUT) => result,
+            result = self.request("tools/call", params, account, CALL_TIMEOUT) => result,
             () = cancel.cancelled() => Err(McpError::Cancelled),
         }
     }
@@ -159,7 +169,7 @@ impl McpConnection {
         if self.negotiated().session.is_none() {
             return;
         }
-        let Ok(token) = self.bearer().await else {
+        let Ok(token) = self.bearer(None).await else {
             return;
         };
         let request = self.with_headers(self.client.http.delete(&self.url), token.as_deref());
@@ -173,12 +183,13 @@ impl McpConnection {
         &self,
         method: &str,
         params: Value,
+        account: Option<&str>,
         timeout: Duration,
     ) -> Result<Value, McpError> {
         for _ in 0..2 {
             let id = self.next_id();
             let body = request(id, method, params.clone());
-            let answer = tokio::time::timeout(timeout, self.attempt(id, &body));
+            let answer = tokio::time::timeout(timeout, self.attempt(id, &body, account));
             match answer.await.map_err(|_| too_slow())?? {
                 Answer::Result(value) => return Ok(value),
                 Answer::SessionLost => self.initialize().await?,
@@ -189,8 +200,13 @@ impl McpConnection {
         ))
     }
 
-    async fn attempt(&self, id: i64, body: &Value) -> Result<Answer, McpError> {
-        let response = self.send(body).await?;
+    async fn attempt(
+        &self,
+        id: i64,
+        body: &Value,
+        account: Option<&str>,
+    ) -> Result<Answer, McpError> {
+        let response = self.send(body, account).await?;
         if response.status() == StatusCode::NOT_FOUND && self.negotiated().session.is_some() {
             return Ok(Answer::SessionLost);
         }
@@ -204,12 +220,12 @@ impl McpConnection {
     }
 
     async fn post(&self, body: &Value) -> Result<Response, McpError> {
-        checked(self.send(body).await?).await
+        checked(self.send(body, None).await?).await
     }
 
     /// Sends a message; when the server refuses the access token, once more with a fresh one.
-    async fn send(&self, body: &Value) -> Result<Response, McpError> {
-        let token = self.bearer().await?;
+    async fn send(&self, body: &Value, account: Option<&str>) -> Result<Response, McpError> {
+        let token = self.bearer(account).await?;
         let response = self.send_with(body, token.as_deref()).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
@@ -220,7 +236,8 @@ impl McpConnection {
                     .to_owned(),
             ));
         };
-        let token = self.client.renewed_bearer(credential, &token).await?;
+        let renewed = self.client.renewed_bearer(credential, account, &token);
+        let token = renewed.await?;
         let response = self.send_with(body, Some(&token)).await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(McpError::Unauthorized(format!(
@@ -262,9 +279,9 @@ impl McpConnection {
         request
     }
 
-    async fn bearer(&self) -> Result<Option<String>, McpError> {
+    async fn bearer(&self, account: Option<&str>) -> Result<Option<String>, McpError> {
         match &self.credential {
-            Some(credential) => self.client.bearer(credential).await.map(Some),
+            Some(credential) => self.client.bearer(credential, account).await.map(Some),
             None => Ok(None),
         }
     }

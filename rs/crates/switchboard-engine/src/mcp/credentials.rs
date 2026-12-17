@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use switchboard_core::{Timestamp, vault::Credential};
+use switchboard_core::{
+    Timestamp,
+    vault::{Credential, CredentialAuth, GithubApp},
+};
 use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
 
@@ -12,8 +15,15 @@ use super::{McpError, McpHttp, oauth::RefreshError};
 const MARGIN: Duration = Duration::from_secs(90);
 
 impl McpHttp {
-    /// A token that is valid now.
-    pub(super) async fn bearer(&self, credential: &Credential) -> Result<String, McpError> {
+    /// A token that is valid now. `account` is the one the call is about, for a GitHub App.
+    pub(super) async fn bearer(
+        &self,
+        credential: &Credential,
+        account: Option<&str>,
+    ) -> Result<String, McpError> {
+        if let CredentialAuth::GithubApp(app) = &credential.auth {
+            return self.github_token(credential, app, account, None).await;
+        }
         match self.secret(credential).await? {
             Secret::Token { token } => Ok(token),
             Secret::Oauth(oauth) if is_fresh(&oauth) => Ok(oauth.access_token),
@@ -25,14 +35,36 @@ impl McpHttp {
     pub(super) async fn renewed_bearer(
         &self,
         credential: &Credential,
+        account: Option<&str>,
         refused: &str,
     ) -> Result<String, McpError> {
+        if let CredentialAuth::GithubApp(app) = &credential.auth {
+            let refused = Some(refused);
+            return self.github_token(credential, app, account, refused).await;
+        }
         match self.secret(credential).await? {
             Secret::Token { .. } => {
                 Err(needs_attention(credential, "the server refuses the token"))
             }
             Secret::Oauth(_) => self.refreshed(credential, refused).await,
         }
+    }
+
+    async fn github_token(
+        &self,
+        credential: &Credential,
+        app: &GithubApp,
+        account: Option<&str>,
+        refused: Option<&str>,
+    ) -> Result<String, McpError> {
+        let account = account.unwrap_or_else(|| app.first_account());
+        let token = self.github.other_token(app, account, refused).await;
+        token.map_err(|error| {
+            McpError::Unauthorized(format!(
+                "the credential '{}' does not work: {error}",
+                credential.display_name
+            ))
+        })
     }
 
     async fn secret(&self, credential: &Credential) -> Result<Secret, McpError> {

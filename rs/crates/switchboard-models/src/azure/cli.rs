@@ -34,7 +34,8 @@ struct CliToken {
 
 #[async_trait]
 impl TokenIssuer for AzureCli {
-    async fn issue(&self, scope: &str) -> Result<AccessToken, TokenError> {
+    /// A person has no other identities: the token is theirs.
+    async fn issue(&self, _identity: Option<&str>, scope: &str) -> Result<AccessToken, TokenError> {
         let mut command = Command::new("az");
         command
             .args(["account", "get-access-token", "--output", "json"])

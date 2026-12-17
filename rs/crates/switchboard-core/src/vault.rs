@@ -21,6 +21,80 @@ pub enum CredentialAuth {
         secret_name: String,
         allowed_hosts: Vec<String>,
     },
+    /// A GitHub App, for scripts and for GitHub's MCP server.
+    GithubApp(GithubApp),
+}
+
+/// The hosts that get a GitHub App's tokens.
+pub const GITHUB_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
+
+/// A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.
+/// Scripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+pub struct GithubApp {
+    /// The client ID of the app.
+    pub app_client_id: String,
+    /// The app's key: `https://<vault>.vault.azure.net/keys/<name>`, with a version or without.
+    pub key_url: String,
+    /// The client ID of the managed identity that may sign with the key; Switchboard's own identity when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_client_id: Option<String>,
+    /// The organisations and users the app is installed for. Requests that name none of them get a token for the
+    /// first one.
+    pub accounts: Vec<String>,
+    /// The environment variable scripts find the placeholder in.
+    pub secret_name: String,
+    /// The MCP server that gets the app's tokens, too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server_url: Option<String>,
+}
+
+impl GithubApp {
+    /// The account as it is written here, if the app has it; GitHub ignores the case of names.
+    pub fn account(&self, name: &str) -> Option<&str> {
+        self.accounts
+            .iter()
+            .find(|account| account.eq_ignore_ascii_case(name))
+            .map(String::as_str)
+    }
+
+    pub fn first_account(&self) -> &str {
+        self.accounts.first().map_or("", String::as_str)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !is_id(&self.app_client_id) {
+            return Err(Error::invalid(
+                "app_client_id: the client ID GitHub shows for the app",
+            ));
+        }
+        if !is_key_url(&self.key_url) {
+            return Err(Error::invalid(
+                "key_url: https://<vault>.vault.azure.net/keys/<name>",
+            ));
+        }
+        if self
+            .identity_client_id
+            .as_deref()
+            .is_some_and(|id| !is_id(id))
+        {
+            return Err(Error::invalid(
+                "identity_client_id: the client ID of a managed identity",
+            ));
+        }
+        if self.accounts.is_empty() {
+            return Err(Error::invalid(
+                "accounts: name the organisations or users the app is installed for",
+            ));
+        }
+        if let Some(bad) = self.accounts.iter().find(|account| !is_account(account)) {
+            return Err(Error::invalid(format!(
+                "accounts: '{bad}' is not the name of an account"
+            )));
+        }
+        check_variable(&self.secret_name)?;
+        self.mcp_server_url.as_deref().map_or(Ok(()), check_server)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -65,21 +139,14 @@ impl CredentialAuth {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::StaticBearer { mcp_server_url } | Self::McpOauth { mcp_server_url } => {
-                let url = url::Url::parse(mcp_server_url)
-                    .map_err(|_| Error::invalid("mcp_server_url: not a URL"))?;
-                if !matches!(url.scheme(), "https" | "http") {
-                    return Err(Error::invalid("mcp_server_url: not a web address"));
-                }
+                check_server(mcp_server_url)?;
             }
+            Self::GithubApp(app) => app.validate()?,
             Self::EnvironmentVariable {
                 secret_name,
                 allowed_hosts,
             } => {
-                if !is_variable_name(secret_name) {
-                    return Err(Error::invalid(
-                        "secret_name: letters, digits and '_', not starting with a digit",
-                    ));
-                }
+                check_variable(secret_name)?;
                 if allowed_hosts.is_empty() {
                     return Err(Error::invalid(
                         "allowed_hosts: name the hosts that may receive the secret",
@@ -101,8 +168,64 @@ impl CredentialAuth {
                 Some(mcp_server_url)
             }
             Self::EnvironmentVariable { .. } => None,
+            Self::GithubApp(app) => app.mcp_server_url.as_deref(),
         }
     }
+
+    /// Whether somebody has to enter a secret or sign in before the credential works.
+    pub const fn needs_secret(&self) -> bool {
+        !matches!(self, Self::GithubApp(_))
+    }
+}
+
+fn check_server(url: &str) -> Result<()> {
+    let url = url::Url::parse(url).map_err(|_| Error::invalid("mcp_server_url: not a URL"))?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(Error::invalid("mcp_server_url: not a web address"));
+    }
+    Ok(())
+}
+
+fn check_variable(name: &str) -> Result<()> {
+    if is_variable_name(name) {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "secret_name: letters, digits and '_', not starting with a digit",
+    ))
+}
+
+fn is_id(text: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.');
+    (1..=100).contains(&text.len()) && text.bytes().all(is_part)
+}
+
+fn is_account(text: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    (1..=100).contains(&text.len()) && text.bytes().all(is_part)
+}
+
+/// Whether the address is that of a key in Azure Key Vault. No other host may get a token for Key Vault.
+fn is_key_url(text: &str) -> bool {
+    let Some((host, path)) = text
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let is_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    let is_vault = host.strip_suffix(".vault.azure.net").is_some_and(is_name);
+    let mut parts = path.trim_end_matches('/').split('/');
+    is_vault
+        && parts.next() == Some("keys")
+        && parts.next().is_some_and(is_name)
+        && parts.next().is_none_or(is_name)
+        && parts.next().is_none()
 }
 
 fn is_variable_name(name: &str) -> bool {
@@ -111,4 +234,50 @@ fn is_variable_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn app(change: impl FnOnce(&mut Value)) -> Result<()> {
+        let mut auth = json!({
+            "type": "github_app", "app_client_id": "Iv1.0000000000000000",
+            "key_url": "https://example.vault.azure.net/keys/app",
+            "identity_client_id": "00000000-0000-0000-0000-000000000000",
+            "accounts": ["acme", "acme-labs"], "secret_name": "GITHUB_TOKEN",
+        });
+        change(&mut auth);
+        serde_json::from_value::<CredentialAuth>(auth)
+            .expect("the right shape")
+            .validate()
+    }
+
+    #[test]
+    fn a_github_app_signs_in_key_vault_only() {
+        assert!(app(|_| ()).is_ok());
+        let versioned = "https://example.vault.azure.net/keys/app/0123abc";
+        assert!(app(|auth| auth["key_url"] = json!(versioned)).is_ok());
+        for bad in [
+            "http://example.vault.azure.net/keys/app",
+            "https://example.com/keys/app",
+            "https://example.com/.vault.azure.net/keys/app",
+            "https://example.com#.vault.azure.net/keys/app",
+            "https://user@example.vault.azure.net/keys/app",
+            "https://example.vault.azure.net/secrets/app",
+            "https://example.vault.azure.net/keys/app/1/sign",
+            "https://example.vault.azure.net/keys/app?x=1",
+        ] {
+            assert!(app(|auth| auth["key_url"] = json!(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_github_app_has_accounts() {
+        for bad in [json!([]), json!(["a/b"]), json!([""])] {
+            assert!(app(|auth| auth["accounts"] = bad.clone()).is_err(), "{bad}");
+        }
+    }
 }

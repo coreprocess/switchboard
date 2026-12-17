@@ -4,6 +4,7 @@ use switchboard_core::{
     agent::Tool,
     environment::{Networking, PACKAGE_HOSTS},
     session::{MemoryAccess, Resource},
+    vault::GithubApp,
 };
 use switchboard_db::run::Thread;
 
@@ -88,8 +89,12 @@ impl Run {
                  the headers of HTTPS requests to the named hosts. Use them as if they were real, and don't write \
                  them into files, messages or URLs.\n",
             );
-            for Variable { name, hosts, .. } in variables {
+            for variable in variables {
+                let Variable { name, hosts, .. } = variable;
                 text.push_str(&format!("\n- `{name}`: {}", hosts.join(", ")));
+                if let Some(app) = &variable.github {
+                    text.push_str(&describe_accounts(name, app));
+                }
             }
         }
         Ok(text)
@@ -171,4 +176,45 @@ fn describe_skills(thread: &Thread) -> Option<String> {
         ));
     }
     Some(text)
+}
+
+/// How a script gets a token for each of the accounts a GitHub App is installed for.
+fn describe_accounts(variable: &str, app: &GithubApp) -> String {
+    let first = app.first_account();
+    let [_, .., other] = app.accounts.as_slice() else {
+        return format!(" (for the account {first})");
+    };
+    format!(
+        ". It stands for the accounts {}. A request whose path names one of them, like `git` and \
+         `gh api repos/{other}/…`, gets the right token by itself. Others, such as most `gh` commands, get the one \
+         for {first}; for another account add its name after a dot: `GH_TOKEN=\"${variable}.{other}\" gh pr list -R \
+         {other}/…`",
+        app.accounts.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_learn_how_to_choose_an_account() {
+        let app = |accounts: &[&str]| GithubApp {
+            app_client_id: "Iv1.0000000000000000".into(),
+            key_url: "https://example.vault.azure.net/keys/app".into(),
+            identity_client_id: None,
+            accounts: accounts.iter().map(|name| (*name).to_owned()).collect(),
+            secret_name: "GITHUB_TOKEN".into(),
+            mcp_server_url: None,
+        };
+        assert_eq!(
+            describe_accounts("GITHUB_TOKEN", &app(&["acme"])),
+            " (for the account acme)"
+        );
+        let text = describe_accounts("GITHUB_TOKEN", &app(&["acme", "acme-labs"]));
+        assert!(
+            text.contains("GH_TOKEN=\"$GITHUB_TOKEN.acme-labs\" gh"),
+            "{text}"
+        );
+    }
 }

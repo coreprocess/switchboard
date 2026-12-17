@@ -200,3 +200,48 @@ async fn files_come_back_as_downloads() {
         .expect("a request");
     assert_eq!(server.raw(upload).await.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn a_github_app_needs_no_secret() {
+    let server = Server::open().await;
+    let vault = server
+        .ok("POST", "/v1/vaults", Some(json!({"display_name": "main"})))
+        .await;
+    let path = format!(
+        "/v1/vaults/{}/credentials",
+        vault["id"].as_str().expect("an ID")
+    );
+    let mut spec = json!({
+        "display_name": "GitHub",
+        "auth": {
+            "type": "github_app", "app_client_id": "Iv1.0000000000000000",
+            "key_url": "https://example.vault.azure.net/keys/app", "accounts": ["acme"],
+            "secret_name": "GITHUB_TOKEN", "mcp_server_url": "https://mcp.example.com/",
+        },
+    });
+    let credential = server.ok("POST", &path, Some(spec.clone())).await;
+    assert_eq!(credential["status"], "active");
+    let credential = format!(
+        "/v1/credentials/{}",
+        credential["id"].as_str().expect("an ID")
+    );
+    let secret = json!({"token": "x"});
+    let (status, _) = server
+        .call("PUT", &format!("{credential}/secret"), Some(secret))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    spec["auth"]["accounts"] = json!(["acme", "acme-labs"]);
+    spec["auth"]["mcp_server_url"] = json!("https://mcp.example.com/v2");
+    let changed = server.ok("PUT", &credential, Some(spec)).await;
+    assert_eq!(changed["auth"]["accounts"][1], "acme-labs");
+    let (status, body) = server
+        .call("POST", &format!("{credential}/check"), None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = body["error"]["message"].as_str().expect("a message");
+    assert!(
+        message.contains("acme-labs: no Azure access token"),
+        "{message}"
+    );
+}

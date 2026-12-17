@@ -42,6 +42,7 @@ pub async fn run() -> Result<(), Failure> {
         wake.clone(),
         Arc::clone(&models),
         sandboxes(&config, &tokens)?,
+        Arc::clone(&tokens),
         EngineConfig {
             egress_hook_url: Some(config.egress_hook_url.to_string()),
         },

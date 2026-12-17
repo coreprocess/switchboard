@@ -103,12 +103,19 @@ a token per sandbox; Switchboard replaces the placeholder in the request's heade
 and returns the changed headers. A placeholder sent to any other host stays a placeholder. The Docker provider has no
 egress proxy: it passes real values, does not limit the network, and is refused outside development.
 
+A `github_app` credential has no secret at all. Azure Key Vault signs the app's assertion with a key that never leaves
+it, GitHub exchanges the assertion for a token of one hour, and each pod keeps such tokens in memory until shortly
+before they end. A token works for one account (organisation or user) only, so the hook takes the account from the
+request's path or search, else the credential's first one; a script chooses another one with
+`<placeholder>.<account>`, which GraphQL requests need. Calls of GitHub's MCP server choose by their `owner`, `org` or
+`query`.
+
 ## 7. MCP
 
 Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
-vaults, matched by server URL: `static_bearer` or `mcp_oauth` with refresh. A refresh is serialised through a row
-lock, since refresh tokens rotate. Admins connect an OAuth credential in the web interface (discovery, dynamic client
-registration, PKCE).
+vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, or `github_app`. A refresh is serialised
+through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
+OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
 
 ## 8. Memory
 

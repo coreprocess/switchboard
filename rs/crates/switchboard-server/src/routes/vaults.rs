@@ -162,8 +162,14 @@ pub async fn set_secret(
         .credential(&id)
         .await?
         .ok_or_else(|| Error::not_found("the credential"))?;
-    if matches!(credential.auth, CredentialAuth::McpOauth { .. }) {
-        return Err(ApiError::invalid("This credential needs a sign-in."));
+    match credential.auth {
+        CredentialAuth::StaticBearer { .. } | CredentialAuth::EnvironmentVariable { .. } => {}
+        CredentialAuth::McpOauth { .. } => {
+            return Err(ApiError::invalid("This credential needs a sign-in."));
+        }
+        CredentialAuth::GithubApp(_) => {
+            return Err(ApiError::invalid("This credential needs no secret."));
+        }
     }
     let token = input.token.trim();
     if token.is_empty() || token.contains(char::is_control) {
@@ -190,4 +196,15 @@ pub async fn sign_in(
         .start_sign_in(&id, callback.as_str())
         .await?;
     Ok(Json(SignInPage { url }))
+}
+
+/// Gets a token for each account of a GitHub App, to see whether everything is set up.
+#[utoipa::path(post, path = "/v1/credentials/{id}/check", tag = "vaults", operation_id = "check_credential",
+    params(("id" = String, Path)), responses((status = 204), Failures))]
+pub async fn check(
+    State(state): State<Arc<AppState>>,
+    Ids(id): Ids<String>,
+) -> ApiResult<StatusCode> {
+    state.engine.check_credential(&id).await?;
+    Ok(DONE)
 }

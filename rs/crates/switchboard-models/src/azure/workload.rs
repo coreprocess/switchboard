@@ -62,7 +62,7 @@ impl WorkloadIdentity {
 
 #[async_trait]
 impl TokenIssuer for WorkloadIdentity {
-    async fn issue(&self, scope: &str) -> Result<AccessToken, TokenError> {
+    async fn issue(&self, identity: Option<&str>, scope: &str) -> Result<AccessToken, TokenError> {
         // Read every time: the cluster replaces the file before the token in it expires.
         let assertion = tokio::fs::read_to_string(&self.token_file)
             .await
@@ -73,7 +73,7 @@ impl TokenIssuer for WorkloadIdentity {
             .post(self.endpoint.clone())
             .form(&[
                 ("grant_type", "client_credentials"),
-                ("client_id", &self.client_id),
+                ("client_id", identity.unwrap_or(&self.client_id)),
                 ("scope", scope),
                 ("client_assertion_type", ASSERTION_TYPE),
                 ("client_assertion", assertion.trim()),
@@ -126,12 +126,12 @@ mod tests {
         let complete = form["grant_type"] == "client_credentials"
             && form["client_assertion_type"] == ASSERTION_TYPE
             && form["client_assertion"] == "signed-by-the-cluster"
-            && form["client_id"] == "client";
+            && ["client", "other-client"].contains(&form["client_id"].as_str());
         if complete && form["scope"] == "https://example.com/.default" {
             return (
                 StatusCode::OK,
                 Json(
-                    json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "invented"}),
+                    json!({"token_type": "Bearer", "expires_in": 3599, "access_token": format!("token of {}", form["client_id"])}),
                 ),
             );
         }
@@ -156,11 +156,16 @@ mod tests {
     async fn exchanges_the_token_of_the_cluster() {
         let file = testing::temporary_file("workload-token", "signed-by-the-cluster\n");
         let identity = identity(&file).await;
-        let token = identity.issue("https://example.com/.default").await;
+        let token = identity.issue(None, "https://example.com/.default").await;
         let token = token.expect("a token");
-        assert_eq!(token.secret, "invented");
+        assert_eq!(token.secret, "token of client");
         assert!(token.expires_at > SystemTime::now() + Duration::from_secs(3500));
-        let error = identity.issue("other").await.err().expect("an error");
+        let other = identity.issue(Some("other-client"), "https://example.com/.default");
+        assert_eq!(
+            other.await.expect("a token").secret,
+            "token of other-client"
+        );
+        let error = identity.issue(None, "other").await.err().expect("an error");
         assert_eq!(error.0, "Microsoft Entra ID: invalid_scope: AADSTS1: no");
     }
 }

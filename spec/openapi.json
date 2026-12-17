@@ -554,6 +554,66 @@
         }
       }
     },
+    "/v1/credentials/{id}/check": {
+      "post": {
+        "tags": [
+          "vaults"
+        ],
+        "summary": "Gets a token for each account of a GitHub App, to see whether everything is set up.",
+        "operationId": "check_credential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/credentials/{id}/secret": {
       "put": {
         "tags": [
@@ -4223,6 +4283,29 @@
                 ]
               }
             }
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GithubApp",
+                "description": "A GitHub App, for scripts and for GitHub's MCP server."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "github_app"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "A GitHub App, for scripts and for GitHub's MCP server."
           }
         ],
         "description": "What is public about a credential; its secret is stored encrypted and never returned."
@@ -4909,6 +4992,51 @@
               "$ref": "#/components/schemas/IncomingEvent"
             },
             "description": "Recorded together or not at all."
+          }
+        }
+      },
+      "GithubApp": {
+        "type": "object",
+        "description": "A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.\nScripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.",
+        "required": [
+          "app_client_id",
+          "key_url",
+          "accounts",
+          "secret_name"
+        ],
+        "properties": {
+          "app_client_id": {
+            "type": "string",
+            "description": "The client ID of the app."
+          },
+          "key_url": {
+            "type": "string",
+            "description": "The app's key: `https://<vault>.vault.azure.net/keys/<name>`, with a version or without."
+          },
+          "identity_client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client ID of the managed identity that may sign with the key; Switchboard's own identity when absent."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The organisations and users the app is installed for. Requests that name none of them get a token for the\nfirst one."
+          },
+          "secret_name": {
+            "type": "string",
+            "description": "The environment variable scripts find the placeholder in."
+          },
+          "mcp_server_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The MCP server that gets the app's tokens, too."
           }
         }
       },

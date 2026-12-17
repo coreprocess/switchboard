@@ -14,7 +14,7 @@ use switchboard_core::{
     memory::MemoryStore,
     sandbox::{ExecOutput, SandboxError},
     session::{MemoryAccess, Resource, Session, SessionSkill},
-    vault::CredentialAuth,
+    vault::{CredentialAuth, GITHUB_HOSTS, GithubApp},
 };
 use switchboard_sandbox::shell::{Shell, ShellOutput};
 use tokio::sync::{Mutex, OnceCell};
@@ -65,6 +65,8 @@ pub(crate) struct Variable {
     pub name: String,
     pub credential_id: String,
     pub hosts: Vec<String>,
+    /// Whose tokens it stands for, when it belongs to a GitHub App.
+    pub github: Option<GithubApp>,
 }
 
 /// A memory store as the session sees it.
@@ -153,17 +155,24 @@ impl Workspace {
             let mut variables: BTreeMap<String, Variable> = BTreeMap::new();
             for vault_id in &self.vault_ids {
                 for credential in self.engine.db.credentials(vault_id).await? {
-                    let CredentialAuth::EnvironmentVariable {
-                        secret_name,
-                        allowed_hosts,
-                    } = credential.auth
-                    else {
-                        continue;
+                    let (name, hosts, github) = match credential.auth {
+                        CredentialAuth::EnvironmentVariable {
+                            secret_name,
+                            allowed_hosts,
+                        } => (secret_name, allowed_hosts, None),
+                        CredentialAuth::GithubApp(app) => {
+                            let hosts = GITHUB_HOSTS.map(str::to_owned).into();
+                            (app.secret_name.clone(), hosts, Some(app))
+                        }
+                        CredentialAuth::StaticBearer { .. } | CredentialAuth::McpOauth { .. } => {
+                            continue;
+                        }
                     };
-                    variables.entry(secret_name.clone()).or_insert(Variable {
-                        name: secret_name,
+                    variables.entry(name.clone()).or_insert(Variable {
+                        name,
                         credential_id: credential.id,
-                        hosts: allowed_hosts,
+                        hosts,
+                        github,
                     });
                 }
             }

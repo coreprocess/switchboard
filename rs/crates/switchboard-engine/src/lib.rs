@@ -8,6 +8,7 @@ mod calls;
 mod compaction;
 pub mod egress;
 mod files;
+mod github;
 pub mod mcp;
 mod media;
 mod model_call;
@@ -24,10 +25,12 @@ mod workspace;
 
 use std::sync::Arc;
 
-use switchboard_core::{id::random_token, model::Models, sandbox::SandboxProvider};
+use switchboard_core::{
+    azure::TokenSource, id::random_token, model::Models, sandbox::SandboxProvider,
+};
 use switchboard_db::{Db, wake::Wake};
 
-use crate::mcp::McpHttp;
+use crate::{github::GithubApps, mcp::McpHttp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EngineConfig {
@@ -44,6 +47,7 @@ pub struct Engine {
     models: Arc<dyn Models>,
     sandboxes: Arc<dyn SandboxProvider>,
     mcp: McpHttp,
+    github: GithubApps,
     config: Arc<EngineConfig>,
     /// Names this pod as the holder of leases; new with every start.
     owner: Arc<str>,
@@ -55,10 +59,13 @@ impl Engine {
         wake: Wake,
         models: Arc<dyn Models>,
         sandboxes: Arc<dyn SandboxProvider>,
+        azure: Arc<dyn TokenSource>,
         config: EngineConfig,
     ) -> Self {
+        let github = GithubApps::new(azure);
         Self {
-            mcp: McpHttp::new(db.clone()),
+            mcp: McpHttp::new(db.clone(), github.clone()),
+            github,
             db,
             wake,
             models,

@@ -93,6 +93,7 @@ pub fn for_admins() -> ApiRouter {
         ))
         .routes(routes!(vaults::set_secret))
         .routes(routes!(vaults::sign_in))
+        .routes(routes!(vaults::check))
         .routes(routes!(memory::create))
         .routes(routes!(memory::update))
         .routes(routes!(memory::archive))

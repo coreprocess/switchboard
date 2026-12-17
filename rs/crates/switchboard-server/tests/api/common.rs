@@ -11,6 +11,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use switchboard_core::{
+    azure::{TokenError, TokenSource},
     content::Block,
     model::{
         ModelError, ModelInfo, ModelRequest, ModelResponse, ModelStop, Models, Processing,
@@ -107,6 +108,7 @@ impl Server {
             wake.clone(),
             Arc::clone(&models),
             Arc::new(DockerSandboxes::new(DockerConfig::default())),
+            Arc::new(NoAzure),
             EngineConfig::default(),
         );
         let stop = CancellationToken::new();
@@ -182,5 +184,14 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.cancel();
+    }
+}
+
+struct NoAzure;
+
+#[async_trait]
+impl TokenSource for NoAzure {
+    async fn token(&self, _scope: &str) -> Result<String, TokenError> {
+        Err(TokenError("there is no Azure in tests".into()))
     }
 }

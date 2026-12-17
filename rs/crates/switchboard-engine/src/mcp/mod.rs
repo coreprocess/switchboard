@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use switchboard_db::Db;
 
+use crate::github::GithubApps;
+
 pub(crate) use connection::{McpConnection, McpTool};
 pub(crate) use content::tool_result;
 
@@ -36,10 +38,11 @@ pub enum McpError {
 pub struct McpHttp {
     http: reqwest::Client,
     db: Db,
+    github: GithubApps,
 }
 
 impl McpHttp {
-    pub(crate) fn new(db: Db) -> Self {
+    pub(crate) fn new(db: Db, github: GithubApps) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             // a credential must not follow a redirect to another server
@@ -47,7 +50,7 @@ impl McpHttp {
             .user_agent(CLIENT_NAME)
             .build()
             .expect("the TLS library starts");
-        Self { http, db }
+        Self { http, db, github }
     }
 }
 
