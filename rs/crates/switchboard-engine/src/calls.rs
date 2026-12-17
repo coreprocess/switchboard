@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     mcp::{McpError, tool_result},
-    run::{Flow, Run},
+    run::{Flow, Halt, Run},
     transcript::storable_content,
 };
 
@@ -97,25 +97,26 @@ impl Run {
                 .iter()
                 .map(|call| self.carry_out(thread, call, interrupt))
                 .collect();
-            let mut running = stream::iter(calls).buffer_unordered(PARALLEL_CALLS);
-            while let Some(done) = running.next().await {
-                done?;
-            }
-            Flow::Ok(())
+            let ended: Vec<Flow<()>> = stream::iter(calls)
+                .buffer_unordered(PARALLEL_CALLS)
+                .collect()
+                .await;
+            ended.into_iter().collect::<Flow<()>>()
         };
         let by_others = async {
-            let mut running: FuturesUnordered<_> = platform
+            let running: FuturesUnordered<_> = platform
                 .iter()
                 .map(|call| self.run_platform_call(thread, call, interrupt))
                 .collect();
-            let mut waiting = Vec::new();
-            while let Some(more) = running.next().await {
-                waiting.extend(more?);
-            }
-            Flow::Ok(waiting)
+            let ended: Vec<Flow<Vec<String>>> = running.collect().await;
+            ended.into_iter().collect::<Flow<Vec<_>>>()
         };
-        let ((), (), more) = tokio::try_join!(in_sandbox, on_servers, by_others)?;
-        waiting.extend(more);
+        // every call that runs ends and stores its result, also when another one halts: nobody could tell later
+        // whether a dropped one had effects
+        let (in_sandbox, on_servers, by_others) = tokio::join!(in_sandbox, on_servers, by_others);
+        in_sandbox?;
+        on_servers?;
+        waiting.extend(by_others?.into_iter().flatten());
         Ok(waiting)
     }
 
@@ -127,6 +128,9 @@ impl Run {
     ) -> Flow<()> {
         if interrupt.is_cancelled() {
             return self.finish(thread, call, CallEnd::error(INTERRUPTED)).await;
+        }
+        if self.drain.is_cancelled() {
+            return Err(Halt::Draining);
         }
         let mut step = self.step().await?;
         step.start_call(&call.id).await?;

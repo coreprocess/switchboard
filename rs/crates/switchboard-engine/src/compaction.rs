@@ -2,14 +2,14 @@
 
 use switchboard_core::{
     content::{Block, ContentBlock, Message, Role},
-    event::{EventBody, StopReason},
+    event::{EventBody, SessionErrorKind, StopReason},
     model::{ModelInfo, ModelRequest, ModelResponse},
 };
 use switchboard_db::run::Thread;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    model_call::{Asked, Reply},
+    model_call::{Asked, Reply, book},
     run::{Flow, Run},
     transcript::{is_spoken, render, storable},
 };
@@ -37,6 +37,8 @@ Leave out what no longer matters. Write only the summary.";
 const INTRODUCTION: &str = "[switchboard:summary] The earlier part of this session became too long. This is your own \
 summary of it; go on from here without mentioning it.";
 
+const NOT_SUMMARISED: &str = "The conversation got too long, and the model wrote no summary of it.";
+
 /// The size from which a conversation is summarised.
 pub(crate) fn limit(model: &ModelInfo) -> i64 {
     (model.context_window / 10 * 7).min(LARGEST_CONTEXT)
@@ -60,35 +62,23 @@ impl Run {
         let mut whole = messages.clone();
         whole.push(Message::user([ContentBlock::text(INSTRUCTION)]));
         let request = self.request(thread, model, &prefix, whole).await?;
-        let mut reply = self.respond(thread, request, interrupt, false).await?;
-        if !matches!(&reply, Reply::Answer(response, _) if summary_of(response).is_some())
-            && !matches!(reply, Reply::Interrupted | Reply::Failed)
-        {
+        let mut written = self.summary(thread, request, interrupt).await?;
+        if matches!(written, Summary::Unusable) {
             let request = excerpt_request(thread, model, &messages);
-            reply = self.respond(thread, request, interrupt, false).await?;
+            written = self.summary(thread, request, interrupt).await?;
         }
-        let (response, duration) = match reply {
-            Reply::Answer(response, duration) => (response, duration),
-            Reply::Interrupted => return Ok(Asked::Stop(StopReason::EndTurn)),
-            Reply::TooLong | Reply::Stale | Reply::Failed => {
+        let summary = match written {
+            Summary::Text(summary) => summary,
+            Summary::Stopped(reason) => return Ok(Asked::Stop(reason)),
+            Summary::Unusable => {
+                let kind = SessionErrorKind::ModelRequestFailed;
+                self.report_error(thread, kind, NOT_SUMMARISED.to_owned(), false)
+                    .await?;
                 return Ok(Asked::Stop(StopReason::RetriesExhausted));
             }
         };
-        let Some(summary) = summary_of(&response) else {
-            return Ok(Asked::Stop(StopReason::RetriesExhausted));
-        };
 
         let mut step = self.step().await?;
-        step.add_usage(&response.usage).await?;
-        step.event(
-            thread,
-            &EventBody::ModelRequestEnd {
-                model: model.id.clone(),
-                usage: response.usage,
-                duration_ms: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
-            },
-        )
-        .await?;
         step.restart_transcript(thread, &[beginning(&storable(summary), messages.last())])
             .await?;
         step.event(thread, &EventBody::AgentThreadContextCompacted {})
@@ -96,6 +86,35 @@ impl Run {
         step.commit().await?;
         Ok(Asked::GoOn)
     }
+
+    /// Asks for a summary. What the request cost counts, whether its answer is of use or not.
+    async fn summary(
+        &self,
+        thread: &Thread,
+        request: ModelRequest,
+        interrupt: &CancellationToken,
+    ) -> Flow<Summary> {
+        let model = request.model.clone();
+        let reply = self.respond(thread, request, interrupt, false).await?;
+        Ok(match reply {
+            Reply::Answer(response, duration) => {
+                let mut step = self.step().await?;
+                book(&mut step, thread, &model, response.usage, duration).await?;
+                step.commit().await?;
+                summary_of(&response).map_or(Summary::Unusable, Summary::Text)
+            }
+            Reply::TooLong | Reply::Stale => Summary::Unusable,
+            Reply::Interrupted => Summary::Stopped(StopReason::EndTurn),
+            Reply::Failed => Summary::Stopped(StopReason::RetriesExhausted),
+        })
+    }
+}
+
+enum Summary {
+    Text(String),
+    /// There was an answer without a summary, or the conversation was too long for the request.
+    Unusable,
+    Stopped(StopReason),
 }
 
 /// The text of an answer that is a summary and nothing else.

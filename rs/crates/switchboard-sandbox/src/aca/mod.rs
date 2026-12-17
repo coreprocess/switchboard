@@ -186,8 +186,10 @@ impl SandboxProvider for AcaSandboxes {
                 Ok(state) => match state.as_str() {
                     "Running" => return Ok(()),
                     "Deleting" => return Err(SandboxError::Gone),
+                    // it does not recover; the cleanup deletes it once no session uses it
                     "Failed" => {
-                        return Err(SandboxError::Failed("the sandbox is broken".to_owned()));
+                        tracing::warn!(sandbox = id, "the sandbox is broken");
+                        return Err(SandboxError::Gone);
                     }
                     "Stopped" | "Suspended" | "Idle" => match self.resume(id).await {
                         Ok(()) => None,

@@ -254,12 +254,17 @@ impl Workspace {
     /// The running sandbox; created and filled when there is none yet.
     async fn id(&self) -> Result<String, WorkspaceError> {
         let mut sandbox = self.sandbox.lock().await;
-        if let Some(sandbox) = &mut *sandbox {
-            if sandbox.answered.elapsed() > SURELY_RUNNING {
-                self.wake(&sandbox.id).await?;
-                sandbox.answered = Instant::now();
+        if let Some(known) = &mut *sandbox {
+            let id = known.id.clone();
+            if known.answered.elapsed() > SURELY_RUNNING {
+                if let Err(error) = self.wake(&id).await {
+                    // the next use looks at what is stored, and creates a new one when nothing is
+                    *sandbox = None;
+                    return Err(error);
+                }
+                known.answered = Instant::now();
             }
-            return Ok(sandbox.id.clone());
+            return Ok(id);
         }
         let id = self.prepare().await?;
         *sandbox = Some(Sandbox {

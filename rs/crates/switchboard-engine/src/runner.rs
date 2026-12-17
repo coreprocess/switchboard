@@ -6,13 +6,16 @@ use std::{
     time::Duration,
 };
 
-use switchboard_core::event::{EventBody, SessionError, SessionErrorKind, StopReason};
+use switchboard_core::{
+    Error,
+    event::{EventBody, SessionError, SessionErrorKind, StopReason},
+};
 use tokio::{sync::broadcast::error::RecvError, task::JoinSet, time::MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Engine,
-    run::{Halt, Run},
+    run::{Flow, Halt, Run},
 };
 
 const LEASE: Duration = Duration::from_secs(60);
@@ -20,6 +23,9 @@ const RENEW: Duration = Duration::from_secs(20);
 /// Finds sessions whose signal was lost or whose pod died.
 const SWEEP: Duration = Duration::from_secs(15);
 const CLEANUP: Duration = Duration::from_secs(30 * 60);
+/// How often a run that hit an unexpected error is repeated before its turn ends.
+const MAX_REPEATS: u32 = 2;
+const REPEAT_PAUSE: Duration = Duration::from_secs(3);
 /// Most of a session is waiting; this bounds memory, not processors.
 const MAX_SESSIONS: usize = 100;
 
@@ -102,7 +108,7 @@ impl Engine {
         tracing::info!(session = id, "running the session");
         let run = Run::new(self.clone(), session, drain.clone());
         let result = tokio::select! {
-            result = run.work() => result,
+            result = work_patiently(&run) => result,
             () = self.keep_lease(id) => {
                 tracing::warn!(session = id, "the session belongs to another pod now");
                 return;
@@ -205,6 +211,24 @@ impl Engine {
                 }
             }
             suspects = unused;
+        }
+    }
+}
+
+/// Works on the session and, after an unexpected error such as a database that is out of reach for a moment, goes on
+/// from what is stored.
+async fn work_patiently(run: &Run) -> Flow<()> {
+    let mut failures = 0;
+    loop {
+        let error = match run.work().await {
+            Err(Halt::Error(error @ Error::Internal(_))) if failures < MAX_REPEATS => error,
+            result => return result,
+        };
+        failures += 1;
+        tracing::warn!(session = %run.session.id, %error, "the session's run is repeated");
+        tokio::select! {
+            () = tokio::time::sleep(REPEAT_PAUSE * failures) => {}
+            () = run.drain.cancelled() => return Err(Halt::Draining),
         }
     }
 }

@@ -1,13 +1,17 @@
 //! One request to a thread's model, and what follows from its answer.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 
 use switchboard_core::{
     agent::PermissionPolicy,
-    content::{Block, ContentBlock, Message, Role},
+    content::{Block, ContentBlock, Message, Role, text_of},
     event::{EventBody, SessionErrorKind, StopReason},
     id::{Kind, new_id},
     model::{ModelError, ModelInfo, ModelRequest, ModelResponse, ModelStop, TextSink},
+    session::Usage,
     text::cut_bytes,
     tool_input::unreadable_text,
 };
@@ -29,6 +33,12 @@ const MAX_OUTPUT_TOKENS: i64 = 32_000;
 const ATTEMPTS: u32 = 8;
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+const TOO_LONG: &str = "The message is too long for the model, even without the conversation before it. Send it in \
+                        smaller parts.";
+
+/// Roughly what a token of text takes in bytes.
+const BYTES_PER_TOKEN: usize = 4;
 
 /// How often the text a model is writing is passed on.
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(150);
@@ -54,13 +64,17 @@ pub(crate) enum Reply {
     Failed,
 }
 
-/// Passes on what the model writes.
-struct Preview(mpsc::UnboundedSender<String>);
+/// Passes on what the model writes, and counts it.
+struct Preview<'a> {
+    sender: mpsc::UnboundedSender<String>,
+    written: &'a AtomicUsize,
+}
 
-impl TextSink for Preview {
+impl TextSink for Preview<'_> {
     fn text(&self, delta: &str) {
+        self.written.fetch_add(delta.len(), Ordering::Relaxed);
         // without a receiver nobody watches any more
-        let _ = self.0.send(delta.to_owned());
+        let _ = self.sender.send(delta.to_owned());
     }
 }
 
@@ -95,6 +109,13 @@ impl Run {
             Reply::Answer(response, duration) => {
                 self.record(thread, &model, &prefix, response, duration, cut_offs)
                     .await
+            }
+            // a summary keeps the unanswered message as it is, so it would not make this one shorter
+            Reply::TooLong if messages.len() == 1 => {
+                let kind = SessionErrorKind::ModelRequestFailed;
+                self.report_error(thread, kind, TOO_LONG.to_owned(), false)
+                    .await?;
+                Ok(Asked::Stop(StopReason::RetriesExhausted))
             }
             Reply::TooLong => self.compact(thread, &model, messages, interrupt).await,
             Reply::Stale => self.forget_reasoning(thread, messages).await,
@@ -132,12 +153,22 @@ impl Run {
         let mut pause = FIRST_PAUSE;
         for attempt in 1..=ATTEMPTS {
             let started = Instant::now();
+            let written = AtomicUsize::new(0);
             let error = match self
-                .attempt(thread, request.clone(), interrupt, with_preview)
+                .attempt(thread, request.clone(), interrupt, &written, with_preview)
                 .await?
             {
                 Ok(response) => return Ok(Reply::Answer(response, started.elapsed())),
-                Err(ModelError::Cancelled) => return Ok(Reply::Interrupted),
+                Err(ModelError::Cancelled) => {
+                    self.book_interrupted(
+                        thread,
+                        &request,
+                        written.into_inner(),
+                        started.elapsed(),
+                    )
+                    .await?;
+                    return Ok(Reply::Interrupted);
+                }
                 Err(ModelError::ContextTooLong) => return Ok(Reply::TooLong),
                 Err(ModelError::StaleReasoning(_)) if has_reasoning(&request.messages) => {
                     return Ok(Reply::Stale);
@@ -176,12 +207,13 @@ impl Run {
         thread: &Thread,
         request: ModelRequest,
         interrupt: &CancellationToken,
+        written: &AtomicUsize,
         with_preview: bool,
     ) -> Flow<Result<ModelResponse, ModelError>> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let ask = async {
             // dropped at the end of this block, which ends the preview
-            let preview = Preview(sender);
+            let preview = Preview { sender, written };
             self.engine
                 .models
                 .respond(request, &preview, interrupt)
@@ -193,6 +225,28 @@ impl Run {
             // nothing of the request is stored yet: the next pod asks again
             () = self.drain.cancelled() => Err(Halt::Draining),
         }
+    }
+
+    /// Providers charge for a request that was interrupted, but don't say how much: they tell it at the end of the
+    /// answer. Without an estimate a session could pass its budget unnoticed.
+    async fn book_interrupted(
+        &self,
+        thread: &Thread,
+        request: &ModelRequest,
+        written: usize,
+        duration: Duration,
+    ) -> Flow<()> {
+        let mut usage = estimate(request, thread.context_tokens, written);
+        // without a price the cost stays open, as it does for complete answers
+        if let Ok(Some(model)) = self.engine.models.find(&request.model).await
+            && let Some(price) = &model.price
+        {
+            usage.list_cost_usd = price.cost(&usage);
+        }
+        let mut step = self.step().await?;
+        book(&mut step, thread, &request.model, usage, duration).await?;
+        step.commit().await?;
+        Ok(())
     }
 
     /// Shows followers the text while it is written, in portions.
@@ -240,16 +294,7 @@ impl Run {
     ) -> Flow<Asked> {
         let context_tokens = response.usage.context_tokens();
         let mut step = self.step().await?;
-        step.add_usage(&response.usage).await?;
-        step.event(
-            thread,
-            &EventBody::ModelRequestEnd {
-                model: model.id.clone(),
-                usage: response.usage,
-                duration_ms: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
-            },
-        )
-        .await?;
+        book(&mut step, thread, &model.id, response.usage, duration).await?;
         if let ModelStop::Refusal { explanation } = response.stop {
             // what was written before a refusal is not to be continued
             step.commit().await?;
@@ -301,6 +346,51 @@ impl Run {
         step.set_context_tokens(thread, context_tokens).await?;
         step.commit().await?;
         Ok(Asked::GoOn)
+    }
+}
+
+/// Adds a request to what the session used.
+pub(crate) async fn book(
+    step: &mut Step,
+    thread: &Thread,
+    model: &str,
+    usage: Usage,
+    duration: Duration,
+) -> Flow<()> {
+    step.add_usage(&usage).await?;
+    let body = EventBody::ModelRequestEnd {
+        model: model.to_owned(),
+        usage,
+        duration_ms: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
+    };
+    step.event(thread, &body).await?;
+    Ok(())
+}
+
+/// What a request used up to its interruption: the conversation so far from the provider's cache, the newest message,
+/// and the text that had arrived.
+fn estimate(request: &ModelRequest, context_tokens: i64, written: usize) -> Usage {
+    let tokens = |bytes: usize| i64::try_from(bytes / BYTES_PER_TOKEN).unwrap_or(i64::MAX);
+    let size = |messages: &[Message]| -> usize {
+        messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .map(|block| match block {
+                Block::Text { text } => text.len(),
+                Block::ToolResult { content, .. } => text_of(content).len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let new = match request.messages.last() {
+        Some(last) if context_tokens > 0 => size(std::slice::from_ref(last)),
+        _ => request.system.len() + size(&request.messages),
+    };
+    Usage {
+        input_tokens: tokens(new),
+        cache_read_input_tokens: context_tokens,
+        output_tokens: tokens(written),
+        ..Usage::default()
     }
 }
 

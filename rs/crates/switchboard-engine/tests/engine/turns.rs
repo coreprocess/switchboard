@@ -115,6 +115,10 @@ async fn an_interrupt_ends_the_turn_and_waiting_messages_begin_the_next_one() {
     stage.wait_for(&session, "agent.message").await;
     assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
     assert_eq!(stage.messages(&session).await, ["Something else"]);
+    // the interrupted request counts with an estimate: one token for "Work"
+    let usage = stage.session(&session).await.usage;
+    assert_eq!((usage.input_tokens, usage.output_tokens), (101, 10));
+    assert_eq!(usage.list_cost_usd.micros(), 111);
 }
 
 #[tokio::test]
@@ -390,4 +394,92 @@ async fn subagents_work_side_by_side_and_remember() {
         matches!(&event.body, EventBody::AgentToolResult { content, .. } if content[0].as_text() == Some("Yes."))
     });
     assert!(advice);
+}
+
+#[tokio::test]
+async fn a_message_the_model_cannot_take_ends_the_turn() {
+    // the summary itself works, but the long message stays unanswered and as long as it is
+    let stage = Stage::new(|request| match latest(request) {
+        text if text.contains("<conversation>") => says("The user sent something long."),
+        text if text.contains("LONG") => Err(ModelError::ContextTooLong),
+        text => says(&text),
+    })
+    .await;
+    stage.start();
+    let deployment = stage
+        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
+        .await;
+    let session = stage.begin(&deployment, "Hello").await;
+    stage.wait_for(&session, "agent.message").await;
+    stage.idle(&session).await;
+    stage.say(&session, "LONG").await;
+    let EventBody::Error { error } = stage.wait_for(&session, "session.error").await.body else {
+        panic!("an error");
+    };
+    assert!(error.message.contains("too long"), "{}", error.message);
+    assert_eq!(stage.idle(&session).await, StopReason::RetriesExhausted);
+    let asked = stage.models.requests.lock().expect("no panic").len();
+    assert!(asked <= 5, "{asked} requests");
+    // a later message gets an answer: the long one is summarised with the rest
+    stage.say(&session, "Never mind").await;
+    for _ in 0..100 {
+        if stage.messages(&session).await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+    assert!(stage.messages(&session).await[1].ends_with("Never mind"));
+}
+
+#[tokio::test]
+async fn summaries_that_are_of_no_use_count_as_well() {
+    let stage = Stage::new(|request| match latest(request) {
+        text if text.contains("<conversation>") => says("A summary."),
+        // calls a tool instead of writing the summary
+        text if text.contains("[switchboard:compaction]") => calls(&[("bash", json!({}))]),
+        text if text == "TOO MUCH" => Err(ModelError::ContextTooLong),
+        text => says(&text),
+    })
+    .await;
+    stage.start();
+    let deployment = stage
+        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
+        .await;
+    let session = stage.begin(&deployment, "Hello").await;
+    stage.wait_for(&session, "agent.message").await;
+    stage.idle(&session).await;
+    stage.say(&session, "TOO MUCH").await;
+    stage
+        .wait_for(&session, "agent.thread_context_compacted")
+        .await;
+    stage.idle(&session).await;
+    // the greeting, the useless summary, the real one and the answer
+    assert_eq!(
+        stage.session(&session).await.usage.list_cost_usd.micros(),
+        4 * 110
+    );
+}
+
+#[tokio::test]
+async fn a_database_that_fails_for_a_moment_does_not_end_the_turn() {
+    let stage = Stage::new(|request| says(&latest(request))).await;
+    let deployment = stage
+        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
+        .await;
+    let session = stage.begin(&deployment, "Hello").await;
+    let rename = async |from: &str, to: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "alter table {from} rename to {to}"
+        )))
+        .execute(stage.test_db.db.pool())
+        .await
+        .expect("renamed");
+    };
+    rename("threads", "threads_away").await;
+    stage.start();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    rename("threads_away", "threads").await;
+    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+    assert_eq!(stage.messages(&session).await, ["Hello"]);
 }
