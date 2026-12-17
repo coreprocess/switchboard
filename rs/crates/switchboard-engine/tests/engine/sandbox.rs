@@ -84,7 +84,7 @@ async fn the_tools_work_on_files_skills_and_uploads() {
             content: b"#!/bin/bash\necho \"hi $1\"".to_vec(),
         },
     ];
-    let skill = db.create_skill(None, &skill).await.expect("a skill");
+    let skill = db.create_skill(&skill).await.expect("a skill");
     let file = stage
         .engine
         .put_file("data.csv", "text/csv", b"a,b\n1,2\n".to_vec())
@@ -212,11 +212,11 @@ async fn memory_is_shared_between_sessions() {
     stage.start();
     let db = &stage.test_db.db;
     let notes = db
-        .create_memory_store(None, "notes", Some("What we know"))
+        .create_memory_store("notes", Some("What we know"))
         .await
         .expect("a store");
     let rules = db
-        .create_memory_store(None, "rules", None)
+        .create_memory_store("rules", None)
         .await
         .expect("a store");
     for (store, path, content) in [
@@ -234,7 +234,12 @@ async fn memory_is_shared_between_sessions() {
         .await
         .expect("written");
     }
+    let empty = db
+        .create_memory_store("empty", None)
+        .await
+        .expect("a store");
     let resources = json!({"resources": [
+        {"type": "memory_store", "memory_store_id": empty.id},
         {"type": "memory_store", "memory_store_id": notes.id},
         {"type": "memory_store", "memory_store_id": rules.id, "access": "read_only"},
     ]});
@@ -258,7 +263,7 @@ async fn memory_is_shared_between_sessions() {
         &stage,
         &one,
         &[bash(
-            "cd /mnt/memory && cat notes/log.md 'notes/deep/er/a b.md' rules/rule.md",
+            "cd /mnt/memory && ls -A empty && cat notes/log.md 'notes/deep/er/a b.md' rules/rule.md",
         )],
     )
     .await;

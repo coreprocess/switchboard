@@ -98,7 +98,6 @@ impl Db {
 
     pub async fn create_credential(
         &self,
-        id: Option<&str>,
         vault_id: &str,
         display_name: &str,
         auth: &CredentialAuth,
@@ -112,7 +111,7 @@ impl Db {
         {
             return Err(Error::not_found("the vault"));
         }
-        let id = id.map_or_else(|| new_id(Kind::Credential), str::to_owned);
+        let id = new_id(Kind::Credential);
         let sealed = secret
             .map(|secret| self.cipher.seal(&id, secret))
             .transpose()?;

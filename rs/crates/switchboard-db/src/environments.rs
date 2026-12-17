@@ -52,13 +52,9 @@ impl Db {
         Ok(row.map(Environment::from))
     }
 
-    pub async fn create_environment(
-        &self,
-        id: Option<&str>,
-        spec: &EnvironmentSpec,
-    ) -> Result<Environment> {
+    pub async fn create_environment(&self, spec: &EnvironmentSpec) -> Result<Environment> {
         spec.validate()?;
-        let id = id.map_or_else(|| new_id(Kind::Environment), str::to_owned);
+        let id = new_id(Kind::Environment);
         let row: Row = sqlx::query_as(
             "insert into environments (id, name, spec) values ($1, $2, $3) returning *",
         )

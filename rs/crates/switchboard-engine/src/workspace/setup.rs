@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{
-    SKILLS_ROOT, WORKSPACE, Workspace, WorkspaceError, patiently, shell_word, upload_path,
+    MEMORY_ROOT, SKILLS_ROOT, WORKSPACE, Workspace, WorkspaceError, patiently, shell_word,
+    upload_path,
 };
 use crate::egress::token_hash;
 
@@ -156,8 +157,13 @@ impl Workspace {
         let sandboxes = &self.engine.sandboxes;
         let archive = self.skills_archive().await?;
         patiently(|| sandboxes.write_file(id, ARCHIVE, &archive)).await?;
+        let mut memory = String::new();
+        for mount in self.mounts().await?.iter() {
+            // an empty store is an empty directory, not a missing one
+            memory.push_str(&format!(" {MEMORY_ROOT}/{}", mount.store.name));
+        }
         let unpack = format!(
-            "mkdir -p {WORKSPACE} {SKILLS_ROOT} && tar -xf {ARCHIVE} -C {SKILLS_ROOT} --no-same-owner && rm {ARCHIVE}"
+            "mkdir -p {WORKSPACE} {SKILLS_ROOT}{memory} && tar -xf {ARCHIVE} -C {SKILLS_ROOT} --no-same-owner && rm {ARCHIVE}"
         );
         let output = patiently(|| sandboxes.exec(id, &unpack, super::SHORT_COMMAND)).await?;
         if output.exit_code != 0 {

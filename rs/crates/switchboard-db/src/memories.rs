@@ -119,12 +119,11 @@ impl Db {
 
     pub async fn create_memory_store(
         &self,
-        id: Option<&str>,
         name: &str,
         description: Option<&str>,
     ) -> Result<MemoryStore> {
         validate_store_name(name)?;
-        let id = id.map_or_else(|| new_id(Kind::MemoryStore), str::to_owned);
+        let id = new_id(Kind::MemoryStore);
         let row: StoreRow = sqlx::query_as(
             "insert into memory_stores (id, name, description) values ($1, $2, $3) returning *",
         )

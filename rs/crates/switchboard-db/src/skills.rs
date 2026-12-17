@@ -84,9 +84,9 @@ impl Db {
             .collect())
     }
 
-    /// Creates a skill; an import brings its own ID.
-    pub async fn create_skill(&self, id: Option<&str>, files: &[SkillFile]) -> Result<Skill> {
-        let id = id.map_or_else(|| new_id(Kind::Skill), str::to_owned);
+    /// Creates a skill.
+    pub async fn create_skill(&self, files: &[SkillFile]) -> Result<Skill> {
+        let id = new_id(Kind::Skill);
         let header = read_skill(files)?;
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query("insert into skills (id, name, latest_version) values ($1, $2, 0)")
@@ -102,8 +102,16 @@ impl Db {
             .ok_or_else(|| Error::not_found("the skill"))
     }
 
-    /// Saves the files as the skill's newest version.
+    /// Saves the files as the skill's newest version; unchanged files make no new version.
     pub async fn update_skill(&self, id: &str, files: &[SkillFile]) -> Result<Skill> {
+        let skill = self
+            .skill(id)
+            .await?
+            .ok_or_else(|| Error::not_found("the skill"))?;
+        let current = self.skill_files(id, skill.latest_version).await?;
+        if current.len() == files.len() && files.iter().all(|file| current.contains(file)) {
+            return Ok(skill);
+        }
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         add_version(&mut tx, id, files).await?;
         tx.commit().await.map_err(Error::internal)?;

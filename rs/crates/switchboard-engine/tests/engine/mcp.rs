@@ -266,14 +266,14 @@ async fn a_person_signs_in_once_and_tokens_are_refreshed() {
     stage.start();
     let db = &stage.test_db.db;
     let vault = db
-        .create_vault(None, "main", &Default::default())
+        .create_vault("main", &Default::default())
         .await
         .expect("a vault");
     let auth = CredentialAuth::McpOauth {
         mcp_server_url: format!("{address}/mcp"),
     };
     let credential = db
-        .create_credential(None, &vault.id, "Demo", &auth, None)
+        .create_credential(&vault.id, "Demo", &auth, None)
         .await
         .expect("a credential");
     let deployment = stage

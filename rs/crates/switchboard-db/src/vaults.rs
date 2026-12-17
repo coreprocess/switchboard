@@ -58,14 +58,13 @@ impl Db {
 
     pub async fn create_vault(
         &self,
-        id: Option<&str>,
         display_name: &str,
         metadata: &BTreeMap<String, String>,
     ) -> Result<Vault> {
         if display_name.trim().is_empty() {
             return Err(Error::invalid("display_name: it is empty"));
         }
-        let id = id.map_or_else(|| new_id(Kind::Vault), str::to_owned);
+        let id = new_id(Kind::Vault);
         let row: Row = sqlx::query_as(
             "insert into vaults (id, display_name, metadata) values ($1, $2, $3) returning *",
         )

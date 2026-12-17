@@ -26,9 +26,9 @@ fn agent(name: &str) -> AgentSpec {
 async fn agents_keep_their_versions() {
     let test = TestDb::new().await;
     let db = &test.db;
-    let first = db.create_agent(None, &agent("ops")).await.expect("created");
+    let first = db.create_agent(&agent("ops")).await.expect("created");
     assert!(matches!(
-        db.create_agent(None, &agent("OPS")).await,
+        db.create_agent(&agent("OPS")).await,
         Err(Error::Conflict(_))
     ));
 
@@ -56,7 +56,7 @@ async fn agents_keep_their_versions() {
 
     db.archive_agent(&first.id).await.expect("archived");
     assert!(db.agents(false).await.expect("listed").is_empty());
-    db.create_agent(None, &agent("ops"))
+    db.create_agent(&agent("ops"))
         .await
         .expect("the name is free again");
 }
@@ -65,21 +65,21 @@ async fn agents_keep_their_versions() {
 async fn deployments_protect_what_they_use() {
     let test = TestDb::new().await;
     let db = &test.db;
-    let agent = db.create_agent(None, &agent("ops")).await.expect("agent");
+    let agent = db.create_agent(&agent("ops")).await.expect("agent");
     let environment: EnvironmentSpec = serde_json::from_value(
         json!({"name": "env", "config": {"networking": {"type": "unrestricted"}}}),
     )
     .expect("env");
     let environment = db
-        .create_environment(None, &environment)
+        .create_environment(&environment)
         .await
         .expect("environment");
     let store = db
-        .create_memory_store(None, "registry", None)
+        .create_memory_store("registry", None)
         .await
         .expect("store");
     let vault = db
-        .create_vault(None, "main", &BTreeMap::new())
+        .create_vault("main", &BTreeMap::new())
         .await
         .expect("vault");
     let spec = |vault: &str| -> DeploymentSpec {
@@ -90,11 +90,11 @@ async fn deployments_protect_what_they_use() {
         .expect("a deployment")
     };
     assert!(matches!(
-        db.create_deployment(None, &spec("vlt_unknown1")).await,
+        db.create_deployment(&spec("vlt_unknown1")).await,
         Err(Error::Invalid(_))
     ));
     let deployment = db
-        .create_deployment(None, &spec(&vault.id))
+        .create_deployment(&spec(&vault.id))
         .await
         .expect("deployment");
     for refused in [
@@ -116,14 +116,14 @@ async fn secrets_are_encrypted_and_bound_to_their_server() {
     let test = TestDb::new().await;
     let db = &test.db;
     let vault = db
-        .create_vault(None, "main", &BTreeMap::new())
+        .create_vault("main", &BTreeMap::new())
         .await
         .expect("vault");
     let auth = CredentialAuth::StaticBearer {
         mcp_server_url: "https://mcp.example.com/mcp".into(),
     };
     let created = db
-        .create_credential(None, &vault.id, "logs", &auth, None)
+        .create_credential(&vault.id, "logs", &auth, None)
         .await
         .expect("created");
     assert_eq!(created.status, CredentialStatus::NeedsAttention);
@@ -162,8 +162,7 @@ async fn secrets_are_encrypted_and_bound_to_their_server() {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        db.create_credential(None, &vault.id, "again", &auth, None)
-            .await,
+        db.create_credential(&vault.id, "again", &auth, None).await,
         Err(Error::Conflict(_))
     ));
 
@@ -187,7 +186,7 @@ async fn memory_writes_notice_each_other() {
     let test = TestDb::new().await;
     let db = &test.db;
     let store = db
-        .create_memory_store(None, "registry", None)
+        .create_memory_store("registry", None)
         .await
         .expect("store")
         .id;
@@ -263,7 +262,7 @@ async fn skills_keep_every_version() {
             },
         ]
     };
-    let skill = db.create_skill(None, &files("one")).await.expect("created");
+    let skill = db.create_skill(&files("one")).await.expect("created");
     let skill = db
         .update_skill(&skill.id, &files("two"))
         .await
@@ -278,7 +277,7 @@ async fn skills_keep_every_version() {
     );
     let mut spec = agent("ops");
     spec.skills = serde_json::from_value(json!([{"skill_id": skill.id}])).expect("a reference");
-    db.create_agent(None, &spec).await.expect("agent");
+    db.create_agent(&spec).await.expect("agent");
     assert!(matches!(
         db.delete_skill(&skill.id).await,
         Err(Error::Conflict(_))

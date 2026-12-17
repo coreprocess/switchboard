@@ -46,8 +46,7 @@ pub fn new_id(kind: Kind) -> String {
     format!("{}{}", kind.prefix(), random_token(RANDOM_CHARS))
 }
 
-/// Whether the text can be an identifier of this kind. Identifiers come from outside (imports keep theirs), so only
-/// the prefix and the alphabet are checked.
+/// Whether the text can be an identifier of this kind: prefix, alphabet and a sensible length.
 pub fn is_id(kind: Kind, text: &str) -> bool {
     text.strip_prefix(kind.prefix()).is_some_and(|rest| {
         (8..=64).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())

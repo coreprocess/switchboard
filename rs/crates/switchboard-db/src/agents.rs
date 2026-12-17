@@ -75,10 +75,10 @@ impl Db {
         Ok(rows.into_iter().map(Agent::from).collect())
     }
 
-    /// Creates an agent; an import brings its own ID.
-    pub async fn create_agent(&self, id: Option<&str>, spec: &AgentSpec) -> Result<Agent> {
+    /// Creates an agent.
+    pub async fn create_agent(&self, spec: &AgentSpec) -> Result<Agent> {
         spec.validate()?;
-        let id = id.map_or_else(|| new_id(Kind::Agent), str::to_owned);
+        let id = new_id(Kind::Agent);
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query("insert into agents (id, name, latest_version) values ($1, $2, 1)")
             .bind(&id)

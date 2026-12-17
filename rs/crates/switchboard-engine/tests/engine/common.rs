@@ -165,7 +165,7 @@ impl Stage {
         .expect("an environment");
         let environment = test_db
             .db
-            .create_environment(None, &environment)
+            .create_environment(&environment)
             .await
             .expect("stored");
         let engine = engine(&test_db, models.clone());
@@ -191,12 +191,7 @@ impl Stage {
     /// Stores an agent with a deployment of the same name; returns the deployment's ID.
     pub async fn deploy(&self, agent: Value, extra: Value) -> String {
         let agent: AgentSpec = serde_json::from_value(agent).expect("an agent");
-        let agent = self
-            .test_db
-            .db
-            .create_agent(None, &agent)
-            .await
-            .expect("stored");
+        let agent = self.test_db.db.create_agent(&agent).await.expect("stored");
         let mut spec = json!({
             "name": agent.spec.name,
             "agent": {"id": agent.id},
@@ -208,7 +203,7 @@ impl Stage {
         let spec: DeploymentSpec = serde_json::from_value(spec).expect("a deployment");
         self.test_db
             .db
-            .create_deployment(None, &spec)
+            .create_deployment(&spec)
             .await
             .expect("stored")
             .id

@@ -3,7 +3,8 @@ name: switchboard-dev
 services:
   postgres:
     image: postgres:17
-    command: ["postgres", "-c", "max_connections=300"]
+    # A test that ends while it still connects holds up every "drop database" until this timeout.
+    command: ["postgres", "-c", "max_connections=300", "-c", "authentication_timeout=2s"]
     environment:
       POSTGRES_DB: switchboard
       POSTGRES_USER: switchboard

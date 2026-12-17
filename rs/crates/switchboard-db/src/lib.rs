@@ -49,6 +49,15 @@ impl Db {
         MIGRATIONS.run(&self.pool).await.map_err(Error::internal)
     }
 
+    /// Fails when the database does not answer.
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query("select 1")
+            .execute(&self.pool)
+            .await
+            .map_err(Error::internal)?;
+        Ok(())
+    }
+
     pub const fn pool(&self) -> &PgPool {
         &self.pool
     }

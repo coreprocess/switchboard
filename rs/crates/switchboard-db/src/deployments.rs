@@ -57,13 +57,9 @@ impl Db {
         Ok(row.map(Deployment::from))
     }
 
-    pub async fn create_deployment(
-        &self,
-        id: Option<&str>,
-        spec: &DeploymentSpec,
-    ) -> Result<Deployment> {
+    pub async fn create_deployment(&self, spec: &DeploymentSpec) -> Result<Deployment> {
         self.check_deployment(spec).await?;
-        let id = id.map_or_else(|| new_id(Kind::Deployment), str::to_owned);
+        let id = new_id(Kind::Deployment);
         let query = format!(
             "insert into deployments (id, name, agent_id, environment_id, spec) values ($1, $2, $3, $4, $5)
              returning {COLUMNS}"
