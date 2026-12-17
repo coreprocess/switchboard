@@ -1,0 +1,158 @@
+# Switchboard on AKS with workload identity. Replace the values of `example.com`, the zero IDs and the versions, and
+# create the secret (below). README.md describes the Azure side.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: switchboard
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: switchboard
+  namespace: switchboard
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+    azure.workload.identity/tenant-id: 00000000-0000-0000-0000-000000000000
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: switchboard
+  namespace: switchboard
+data:
+  PUBLIC_URL: https://switchboard.example.com
+  ENTRA_TENANT_ID: 00000000-0000-0000-0000-000000000000
+  ENTRA_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+  MODEL_RESOURCES: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.CognitiveServices/accounts/example
+  SANDBOX_GROUP: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.App/sandboxGroups/example
+  SANDBOX_REGION: germanywestcentral
+  SANDBOX_IMAGE_ID: 00000000-0000-0000-0000-000000000000
+  # Teams is off without these
+  TEAMS_APP_ID: 00000000-0000-0000-0000-000000000000
+  SWITCHBOARD_TENANTS: '["00000000-0000-0000-0000-000000000000"]'
+  SWITCHBOARD_ADMINS: '[{"tenant": "00000000-0000-0000-0000-000000000000", "object_id": "00000000-0000-0000-0000-000000000000", "label": "Jane Doe"}]'
+---
+# The secret comes from your secret store, or:
+#   kubectl -n switchboard create secret generic switchboard \
+#     --from-literal=DATABASE_URL='postgres://…?sslmode=verify-full' --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: switchboard
+  namespace: switchboard
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: switchboard
+  template:
+    metadata:
+      labels:
+        app: switchboard
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: switchboard
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: switchboard
+          image: ghcr.io/coreprocess/switchboard:3.0.0
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: switchboard
+            - secretRef:
+                name: switchboard
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ ALL ]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: switchboard
+  namespace: switchboard
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: switchboard
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: switchboard
+  namespace: switchboard
+spec:
+  selector:
+    app: switchboard
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The Bot Framework calls /api/messages from the internet, the sandboxes' egress proxies call /hooks/egress. The web
+# app and the API only need to be reachable for your people.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: switchboard
+  namespace: switchboard
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    # Events are streamed, and skills and files are uploaded
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-body-size: 100m
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [ switchboard.example.com ]
+      secretName: switchboard-tls
+  rules:
+    - host: switchboard.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: switchboard
+                port:
+                  name: http

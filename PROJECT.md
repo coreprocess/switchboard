@@ -55,8 +55,8 @@ Squash-merge and direct-push commits to `main` MUST follow:
 ```
 [feature] Archive inactive conversations after a configurable time
 
-Idle sessions never end on their own, so Teams content stayed in Claude
-longer than in Switchboard; SESSION_ARCHIVE_AFTER_DAYS bounds it.
+Idle sessions never end on their own and kept their sandboxes;
+SESSION_ARCHIVE_AFTER_DAYS bounds it.
 ```
 
 ### Version tags
@@ -71,9 +71,9 @@ Tags are created manually by the [maintainers](MAINTAINERS.md) on release-worthy
 git describe --tags --candidates=100 --match='v[0-9]*' --abbrev=4
 ```
 
-Pushing a tag triggers the release pipeline, which builds the image `ghcr.io/coreprocess/switchboard:<major>.<minor>.<patch>` (and `:<major>.<minor>`) and embeds the version as `SWITCHBOARD_VERSION`. Consuming projects pin the image by version or digest.
+Pushing a tag triggers the release pipeline, which builds the images `ghcr.io/coreprocess/switchboard` and `ghcr.io/coreprocess/switchboard-sandbox` with the tags `<major>.<minor>.<patch>` and `<major>.<minor>`; the server logs its version. Consuming projects pin the images by version or digest.
 
-The configuration (environment variables), the custom tools agents get (names, inputs, results), the header lines agents see (`[teams]`, `[switchboard:…]`), the commands and the HTTP endpoints are the public contract. Breaking any of them is a major change.
+The configuration (environment variables), the HTTP API, the tools agents get (names, inputs, results), the paths in a sandbox, the header lines agents see (`[teams]`, `[switchboard:…]`) and the commands are the public contract. Breaking any of them is a major change.
 
 ---
 
@@ -96,7 +96,18 @@ The configuration (environment variables), the custom tools agents get (names, i
 
 ## Repository layout
 
-Single TypeScript package (Node.js 22, pnpm). Source in `src/`, tests in `test/unit` (no Docker) and `test/integration` (Docker: mock Claude and Bot Framework endpoints, Azurite), the Teams app package in `teams-app/`, Kubernetes examples in `examples/kubernetes/`.
+| Path | Holds |
+|------|-------|
+| `rs/` | The server (Rust, one crate per part) |
+| `ts/` | The web app and its API client (TypeScript, pnpm) |
+| `db/migrations/` | The database schema |
+| `spec/` | Architecture, behaviour in Teams, the generated API description |
+| `sandbox/` | The sandbox image |
+| `prompt/` | What Switchboard adds to the prompts of sessions in Teams channels |
+| `teams-app/` | The Teams app package |
+| `examples/kubernetes/` | Example manifests |
+| `dev/` | Local operation and development resources in Azure |
+| `toolchain.env` | The versions of languages and tools |
 
 Coding standards for AI agents live in [`AGENTS.md`](./AGENTS.md); reusable agent workflows are skills under [`.agents/skills/`](./.agents/skills/).
 
@@ -106,8 +117,8 @@ Coding standards for AI agents live in [`AGENTS.md`](./AGENTS.md); reusable agen
 
 ### Build pipeline
 
-[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs on every pull request and every push to `main`: lint, type check, unit tests and build, then the integration tests (end to end against mock Claude and Bot Framework endpoints, the store against Azurite) and an image build.
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs on every pull request and every push to `main`: lint and tests of the server (with PostgreSQL and Docker) and of the web app, and an image build.
 
 ### Release pipeline
 
-[`.github/workflows/release.yml`](./.github/workflows/release.yml) runs on every pushed version tag and publishes the multi-architecture image to GitHub Container Registry, with SBOM and build provenance.
+[`.github/workflows/release.yml`](./.github/workflows/release.yml) runs on every pushed version tag and publishes both images (linux/amd64) to GitHub Container Registry, with SBOM and build provenance.

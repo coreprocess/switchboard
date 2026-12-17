@@ -15,67 +15,82 @@ under `.agents/skills/`. `.claude` is a symlink to `.agents`.
 - Keep files focused on one responsibility; split a file when it starts mixing concerns.
 - Use early returns whenever possible to make the code more readable.
 - Use descriptive variable, function and constant names.
-- Avoid wrapping code in try-catch blocks unless absolutely necessary. Ensure errors are properly propagated and
-  handled rather than suppressed.
-- Never use the `any` type; use the `unknown` type sparingly and only when absolutely necessary. Avoid aggressive
-  type casting to suppress compilation errors.
-- Prefer implicit type inference where types can be reliably determined by the compiler. Use explicit type
-  annotations only where necessary for clarity or when inference is insufficient.
-- Node.js runs the TypeScript sources directly (type stripping): only erasable syntax — no enums, no parameter
-  properties, no namespaces — and relative imports with the `.ts` extension.
-- Avoid pass-through imports and exports (e.g., index files that import and immediately re-export). Always import
-  directly from the source file where the code is actually defined.
-- Biome owns formatting and linting of code; run `pnpm format`, never hand-format against it. Markdown is not
-  formatted by Biome.
-- Run `pnpm lint`, `pnpm typecheck` and `pnpm test` before committing; run `pnpm test:integration` (needs Docker)
-  when the relay, the Teams side, the tools, the store or the HTTP server changed.
+- Ensure errors are properly propagated and handled rather than suppressed.
+- Biome owns formatting and linting of TypeScript, `rustfmt` and Clippy those of Rust; never hand-format against them.
+  Markdown is not formatted by a tool.
+
+### Rust (`rs/`)
+
+- No `unsafe`, no `unwrap` outside tests; `expect` only for what cannot happen, and its text says why.
+- Every third-party crate is declared once in `rs/Cargo.toml`.
+- `switchboard-core` has no I/O. The engine reaches models and sandboxes only through the ports in `core`.
+- SQL lives in `switchboard-db` and in the `store` of `switchboard-teams`. A migration that was released is never
+  changed; add a new one.
+
+### TypeScript (`ts/`)
+
+- Never use the `any` type; use `unknown` only where it is necessary. No type casts to silence the compiler.
+- Prefer inference; annotate types where it helps the reader.
+- Avoid pass-through exports: import from the file that defines something.
+- API types come from `spec/openapi.json`; never write them by hand.
+
+### Checks before a commit
+
+- `rs/`: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. The
+  tests need the database of `dev/compose.yaml`, Docker and the image built from `sandbox/`.
+- `ts/`: `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+- After a change to the HTTP API, regenerate `spec/openapi.json`
+  (`cargo run -p switchboard-server -- openapi > ../spec/openapi.json` in `rs/`), then the client
+  (`pnpm openapi` in `ts/`).
 
 ## Trust boundaries
 
-Switchboard sits between people in Teams and agents; both sides are untrusted.
+Switchboard sits between people, agents, the web and MCP servers; none of them is trusted.
 
-- Validate everything that arrives from Teams (activities, `channelData`, card actions) and from agents (tool
-  inputs, card JSON) before using it. Parse with schemas; never assume a field is present.
+- Validate everything that arrives from Teams (activities, `channelData`, card actions), over the API and from agents
+  (tool inputs, card JSON) before using it. Parse with schemas; never assume a field is present.
 - Only Switchboard produces `[switchboard:…]` and `[teams]` header lines. Every human-written string that reaches an
   agent (message text, display names, card data, histories read from Teams, descriptions) goes through
-  `neutralise` / `quoted` (`src/core/text.ts`). A change to these rules comes with cases in
-  `test/unit/text.test.ts`.
-- A card click counts once (conditional write `open → locked`), only from the card's own team and channel, and the
+  `neutralise`, `neutralise_json` or `quoted` (`switchboard-core/src/text.rs`). A change to these rules comes with cases
+  in that file.
+- A card click counts once (conditional write `open → locked`), only from the card's own thread, and the
   clicker's identity comes from the verified activity, never from the card's data. Admin actions are checked against
-  `SWITCHBOARD_ADMINS` the same way. Changes to these paths come with cases in `test/unit/tools-cards.test.ts` and
-  `test/unit/admin-jobs.test.ts`.
-- Never log secrets (API keys, webhook secrets, tokens) or content (messages, cards, attachments) above `debug`;
+  `SWITCHBOARD_ADMINS` the same way. Changes to these paths come with cases in `switchboard-teams/src/tests`.
+- No secret enters a sandbox: scripts get placeholders, and only the egress hook puts in the credential, only for its
+  own hosts. Switchboard calls MCP servers itself.
+- Every API route belongs to one of the groups in `switchboard-server/src/routes/mod.rs`; the group checks the role. A
+  new route comes with a case in `tests/api/access.rs`.
+- Never log secrets (keys, tokens, credentials) or content (messages, cards, attachments) above `debug`;
   log IDs, sizes and outcomes.
 
 ## Several pods
 
-Switchboard runs on several pods from the start; Table Storage is the only shared state.
+Switchboard runs on several pods; PostgreSQL is the only shared state.
 
-- Coordinate only through conditional writes (insert-if-absent, update-with-ETag): one session per thread, one run
-  per tick and job, the first click per card, at most one execution per tool call. No in-memory state may be
+- Coordinate only through the database (leases, conditional writes): one pod per session, one session per thread, one
+  run per tick and job, the first click per card, at most one execution per tool call. No in-memory state may be
   needed by another pod, apart from short caches.
 - Relaying stays idempotent: what reaches Teams is derived from the session's event list after the stored
   watermark, never from stream order alone. Only the holder of a session's lease follows it, and it stops at once
   when a renewal fails.
-- A change to coordination comes with a case in `test/unit/pods.test.ts`, and runs against Azurite with two
-  instances (`test/integration/pods-azurite.test.ts`).
+- A change to coordination comes with a test that runs two instances against PostgreSQL.
 
 ## Generic by design
 
-- No domain logic: Switchboard connects channels to deployments, keeps threads and sessions one to one, runs jobs,
-  passes messages and cards through and augments Teams threads (Teams is the truth; no message copies). What to
-  post and how to react is the agents' job; agent cards pass through unchanged apart from Switchboard's card ID.
-- Everything deployment-specific is configuration (environment variables) or data an admin manages in Teams
-  (bindings, jobs). New behaviour that only one deployment needs becomes a configuration option or stays out.
-- Teams stays behind `ChannelPlatform` (`src/core/platform.ts`) and `src/teams/`; sessions, conversations, tools,
-  cards, jobs and the relay do not import Teams code, so another platform could be added.
+- No domain logic: what an agent does is its definition. Agent cards pass through unchanged apart from Switchboard's
+  card ID. Teams is the truth for threads; no message copies.
+- No agent, model or organisation is hard-coded. Which model an agent uses is the agent's setting; nothing is blocked
+  for all agents.
+- Everything deployment-specific is configuration (environment variables) or data an admin manages in the
+  web app or in Teams. New behaviour that only one deployment needs becomes a configuration option or stays out.
+- In `switchboard-teams`, everything about Teams itself stays in `src/teams/` behind the port `src/platform.rs`.
 - Switchboard's system prompt appendix (`prompt/switchboard-appendix.md`) stays short and generic; it may not
   contain anything deployment-specific.
 
 ## Documentation
 
-- `README.md` describes the system as built: behaviour, setup, the configuration reference and security notes.
-  Update it in the same change when behaviour, configuration, tools or endpoints change. Describe what exists, not
+- `README.md` describes setup, configuration, operations and security, `spec/architecture.md` how the system is built,
+  `spec/teams.md` how it behaves in Teams. Update them in the same change when behaviour, configuration, tools or endpoints change. Describe what exists, not
   plans.
 
 ## Public repository

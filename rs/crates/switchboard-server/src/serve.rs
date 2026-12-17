@@ -58,7 +58,8 @@ pub async fn run() -> Result<(), Failure> {
         .transpose()?;
 
     let listener = TcpListener::bind(config.listen).await?;
-    tracing::info!(address = %config.listen, url = %config.public_url, "listening");
+    let version = std::env::var("SWITCHBOARD_VERSION").unwrap_or_else(|_| "dev".to_owned());
+    tracing::info!(version, address = %config.listen, url = %config.public_url, "listening");
     let state = Arc::new(AppState {
         authenticator: Authenticator::new(&config.sign_in)?,
         config,
