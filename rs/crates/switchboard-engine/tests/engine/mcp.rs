@@ -1,7 +1,10 @@
 //! MCP servers: tools, sessions, sign-in and failures, against a small server in the test. Needs the development
 //! database.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use crate::common::{Stage, calls, latest, says};
 use axum::{
@@ -19,6 +22,9 @@ use switchboard_core::{
     vault::{CredentialAuth, CredentialStatus},
 };
 use switchboard_engine::mcp::oauth::SignInResult;
+
+/// Nobody may have to wait for the end of a server's session.
+const SLOW_GOODBYE: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 struct Server {
@@ -47,9 +53,10 @@ async fn serve(token: Option<&str>) -> Shared {
     let router = Router::new()
         .route(
             "/mcp",
-            post(mcp)
-                .get(refuse)
-                .delete(|| async { StatusCode::NO_CONTENT }),
+            post(mcp).get(refuse).delete(async || {
+                tokio::time::sleep(SLOW_GOODBYE).await;
+                StatusCode::NO_CONTENT
+            }),
         )
         .route("/.well-known/oauth-protected-resource/mcp", get(resource))
         .route("/.well-known/oauth-authorization-server", get(metadata))
@@ -222,6 +229,13 @@ async fn tools_of_a_server_are_called_also_after_it_forgot_the_session() {
     let session = stage.begin(&deployment, "Go").await;
     assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
     assert_eq!(stage.messages(&session).await, ["one\ntwo"]);
+
+    // the pod still says goodbye to the server when the next message comes
+    let asked = Instant::now();
+    stage.say(&session, "Next").await;
+    stage.idle(&session).await;
+    assert_eq!(stage.messages(&session).await, ["one\ntwo", "Next"]);
+    assert!(asked.elapsed() < SLOW_GOODBYE, "{:?}", asked.elapsed());
     let used = stage.wait_for(&session, "agent.mcp_tool_use").await;
     let EventBody::AgentMcpToolUse {
         mcp_server_name,

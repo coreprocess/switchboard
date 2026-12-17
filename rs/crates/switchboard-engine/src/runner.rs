@@ -1,7 +1,7 @@
 //! Which sessions this pod runs: it takes those nobody runs, keeps their leases, and cleans up forgotten sandboxes.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -23,7 +23,8 @@ const CLEANUP: Duration = Duration::from_secs(30 * 60);
 /// Most of a session is waiting; this bounds memory, not processors.
 const MAX_SESSIONS: usize = 100;
 
-type Running = Arc<Mutex<HashSet<String>>>;
+/// The sessions this pod runs, and whether a signal came for one since its run began.
+type Running = Arc<Mutex<HashMap<String, bool>>>;
 
 impl Engine {
     /// Runs sessions until `shutdown`; then lets running tool calls end and hands the sessions over.
@@ -54,12 +55,8 @@ impl Engine {
                 if tasks.len() >= MAX_SESSIONS {
                     break;
                 }
-                if !lock(&running).insert(id.clone()) {
+                let Some(guard) = Guard::take(&running, id) else {
                     continue;
-                }
-                let guard = Guard {
-                    running: running.clone(),
-                    id,
                 };
                 tasks.spawn(self.clone().run_session(guard, shutdown.clone()));
             }
@@ -75,8 +72,17 @@ impl Engine {
         })
     }
 
-    async fn run_session(self, guard: Guard, drain: CancellationToken) {
-        let id = guard.id.as_str();
+    /// Runs the session, and again when a signal came that the run may not have noticed any more.
+    async fn run_session(self, mut guard: Guard, drain: CancellationToken) {
+        loop {
+            self.run_once(&guard.id, &drain).await;
+            if drain.is_cancelled() || guard.release() {
+                return;
+            }
+        }
+    }
+
+    async fn run_once(&self, id: &str, drain: &CancellationToken) {
         match self.db.claim_session(id, &self.owner, LEASE).await {
             Ok(true) => {}
             Ok(false) => return,
@@ -94,7 +100,7 @@ impl Engine {
             }
         };
         tracing::info!(session = id, "running the session");
-        let run = Run::new(self.clone(), session, drain);
+        let run = Run::new(self.clone(), session, drain.clone());
         let result = tokio::select! {
             result = run.work() => result,
             () = self.keep_lease(id) => {
@@ -114,7 +120,8 @@ impl Engine {
                 self.give_up(id).await;
             }
         }
-        run.servers.close().await;
+        // a message that comes now must not wait for servers to say goodbye
+        tokio::spawn(async move { run.servers.close().await });
     }
 
     /// Returns when the lease is lost.
@@ -202,18 +209,53 @@ impl Engine {
     }
 }
 
-/// Takes the session off the list of running ones, however its run ends.
+/// Keeps the session on the list of running ones; takes it off however its run ends.
 struct Guard {
     running: Running,
     id: String,
+    /// The entry may belong to a newer run already.
+    released: bool,
+}
+
+impl Guard {
+    /// `None` while the session runs already; its run then learns of the signal.
+    fn take(running: &Running, id: String) -> Option<Self> {
+        match lock(running).entry(id.clone()) {
+            Entry::Occupied(mut signalled) => {
+                signalled.insert(true);
+                return None;
+            }
+            Entry::Vacant(free) => free.insert(false),
+        };
+        Some(Self {
+            running: Arc::clone(running),
+            id,
+            released: false,
+        })
+    }
+
+    /// Takes the session off the list unless a signal came meanwhile; says whether it did.
+    fn release(&mut self) -> bool {
+        let mut running = lock(&self.running);
+        if let Some(signalled) = running.get_mut(&self.id)
+            && std::mem::take(signalled)
+        {
+            return false;
+        }
+        running.remove(&self.id);
+        self.released = true;
+        true
+    }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        lock(&self.running).remove(&self.id);
+        if !self.released {
+            lock(&self.running).remove(&self.id);
+        }
     }
 }
 
-fn lock(running: &Running) -> std::sync::MutexGuard<'_, HashSet<String>> {
+fn lock(running: &Running) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
     running.lock().unwrap_or_else(PoisonError::into_inner)
 }
