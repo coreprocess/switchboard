@@ -14,7 +14,7 @@ use switchboard_core::{
 };
 use time::OffsetDateTime;
 
-use crate::{Db, events::EventLog};
+use crate::{Db, events::EventLog, files::give_uploads};
 
 /// A session with every reference resolved.
 pub struct SessionRecord {
@@ -31,6 +31,8 @@ pub struct SessionRecord {
     pub metadata: BTreeMap<String, String>,
     /// The session starts idle without one.
     pub first_message: Vec<ContentBlock>,
+    /// Uploads for its sandbox.
+    pub uploads: Vec<String>,
 }
 
 /// Which sessions a list shows.
@@ -186,6 +188,7 @@ impl Db {
         .execute(&mut *tx)
         .await
         .map_err(Error::internal)?;
+        give_uploads(&mut tx, &id, &record.uploads).await?;
         if starts {
             let mut log = EventLog::new(id.clone(), 0);
             let message = EventBody::UserMessage {
@@ -211,11 +214,22 @@ impl Db {
 
     /// See `SessionService::send`.
     pub async fn send(&self, session_id: &str, events: Vec<IncomingEvent>) -> Result<Vec<String>> {
+        self.send_with_uploads(session_id, events, &[]).await
+    }
+
+    /// The same, with uploads for the session's sandbox.
+    pub async fn send_with_uploads(
+        &self,
+        session_id: &str,
+        events: Vec<IncomingEvent>,
+        uploads: &[String],
+    ) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         let session = lock(&mut tx, session_id).await?;
         if session.archived_at.is_some() || session.status == "terminated" {
             return Err(Error::conflict("the session has ended"));
         }
+        give_uploads(&mut tx, session_id, uploads).await?;
         let mut log = EventLog::new(session_id.to_owned(), session.last_seq);
         let mut ids = Vec::with_capacity(events.len());
         let mut wanted = Wanted::default();

@@ -53,6 +53,7 @@ impl Engine {
             budget: spec.budget,
             metadata: new.metadata,
             first_message,
+            uploads: new.uploads,
         })
     }
 

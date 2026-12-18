@@ -3,7 +3,7 @@
 mod agents;
 mod deployments;
 mod environments;
-mod files;
+pub mod files;
 mod memory;
 mod models;
 mod oauth;

@@ -5,6 +5,7 @@
 
 mod advisor;
 mod calls;
+mod check;
 mod compaction;
 pub mod egress;
 mod files;
@@ -23,7 +24,7 @@ mod tools;
 mod transcript;
 mod workspace;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use switchboard_core::{
     azure::TokenSource, id::random_token, model::Models, sandbox::SandboxProvider,
@@ -37,6 +38,9 @@ pub struct EngineConfig {
     /// Where sandboxes' egress proxies reach `POST /hooks/egress`. Without it, sessions whose vaults hold
     /// environment variables get no sandbox from a provider that supports the hook.
     pub egress_hook_url: Option<String>,
+    /// The MCP servers that may get tokens of Switchboard's own identity: their addresses, and the client ID of the
+    /// app registration each takes tokens for.
+    pub mcp_identity_servers: BTreeMap<String, String>,
 }
 
 /// The engine of one pod. Cheap to clone.
@@ -62,9 +66,10 @@ impl Engine {
         azure: Arc<dyn TokenSource>,
         config: EngineConfig,
     ) -> Self {
-        let github = GithubApps::new(azure);
+        let github = GithubApps::new(Arc::clone(&azure));
+        let identity_servers = config.mcp_identity_servers.clone();
         Self {
-            mcp: McpHttp::new(db.clone(), github.clone()),
+            mcp: McpHttp::new(db.clone(), github.clone(), azure, identity_servers),
             github,
             db,
             wake,

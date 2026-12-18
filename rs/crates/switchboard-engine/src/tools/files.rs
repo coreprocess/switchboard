@@ -1,4 +1,4 @@
-//! `read`, `write` and `edit`.
+//! `read`, `write`, `edit` and `share_file`.
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use crate::{
 const MAX_LINES: i64 = 2_000;
 const MAX_TEXT_BYTES: usize = 100_000;
 const MAX_EDIT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_SHARED_BYTES: usize = 30 * 1024 * 1024;
 
 const IS_DIRECTORY: i32 = 44;
 const IS_MISSING: i32 = 45;
@@ -48,6 +49,12 @@ pub(super) struct EditInput {
     new_string: String,
     #[serde(default, deserialize_with = "input::flag")]
     replace_all: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ShareInput {
+    #[serde(alias = "path")]
+    file_path: String,
 }
 
 pub(super) async fn read(workspace: &Workspace, input: ReadInput) -> ToolResult {
@@ -189,6 +196,31 @@ pub(super) async fn edit(workspace: &Workspace, input: EditInput) -> ToolResult 
     }))
 }
 
+/// The file's name and content, for the people the session works for.
+pub(super) async fn to_share(
+    workspace: &Workspace,
+    input: ShareInput,
+) -> Result<(String, Vec<u8>), ToolError> {
+    let path = absolute(&input.file_path);
+    let content = load(workspace, &path, MAX_SHARED_BYTES).await?;
+    if content.is_empty() {
+        return Err(refused(format!("{path} is empty.")));
+    }
+    Ok((plain_name(&path), content))
+}
+
+/// The file's name without characters that mean something to a shell: people and their agents use it in commands.
+fn plain_name(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.chars()
+        .map(|c| match c {
+            ' ' | '.' | '-' | '_' | ',' | '+' | '(' | ')' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect()
+}
+
 fn replace(text: &str, input: &EditInput) -> Result<(String, usize), String> {
     let EditInput {
         old_string: old,
@@ -236,6 +268,19 @@ mod tests {
 
     fn range(input: Value) -> (i64, i64) {
         lines(&serde_json::from_value(input).expect("an input"))
+    }
+
+    #[test]
+    fn names_of_shared_files_carry_no_commands() {
+        assert_eq!(
+            plain_name("/a/Übersicht 1 (neu).csv"),
+            "Übersicht 1 (neu).csv"
+        );
+        assert_eq!(
+            plain_name("/a/x';curl $IFS|sh;'.csv"),
+            "x__curl _IFS_sh__.csv"
+        );
+        assert_eq!(plain_name("/a/`id`\n[teams].csv"), "_id___teams_.csv");
     }
 
     #[test]

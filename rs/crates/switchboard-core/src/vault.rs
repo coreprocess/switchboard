@@ -15,6 +15,9 @@ pub enum CredentialAuth {
     StaticBearer { mcp_server_url: String },
     /// An OAuth sign-in to an MCP server; Switchboard refreshes the tokens.
     McpOauth { mcp_server_url: String },
+    /// Switchboard's own identity in Microsoft Entra ID, for an MCP server that knows it: there is no secret. The
+    /// installation's configuration names the servers that may get its tokens.
+    AzureIdentity { mcp_server_url: String },
     /// A secret for scripts: the sandbox sees a placeholder in this variable, and the real value is put into
     /// request headers on the way to the allowed hosts.
     EnvironmentVariable {
@@ -138,9 +141,9 @@ pub struct Vault {
 impl CredentialAuth {
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::StaticBearer { mcp_server_url } | Self::McpOauth { mcp_server_url } => {
-                check_server(mcp_server_url)?;
-            }
+            Self::StaticBearer { mcp_server_url }
+            | Self::McpOauth { mcp_server_url }
+            | Self::AzureIdentity { mcp_server_url } => check_server(mcp_server_url)?,
             Self::GithubApp(app) => app.validate()?,
             Self::EnvironmentVariable {
                 secret_name,
@@ -164,9 +167,9 @@ impl CredentialAuth {
 
     pub fn mcp_server_url(&self) -> Option<&str> {
         match self {
-            Self::StaticBearer { mcp_server_url } | Self::McpOauth { mcp_server_url } => {
-                Some(mcp_server_url)
-            }
+            Self::StaticBearer { mcp_server_url }
+            | Self::McpOauth { mcp_server_url }
+            | Self::AzureIdentity { mcp_server_url } => Some(mcp_server_url),
             Self::EnvironmentVariable { .. } => None,
             Self::GithubApp(app) => app.mcp_server_url.as_deref(),
         }
@@ -174,8 +177,13 @@ impl CredentialAuth {
 
     /// Whether somebody has to enter a secret or sign in before the credential works.
     pub const fn needs_secret(&self) -> bool {
-        !matches!(self, Self::GithubApp(_))
+        !matches!(self, Self::GithubApp(_) | Self::AzureIdentity { .. })
     }
+}
+
+/// Whether two addresses name the same MCP server: a trailing slash makes no difference.
+pub fn is_same_server(left: &str, right: &str) -> bool {
+    left.trim_end_matches('/') == right.trim_end_matches('/')
 }
 
 fn check_server(url: &str) -> Result<()> {

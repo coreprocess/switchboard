@@ -116,6 +116,7 @@ pub async fn create_credential(
     Ids(id): Ids<String>,
     Body(spec): Body<CredentialSpec>,
 ) -> ApiResult<(StatusCode, Json<Credential>)> {
+    state.engine.mcp().check_allowed(&spec.auth)?;
     let credential = state
         .db
         .create_credential(&id, &spec.display_name, &spec.auth, None)
@@ -132,6 +133,7 @@ pub async fn update_credential(
     Ids(id): Ids<String>,
     Body(spec): Body<CredentialSpec>,
 ) -> ApiResult<Json<Credential>> {
+    state.engine.mcp().check_allowed(&spec.auth)?;
     let credential = state
         .db
         .update_credential(&id, &spec.display_name, &spec.auth)
@@ -167,7 +169,7 @@ pub async fn set_secret(
         CredentialAuth::McpOauth { .. } => {
             return Err(ApiError::invalid("This credential needs a sign-in."));
         }
-        CredentialAuth::GithubApp(_) => {
+        CredentialAuth::GithubApp(_) | CredentialAuth::AzureIdentity { .. } => {
             return Err(ApiError::invalid("This credential needs no secret."));
         }
     }
@@ -198,7 +200,8 @@ pub async fn sign_in(
     Ok(Json(SignInPage { url }))
 }
 
-/// Gets a token for each account of a GitHub App, to see whether everything is set up.
+/// Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP
+/// server with Switchboard's identity.
 #[utoipa::path(post, path = "/v1/credentials/{id}/check", tag = "vaults", operation_id = "check_credential",
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn check(

@@ -46,6 +46,7 @@ pub async fn run() -> Result<(), Failure> {
         Arc::clone(&tokens),
         EngineConfig {
             egress_hook_url: Some(config.egress_hook_url.to_string()),
+            mcp_identity_servers: config.mcp_identity_servers.clone(),
         },
     );
     let teams = teams

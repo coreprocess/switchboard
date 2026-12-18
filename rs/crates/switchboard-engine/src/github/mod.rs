@@ -16,15 +16,13 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use switchboard_core::{
-    Error, Timestamp,
+    Timestamp,
     azure::{TokenError, TokenSource},
-    vault::{CredentialAuth, GithubApp},
+    vault::GithubApp,
 };
 use tokio::sync::Mutex;
 
 pub(crate) use account::{of_arguments, of_request};
-
-use crate::Engine;
 
 const API: &str = "https://api.github.com";
 const KEY_VAULT_SCOPE: &str = "https://vault.azure.net/.default";
@@ -67,28 +65,6 @@ pub(crate) struct GithubApps {
     slots: Arc<std::sync::Mutex<HashMap<(GithubApp, String), Slot>>>,
 }
 
-impl Engine {
-    /// Whether the credential's app gets a token for each of its accounts; the error names those without one.
-    pub async fn check_credential(&self, id: &str) -> Result<(), Error> {
-        let credential = self.db.credential(id).await?;
-        let credential = credential.ok_or_else(|| Error::not_found("the credential"))?;
-        let CredentialAuth::GithubApp(app) = &credential.auth else {
-            return Err(Error::invalid(
-                "only the credential of a GitHub App can be checked",
-            ));
-        };
-        let checks = app.accounts.iter().map(|account| async move {
-            let failure = self.github.token(app, account).await.err()?;
-            Some(format!("{account}: {failure}"))
-        });
-        let failures: Vec<String> = join_all(checks).await.into_iter().flatten().collect();
-        if failures.is_empty() {
-            return Ok(());
-        }
-        Err(Error::invalid(failures.join("; ")))
-    }
-}
-
 impl GithubApps {
     pub fn new(azure: Arc<dyn TokenSource>) -> Self {
         Self::with_api(azure, API)
@@ -108,6 +84,19 @@ impl GithubApps {
             api: api.into(),
             slots: Arc::default(),
         }
+    }
+
+    /// Whether the app gets a token for each of its accounts; the error names those without one.
+    pub async fn check(&self, app: &GithubApp) -> Result<(), String> {
+        let checks = app.accounts.iter().map(|account| async move {
+            let failure = self.token(app, account).await.err()?;
+            Some(format!("{account}: {failure}"))
+        });
+        let failures: Vec<String> = join_all(checks).await.into_iter().flatten().collect();
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(failures.join("; "))
     }
 
     /// A token for the account that is valid for some minutes at least.

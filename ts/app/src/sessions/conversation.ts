@@ -24,6 +24,8 @@ export type Entry =
     /** What another agent told this thread's agent. */
     | { kind: 'prompt'; id: string; at: string; text: string }
     | { kind: 'message'; id: string; at: string; content: ContentBlock[] }
+    /** A file the agent offers for download. */
+    | { kind: 'file'; id: string; at: string; fileId: string; name: string }
     | { kind: 'thinking'; id: string; at: string; summary: string }
     | { kind: 'call'; id: string; at: string }
     | { kind: 'request'; id: string; at: string; model: string; usage: Usage; durationMs: number }
@@ -213,6 +215,9 @@ class Draft {
                 return;
             case 'agent.mcp_tool_result':
                 this.#finishCall(event.mcp_tool_use_id, at, event.content, event.is_error);
+                return;
+            case 'agent.file':
+                this.#add(thread, { kind: 'file', id, at, fileId: event.file_id, name: event.name });
                 return;
             case 'agent.thread_context_compacted':
                 this.#add(thread, { kind: 'compaction', id, at });

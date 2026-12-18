@@ -114,6 +114,13 @@ pub enum EventBody {
     },
     #[serde(rename = "agent.custom_tool_use")]
     AgentCustomToolUse { name: String, input: Value },
+    /// The agent shared a file of its sandbox with the people it works for.
+    #[serde(rename = "agent.file")]
+    AgentFile {
+        file_id: String,
+        name: String,
+        size_bytes: i64,
+    },
     /// The conversation grew too long and was replaced by a summary.
     #[serde(rename = "agent.thread_context_compacted")]
     AgentThreadContextCompacted {},
@@ -155,6 +162,7 @@ impl EventBody {
             Self::AgentMcpToolUse { .. } => "agent.mcp_tool_use",
             Self::AgentMcpToolResult { .. } => "agent.mcp_tool_result",
             Self::AgentCustomToolUse { .. } => "agent.custom_tool_use",
+            Self::AgentFile { .. } => "agent.file",
             Self::AgentThreadContextCompacted {} => "agent.thread_context_compacted",
             Self::ThreadCreated { .. } => "session.thread_created",
             Self::StatusRunning {} => "session.status_running",

@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     calls::CallEnd,
-    run::{Flow, Run},
+    run::{Flow, Halt, Run},
     workspace::{MEMORY_ROOT, WORKSPACE, WorkspaceError},
 };
 
@@ -28,11 +28,19 @@ enum ToolError {
     /// The call cannot be carried out as it is.
     Refused(String),
     Workspace(WorkspaceError),
+    /// The run ends, and the call with it.
+    Halt(Halt),
 }
 
 impl From<WorkspaceError> for ToolError {
     fn from(error: WorkspaceError) -> Self {
         Self::Workspace(error)
+    }
+}
+
+impl From<Halt> for ToolError {
+    fn from(halt: Halt) -> Self {
+        Self::Halt(halt)
     }
 }
 
@@ -70,6 +78,7 @@ impl Run {
             Ok(end) => end,
             Err(ToolError::Refused(reason)) => CallEnd::error(reason),
             Err(ToolError::Workspace(error)) => CallEnd::error(error.for_model()?),
+            Err(ToolError::Halt(halt)) => return Err(halt),
         };
         if !may_write(call) {
             return Ok(end);
@@ -102,8 +111,22 @@ impl Run {
             "glob" => search::glob(workspace, parse(input)?).await,
             "grep" => search::grep(workspace, parse(input)?).await,
             "web_fetch" => fetch::web_fetch(workspace, parse(input)?).await,
+            "share_file" => {
+                let (name, content) = files::to_share(workspace, parse(input)?).await?;
+                self.share_file(thread, &name, &content).await
+            }
             other => Err(refused(format!("There is no tool '{other}'."))),
         }
+    }
+
+    async fn share_file(&self, thread: &Thread, name: &str, content: &[u8]) -> ToolResult {
+        let mut step = self.step().await?;
+        step.share_file(thread, name, content)
+            .await
+            .map_err(Halt::from)?;
+        step.commit().await.map_err(Halt::from)?;
+        let size = content.len();
+        Ok(CallEnd::text(format!("Shared {name} ({size} bytes).")))
     }
 }
 
@@ -250,6 +273,15 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
                 "url": {"type": "string"},
             }),
             json!(["url"]),
+        ),
+        "share_file" => (
+            "Offers a file from the sandbox, as it is now, to the people you work for. They can download it from the \
+             session's page, and a program that talks to you for them gets a link; a chat shows nothing of it. At \
+             most 30 MB: compress or split larger files.",
+            json!({
+                "file_path": {"type": "string"},
+            }),
+            json!(["file_path"]),
         ),
         other => unreachable!("'{other}' is no built-in tool"),
     };

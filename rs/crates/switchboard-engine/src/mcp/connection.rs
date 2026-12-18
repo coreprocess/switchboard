@@ -80,6 +80,14 @@ impl McpHttp {
             .credential_for_server(vault_ids, url)
             .await
             .map_err(|error| McpError::Failed(error.to_string()))?;
+        self.connect_with(url, credential).await
+    }
+
+    pub(crate) async fn connect_with(
+        &self,
+        url: &str,
+        credential: Option<Credential>,
+    ) -> Result<McpConnection, McpError> {
         let connection = McpConnection {
             client: self.clone(),
             url: url.to_owned(),

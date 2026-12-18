@@ -102,3 +102,26 @@ async fn users_work_with_sessions_and_admins_change_definitions() {
     let (status, _) = server.call("DELETE", &path, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn files_are_moved_with_a_link_only() {
+    let entra = Entra::start().await;
+    let variables = [
+        ("ENTRA_TENANT_ID", TENANT),
+        ("ENTRA_CLIENT_ID", APP),
+        ("AZURE_FEDERATED_TOKEN_FILE", "/nowhere"),
+    ];
+    let mut server = Server::with(&variables, |sign_in| {
+        Authenticator::with_authority(sign_in, &entra.authority).expect("set up")
+    })
+    .await;
+    for token in [None, Some(entra.token(|_| {}))] {
+        server.token = token;
+        for method in ["GET", "PUT"] {
+            let path = "/transfers/forged/report.csv";
+            let (status, body) = server.call(method, path, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(body["error"]["type"], "not_found_error");
+        }
+    }
+}

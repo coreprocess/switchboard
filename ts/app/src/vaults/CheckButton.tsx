@@ -7,12 +7,12 @@ import { api } from '../api.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { useNotify } from '../ui/notify.tsx';
 
-/** Tries whether GitHub gives the app a token for each of its accounts. */
+/** Tries out a credential that works without a secret. */
 export function CheckButton({ credential }: { credential: Credential }) {
     const notify = useNotify();
     const check = useMutation({
         mutationFn: () => answer(api.POST('/v1/credentials/{id}/check', { params: { path: { id: credential.id } } })),
-        onSuccess: () => notify(`${credential.display_name} works for all of its accounts`),
+        onSuccess: () => notify(`${credential.display_name} works`),
     });
     return (
         <>

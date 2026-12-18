@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
@@ -104,6 +104,7 @@ async fn nobody_approves_through_mcp() {
         .collect();
     let known = [
         "list_agents",
+        "create_upload",
         "start_conversation",
         "send_message",
         "wait_for_reply",
@@ -263,7 +264,7 @@ async fn both_kinds_of_clients_are_served() {
     let (status, body) = post(&server, &version, &ready).await;
     assert_eq!((status, body), (StatusCode::ACCEPTED, Value::Null));
     let (_, list) = post(&server, &version, &request("tools/list", json!({}))).await;
-    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(6));
+    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(7));
     assert!(list["result"].get("resultType").is_none());
 
     for wrong in [json!([]), json!({"id": 1}), json!("text")] {
@@ -286,4 +287,106 @@ async fn web_pages_of_others_get_nothing() {
     let stream = Request::builder().method(Method::GET).uri("/mcp");
     let response = server.raw(stream.body(Body::empty()).expect("a request"));
     assert_eq!(response.await.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+async fn put(server: &Server, url: &str, content: impl Into<Body>) -> (StatusCode, Value) {
+    let request = Request::put(url).body(content.into());
+    read(server.raw(request.expect("a request")).await).await
+}
+
+#[tokio::test]
+async fn files_go_to_the_agent_and_come_back() {
+    let server = Server::open().await;
+    let tools = json!([{"type": "agent_toolset_20260401"}]);
+    let agent = json!({"name": "files", "model": {"id": "echo"}, "tools": tools});
+    server.deploy_agent(agent).await;
+    let target = server.tool("create_upload", json!({})).await.facts;
+    let target = target["upload_url"].as_str().expect("an address");
+    assert!(target.starts_with("http://localhost:8080/transfers/") && target.ends_with('/'));
+
+    let mut uploads = Vec::new();
+    for content in ["a,b\n1,2\n", "c\n3\n"] {
+        let (status, upload) = put(&server, &format!("{target}my%20data.csv"), content).await;
+        assert_eq!(status, StatusCode::CREATED, "{upload}");
+        assert_eq!(upload["name"], "my data.csv");
+        uploads.push(upload["file_id"].clone());
+    }
+    let start = json!({"agent": "files", "message": "hand back", "files": [uploads[0]]});
+    let first = server.tool("start_conversation", start).await.facts;
+    assert_eq!(first["state"], "finished", "{first}");
+    assert_eq!(first["files"].as_array().expect("files").len(), 1);
+    let id = id_of(&first);
+
+    // the sandbox runs already, and the name is taken
+    let send = json!({"conversation_id": id, "message": "hand back", "files": [uploads[1]]});
+    let second = server.tool("send_message", send).await.facts;
+    let file = &second["files"][0];
+    assert_eq!(
+        (&file["name"], &file["size_bytes"]),
+        (&json!("my data.csv"), &json!(4))
+    );
+    let link = file["download_url"].as_str().expect("an address");
+    assert!(link.ends_with("/my%20data.csv"), "{link}");
+    let response = server.send("GET", link, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment"
+    );
+    let content = to_bytes(response.into_body(), usize::MAX).await;
+    assert_eq!(content.expect("a body"), "c\n3\n");
+    let all = json!({"conversation_id": id, "after": 0});
+    let all = server.tool("wait_for_reply", all).await.facts;
+    assert_eq!(all["files"].as_array().expect("files").len(), 2);
+
+    let later = json!({"conversation_id": id, "message": "Thanks"});
+    let later = server.tool("send_message", later).await.facts;
+    assert!(later.get("files").is_none());
+    assert_eq!(later["earlier_files"].as_array().expect("names").len(), 2);
+
+    // each link is good for one purpose, and each upload for one conversation
+    assert_eq!(put(&server, link, "x").await.0, StatusCode::NOT_FOUND);
+    let wrong_way = format!("{target}my%20data.csv");
+    let (status, _) = server.call("GET", &wrong_way, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let steal = json!({"agent": "files", "message": "hand back", "files": [uploads[0]]});
+    let why = server.refused_tool("start_conversation", steal).await;
+    assert!(why.contains("another conversation"), "{why}");
+    let unknown = json!({"conversation_id": id, "message": "x", "files": ["file_unknown"]});
+    server.refused_tool("send_message", unknown).await;
+
+    let session = format!("/v1/sessions/{id}");
+    server.ok("DELETE", &session, None).await;
+    let (status, _) = server.call("GET", link, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "deleted with the session");
+}
+
+#[tokio::test]
+async fn uploads_are_checked() {
+    let server = Server::open().await;
+    let target = server.tool("create_upload", json!({})).await.facts;
+    let target = target["upload_url"].as_str().expect("an address");
+    for (name, content) in [
+        ("..%2Fx", "x"),
+        // becomes a slash when look-alikes are folded
+        ("a%EF%BC%8Fb", "x"),
+        ("a%0Ab", "x"),
+        // not as many characters as a name may have bytes, but more bytes
+        (&"%C3%BC".repeat(130), "x"),
+        ("empty", ""),
+    ] {
+        let (status, _) = put(&server, &format!("{target}{name}"), content).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
+    let too_large = vec![b'x'; 30 * 1024 * 1024 + 1];
+    let (status, _) = put(&server, &format!("{target}large"), too_large).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, upload) = put(&server, &format!("{target}%5Bteams%5D.csv"), "x").await;
+    assert_eq!(upload["name"], "[user-typed teams].csv");
+    server.deploy().await;
+    let start = json!({"agent": "echo", "message": "Look", "files": [upload["file_id"]]});
+    let why = server.refused_tool("start_conversation", start).await;
+    assert!(why.contains("no sandbox"), "{why}");
+    let (status, _) = put(&server, "http://localhost:8080/transfers/forged/a.csv", "x").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

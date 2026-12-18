@@ -5,7 +5,7 @@ use sqlx::{FromRow, types::Json};
 use switchboard_core::{
     Error, Result, Timestamp,
     id::{Kind, new_id},
-    vault::{Credential, CredentialAuth, CredentialStatus},
+    vault::{Credential, CredentialAuth, CredentialStatus, is_same_server},
 };
 use time::OffsetDateTime;
 
@@ -195,7 +195,7 @@ impl Db {
                     credential
                         .auth
                         .mcp_server_url()
-                        .is_some_and(|server| same_server(server, url))
+                        .is_some_and(|server| is_same_server(server, url))
                 });
             if found.is_some() {
                 return Ok(found);
@@ -321,9 +321,4 @@ impl LockedCredential {
         .map_err(Error::internal)?;
         self.tx.commit().await.map_err(Error::internal)
     }
-}
-
-/// Server URLs are equal when only a trailing slash differs.
-fn same_server(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
 }

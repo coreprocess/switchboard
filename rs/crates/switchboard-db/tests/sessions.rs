@@ -54,6 +54,7 @@ async fn session_with_id(db: &Db, id: Option<String>, first: &str) -> String {
         } else {
             vec![ContentBlock::text(first)]
         },
+        uploads: Vec::new(),
     };
     db.create_session(&record).await.expect("a session").id
 }
@@ -379,4 +380,34 @@ async fn every_pod_hears_about_new_events() {
         received.push_str(&delta.expect("in time").expect("open").text);
     }
     assert_eq!(received, "ä\"".repeat(3_000));
+}
+
+#[tokio::test]
+async fn uploads_belong_to_one_session_and_follow_its_sandbox() {
+    let test_db = TestDb::new().await;
+    let db = &test_db.db;
+    let upload = db.put_upload("a.csv", b"1").await.expect("stored");
+    let ids = vec![upload.clone()];
+    let (one, other) = (session(db, "").await, session(db, "").await);
+    let send = |id: String| {
+        let ids = ids.clone();
+        async move { db.send_with_uploads(&id, vec![message("Look")], &ids).await }
+    };
+    send(one.clone()).await.expect("sent");
+    send(one.clone()).await.expect("the session has it already");
+    assert!(send(other.clone()).await.is_err());
+    let events = db.events(&other, &EventQuery::default()).await;
+    assert!(events.expect("events").is_empty(), "all or nothing");
+
+    let missing = async |sandbox: &str| db.missing_uploads(&one, sandbox).await.expect("read");
+    assert_eq!(missing("first").await, [(upload.clone(), "a.csv".into())]);
+    db.set_upload_placed(&upload, "first").await.expect("kept");
+    assert!(missing("first").await.is_empty());
+    assert_eq!(missing("second").await.len(), 1, "a new sandbox is empty");
+
+    let attachment = db.put_file("b.csv", "text/csv", b"1").await;
+    let attachment = vec![attachment.expect("stored")];
+    assert!(db.uploads(&attachment).await.is_err(), "not an upload");
+    db.delete_session(&one).await.expect("deleted");
+    assert_eq!(db.file_content(&upload).await.expect("read"), None);
 }

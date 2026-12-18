@@ -167,8 +167,16 @@ pub async fn create(
     identity: Identity,
     Body(start_from): Body<SessionStart>,
 ) -> ApiResult<(StatusCode, Json<Session>)> {
-    let session = start(&state, identity, start_from).await?;
+    let session = start(&state, identity, start_from, Uploads::default()).await?;
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// Files a person gives to a session together with a message.
+#[derive(Debug, Default)]
+pub struct Uploads {
+    pub ids: Vec<String>,
+    /// Tells the agent where they are; it follows the message.
+    pub notice: Option<ContentBlock>,
 }
 
 /// Starts a session for a person. The metadata say who it was.
@@ -176,11 +184,14 @@ pub async fn start(
     state: &AppState,
     identity: Identity,
     start: SessionStart,
+    uploads: Uploads,
 ) -> ApiResult<Session> {
     let created_by = [
         ("created_by", identity.name),
         ("created_by_id", identity.id),
     ];
+    let mut first_message = from_person(start.content);
+    first_message.extend(uploads.notice);
     let session = state
         .engine
         .create_session(NewSession {
@@ -189,7 +200,8 @@ pub async fn start(
             metadata: created_by
                 .map(|(name, value)| (name.to_owned(), value))
                 .into(),
-            first_message: from_person(start.content),
+            first_message,
+            uploads: uploads.ids,
             ..NewSession::default()
         })
         .await?;
@@ -316,7 +328,7 @@ pub fn event_from_person(event: IncomingEvent) -> IncomingEvent {
 }
 
 /// Nobody but Switchboard writes its header lines: agents trust them.
-fn from_person(content: Vec<ContentBlock>) -> Vec<ContentBlock> {
+pub fn from_person(content: Vec<ContentBlock>) -> Vec<ContentBlock> {
     content
         .into_iter()
         .map(|block| match block {

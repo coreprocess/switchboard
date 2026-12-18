@@ -559,7 +559,7 @@
         "tags": [
           "vaults"
         ],
-        "summary": "Gets a token for each account of a GitHub App, to see whether everything is set up.",
+        "summary": "Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP\nserver with Switchboard's identity.",
         "operationId": "check_credential",
         "parameters": [
           {
@@ -4260,6 +4260,25 @@
           },
           {
             "type": "object",
+            "description": "Switchboard's own identity in Microsoft Entra ID, for an MCP server that knows it: there is no secret. The\ninstallation's configuration names the servers that may get its tokens.",
+            "required": [
+              "mcp_server_url",
+              "type"
+            ],
+            "properties": {
+              "mcp_server_url": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "azure_identity"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "A secret for scripts: the sandbox sees a placeholder in this variable, and the real value is put into\nrequest headers on the way to the allowed hosts.",
             "required": [
               "secret_name",
@@ -4889,6 +4908,34 @@
                 "type": "string",
                 "enum": [
                   "agent.custom_tool_use"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The agent shared a file of its sandbox with the people it works for.",
+            "required": [
+              "file_id",
+              "name",
+              "size_bytes",
+              "type"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "agent.file"
                 ]
               }
             }

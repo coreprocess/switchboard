@@ -370,6 +370,66 @@ async fn a_person_signs_in_once_and_tokens_are_refreshed() {
         .expect("deleted");
 }
 
+#[tokio::test]
+async fn switchboard_signs_in_as_itself_only_where_the_configuration_says_so() {
+    const APP: &str = "00000000-0000-0000-0000-000000000001";
+    let server = serve(Some(&format!("token for {APP}/.default"))).await;
+    let address = server.lock().expect("no panic").address.clone();
+    let stage = Stage::new(|request| match latest(request).as_str() {
+        "Go" => calls(&[("demo__echo", json!({"text": "in"}))]),
+        text => says(text),
+    })
+    .await;
+    let engine = stage.engine_with_identity(&[(format!("{address}/mcp/"), APP)]);
+    tokio::spawn(engine.clone().run(stage.shutdown.clone()));
+    let db = &stage.test_db.db;
+    let vault = db
+        .create_vault("main", &Default::default())
+        .await
+        .expect("a vault");
+    let auth = |url: String| CredentialAuth::AzureIdentity {
+        mcp_server_url: url,
+    };
+    let own = auth(format!("{address}/mcp"));
+    assert!(engine.mcp().check_allowed(&own).is_ok());
+    let credential = db
+        .create_credential(&vault.id, "Demo", &own, None)
+        .await
+        .expect("a credential");
+    assert_eq!(credential.status, CredentialStatus::Active);
+    let checked = engine.check_credential(&credential.id).await;
+    checked.expect("the server takes the token");
+    let deployment = stage
+        .deploy(agent("a", &address), json!({"vault_ids": [vault.id]}))
+        .await;
+    let session = stage.begin(&deployment, "Go").await;
+    stage.idle(&session).await;
+    assert_eq!(stage.messages(&session).await, ["in"]);
+
+    // another server gets no token, not even through a credential that is stored already
+    let other = serve(None).await;
+    let other = auth(format!(
+        "{}/mcp",
+        other.lock().expect("no panic").address.clone()
+    ));
+    assert!(engine.mcp().check_allowed(&other).is_err());
+    let stored = db
+        .create_credential(&vault.id, "Other", &other, None)
+        .await
+        .expect("a credential");
+    let refused = engine.check_credential(&stored.id).await;
+    let refused = refused.expect_err("not configured").to_string();
+    assert!(refused.contains("MCP_IDENTITY_SERVERS"), "{refused}");
+
+    server.lock().expect("no panic").token = Some("another".into());
+    let refused = engine.check_credential(&credential.id).await;
+    let refused = refused.expect_err("not accepted").to_string();
+    assert!(
+        refused.contains("refuses Switchboard's identity"),
+        "{refused}"
+    );
+}
+
 /// The server takes the connection and never answers.
 #[tokio::test]
 async fn nobody_has_to_wait_for_a_silent_server() {

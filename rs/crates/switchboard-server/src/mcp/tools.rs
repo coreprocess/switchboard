@@ -6,6 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use switchboard_core::{
     Error,
+    agent::{self, AgentRef},
     content::ContentBlock,
     deployment::Deployment,
     event::IncomingEvent,
@@ -14,12 +15,18 @@ use switchboard_core::{
 };
 use switchboard_db::sessions::SessionFilter;
 
-use super::conversation::{self, page_of, state_of};
+use super::{
+    conversation::{self, page_of, state_of},
+    transfers,
+};
 use crate::{
     AppState,
     error::{ApiError, ApiResult},
     identity::Identity,
-    routes::sessions::{SessionStart, event_from_person, start},
+    routes::{
+        files::MAX_FILE_BYTES,
+        sessions::{SessionStart, Uploads, from_person, start},
+    },
 };
 
 /// Clients give up on a request that is not answered within a minute, gateways often after two.
@@ -29,10 +36,12 @@ const INTERRUPT_WAIT: Duration = Duration::from_secs(10);
 const LIST_LENGTH: i64 = 20;
 const MAX_LIST_LENGTH: i64 = 100;
 const MAX_DESCRIPTION_CHARS: usize = 1_000;
+const MAX_FILES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     ListAgents,
+    CreateUpload,
     StartConversation,
     SendMessage,
     WaitForReply,
@@ -40,8 +49,9 @@ pub enum Tool {
     Interrupt,
 }
 
-const TOOLS: [(Tool, &str); 6] = [
+const TOOLS: [(Tool, &str); 7] = [
     (Tool::ListAgents, "list_agents"),
+    (Tool::CreateUpload, "create_upload"),
     (Tool::StartConversation, "start_conversation"),
     (Tool::SendMessage, "send_message"),
     (Tool::WaitForReply, "wait_for_reply"),
@@ -85,10 +95,21 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
         "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "default": MAX_WAIT_SECONDS,
         "description": "How long to wait for the agent. With 0 it works while you do something else.",
     });
+    let files = json!({
+        "type": "array", "items": {"type": "string"}, "maxItems": MAX_FILES,
+        "description": "`file_id`s of uploads (create_upload). The agent finds the files in its sandbox.",
+    });
     match tool {
         Tool::ListAgents => (
             "Lists the agents you can talk to: what each is for, its model, and where that model processes data \
              (`eu`, `us`, `global` or a region).",
+            json!({}),
+            &[],
+        ),
+        Tool::CreateUpload => (
+            "Returns an address to upload files to that an agent is to work with. Upload each file with `curl`, then \
+             name the returned `file_id`s in start_conversation or send_message. Files an agent shares come as \
+             download links with its reply.",
             json!({}),
             &[],
         ),
@@ -102,6 +123,7 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
                     "type": "string",
                     "description": "The task, with all the context the agent needs: it sees nothing else of yours.",
                 },
+                "files": files,
                 "title": {"type": "string", "description": "A few words that help your user find it later."},
                 "wait_seconds": wait_seconds,
             }),
@@ -113,6 +135,7 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
             json!({
                 "conversation_id": conversation_id,
                 "message": {"type": "string"},
+                "files": files,
                 "wait_seconds": wait_seconds,
             }),
             &["conversation_id", "message"],
@@ -157,6 +180,8 @@ struct NoInput {}
 struct StartInput {
     agent: String,
     message: String,
+    #[serde(default)]
+    files: Vec<String>,
     title: Option<String>,
     wait_seconds: Option<u64>,
 }
@@ -166,6 +191,8 @@ struct StartInput {
 struct SendInput {
     conversation_id: String,
     message: String,
+    #[serde(default)]
+    files: Vec<String>,
     wait_seconds: Option<u64>,
 }
 
@@ -218,24 +245,60 @@ async fn carry_out(
             let NoInput {} = read(arguments)?;
             Ok(vec![pretty(&agents(state).await?)])
         }
+        Tool::CreateUpload => {
+            let NoInput {} = read(arguments)?;
+            let url = transfers::upload_url(state, identity)?;
+            Ok(vec![pretty(&json!({
+                "upload_url": url,
+                "how": format!("curl --fail-with-body -T <file> '{url}'"),
+                "max_bytes_per_file": MAX_FILE_BYTES,
+                "valid_for": "one hour, for any number of files; whoever has the address can upload",
+            }))])
+        }
         Tool::StartConversation => {
             let input: StartInput = read(arguments)?;
             let content = message(&input.message)?;
             let deployment = find_agent(state, &input.agent).await?;
+            if !input.files.is_empty() {
+                let AgentRef { id, version } = &deployment.spec.agent;
+                let agent = state.engine.agent(id, *version).await?;
+                check_sandbox(
+                    &agent
+                        .ok_or_else(|| Error::not_found("the agent"))?
+                        .spec
+                        .tools,
+                )?;
+            }
             let from = SessionStart {
                 deployment_id: deployment.id,
                 title: input.title,
                 content,
             };
-            let session = start(state, identity.clone(), from).await?;
+            let uploads = uploads(state, input.files).await?;
+            let session = start(state, identity.clone(), from, uploads).await?;
             conversation::follow(state, &session.id, None, wait(input.wait_seconds)).await
         }
         Tool::SendMessage => {
             let input: SendInput = read(arguments)?;
             let content = message(&input.message)?;
             let id = &input.conversation_id;
-            let event = event_from_person(IncomingEvent::Message { content });
-            state.engine.send(id, vec![event]).await?;
+            if !input.files.is_empty() {
+                let session = state.db.session(id).await?;
+                check_sandbox(
+                    &session
+                        .ok_or_else(|| Error::not_found("the conversation"))?
+                        .agent
+                        .tools,
+                )?;
+            }
+            let uploads = uploads(state, input.files).await?;
+            let mut content = from_person(content);
+            content.extend(uploads.notice);
+            let message = IncomingEvent::Message { content };
+            state
+                .db
+                .send_with_uploads(id, vec![message], &uploads.ids)
+                .await?;
             conversation::follow(state, id, None, wait(input.wait_seconds)).await
         }
         Tool::WaitForReply => {
@@ -270,6 +333,30 @@ fn message(text: &str) -> ApiResult<Vec<ContentBlock>> {
         return Err(ApiError::invalid("message: it is empty"));
     }
     Ok(vec![ContentBlock::text(text)])
+}
+
+/// Only tools of the sandbox can open files.
+fn check_sandbox(tools: &[agent::Tool]) -> ApiResult<()> {
+    if tools
+        .iter()
+        .any(|tool| matches!(tool, agent::Tool::AgentToolset { .. }))
+    {
+        return Ok(());
+    }
+    Err(ApiError::invalid(
+        "files: this agent has no sandbox, so it cannot open files",
+    ))
+}
+
+async fn uploads(state: &AppState, ids: Vec<String>) -> ApiResult<Uploads> {
+    if ids.len() > MAX_FILES {
+        return Err(ApiError::invalid(format!("files: at most {MAX_FILES}")));
+    }
+    let notice = match ids.is_empty() {
+        true => None,
+        false => Some(state.engine.describe_uploads(&ids).await?),
+    };
+    Ok(Uploads { ids, notice })
 }
 
 fn wait(seconds: Option<u64>) -> Duration {

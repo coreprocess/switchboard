@@ -2,7 +2,7 @@ import { Badge, Button } from '@fluentui/react-components';
 import { AddRegular, ArchiveRegular, DeleteRegular, EditRegular, KeyResetRegular } from '@fluentui/react-icons';
 import { useQuery } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
-import type { Credential, Vault } from '@this/switchboard-api/types.ts';
+import type { Credential, CredentialAuth, Vault } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
@@ -25,9 +25,11 @@ import { SignInButton } from './SignInButton.tsx';
 import { VaultDialog } from './VaultDialog.tsx';
 import { KINDS } from './words.ts';
 
+const worksWithoutSecret = ({ type }: CredentialAuth) => type === 'github_app' || type === 'azure_identity';
+
 function StatusView({ credential }: { credential: Credential }) {
     const { small } = useLayoutStyles();
-    if (credential.auth.type === 'github_app') {
+    if (worksWithoutSecret(credential.auth)) {
         return (
             <Badge appearance="tint" color="informative">
                 No secret needed
@@ -89,7 +91,7 @@ function Credentials({ vault, onOpen }: { vault: Vault; onOpen: (open: Open) => 
                 return (
                     <div className={rowCentered}>
                         {auth.type === 'mcp_oauth' && <SignInButton credential={credential} />}
-                        {auth.type === 'github_app' && <CheckButton credential={credential} />}
+                        {worksWithoutSecret(auth) && <CheckButton credential={credential} />}
                         {(auth.type === 'static_bearer' || auth.type === 'environment_variable') && (
                             <Button
                                 size="small"

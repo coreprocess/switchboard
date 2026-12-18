@@ -132,13 +132,6 @@ const HAIKU_5_5: Known = Known {
     }),
 };
 
-/// Azure's price list does not have this model yet.
-const GPT_6_3_ASTRA: Known = Known {
-    model: "gpt-6.3-astra",
-    limits: OPENAI_LIMITS,
-    prices: None,
-};
-
 #[rustfmt::skip]
 const MODELS: &[Known] = &[
     //     model                       input     cached     output
@@ -165,7 +158,7 @@ const MODELS: &[Known] = &[
     openai("gpt-6.1-terra",         1_000_000,    50_000,  5_000_000, 120),
     openai("gpt-6.2-astra",         8_000_000,   400_000, 40_000_000, 120),
     openai("gpt-6.2-sol",           2_000_000,   100_000, 10_000_000, 120),
-    GPT_6_3_ASTRA,
+    openai("gpt-6.3-astra",         8_000_000,   400_000, 40_000_000, 110),
 ];
 
 fn known(model: &str) -> Option<&'static Known> {
@@ -239,6 +232,15 @@ mod tests {
             micros(&luna.long.expect("a long-context price").price),
             [440_000, 44_000, 550_000, 1_980_000]
         );
+        let astra = tariff("gpt-6.3-astra", &Processing::Eu).expect("a price");
+        assert_eq!(
+            micros(&astra.standard),
+            [8_800_000, 440_000, 11_000_000, 44_000_000]
+        );
+        assert_eq!(
+            micros(&astra.long.expect("a long-context price").price),
+            [17_600_000, 880_000, 22_000_000, 66_000_000]
+        );
         assert_eq!(tariff("claude-opus-5-5", &Processing::Eu), None);
     }
 
@@ -270,7 +272,5 @@ mod tests {
         assert_eq!(limits("gpt-9").context_window, 200_000);
         assert_eq!(limits("gpt-9").max_output_tokens, 32_000);
         assert_eq!(tariff("gpt-9", &Processing::Global), None);
-        assert_eq!(tariff("gpt-6.3-astra", &Processing::Global), None);
-        assert_eq!(limits("gpt-6.3-astra").context_window, 1_050_000);
     }
 }

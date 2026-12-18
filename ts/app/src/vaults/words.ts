@@ -5,4 +5,5 @@ export const KINDS: Record<CredentialAuth['type'], string> = {
     mcp_oauth: 'Sign-in to an MCP server',
     environment_variable: 'Variable for scripts',
     github_app: 'GitHub App',
+    azure_identity: 'Switchboard’s own identity',
 };

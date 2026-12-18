@@ -10,7 +10,16 @@ use utoipa::ToSchema;
 use crate::{Error, Result, Timestamp};
 
 /// The tools every agent toolset offers; they act inside the session's sandbox.
-pub const TOOLSET_TOOLS: [&str; 7] = ["bash", "read", "write", "edit", "glob", "grep", "web_fetch"];
+pub const TOOLSET_TOOLS: [&str; 8] = [
+    "bash",
+    "read",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "web_fetch",
+    "share_file",
+];
 
 /// The tools Switchboard offers to agents that may bring in other agents or an advisor.
 pub const PLATFORM_TOOLS: [&str; 3] = ["start_subagent", "message_subagent", "consult_advisor"];

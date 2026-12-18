@@ -118,7 +118,9 @@ request's path or search, else the credential's first one; a script chooses anot
 ## 7. MCP servers of agents
 
 Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
-vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, or `github_app`. A refresh is serialised
+vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, `github_app`, or `azure_identity`. The last
+one has no secret: Switchboard gets a token of its own identity for the server's app registration, and only for servers
+that `MCP_IDENTITY_SERVERS` names, checked when a credential is stored and at every use. A refresh is serialised
 through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
 OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
 
@@ -136,6 +138,15 @@ stream, and returns when the agent rests, needs a person, or 50 seconds are over
 Switchboard as JSON (state, what to do next, link, cost, and `after`, the last event it covers), and the agent's words,
 marked as information from another program. `after` leaves out what the client has seen; the latest answer always comes,
 so a lost response loses nothing.
+
+**Files.** `create_upload` returns a link that takes files with `PUT`; `start_conversation` and `send_message` give
+uploads to the session in the transaction that records the message, and tell the agent the paths in a
+`[switchboard:files]` text. An upload belongs to the first session that gets it. Before each sandbox tool call,
+uploads that the sandbox lacks are written to `/mnt/session/uploads/<file ID>/<name>`; `files.placed_in` names the
+sandbox that has them, so a new one gets them again. In the other direction, the built-in tool `share_file` copies a
+file out of the sandbox and records `agent.file`; a report lists the files since the latest message with download
+links and names the earlier ones. Names are stripped of characters that mean something to a shell, since local agents put
+them into commands. Links are sealed like the state of a sign-in and need no storage.
 
 **Confirmations.** No tool decides about tool calls: the local model would confirm in place of its person. The result
 says what the session waits for and links to it. A custom tool's result comes from the integration that knows the

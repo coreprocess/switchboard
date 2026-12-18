@@ -13,7 +13,7 @@ use switchboard_core::{
     session::{SessionAgent, Usage},
 };
 
-use crate::{Db, events::EventLog};
+use crate::{Db, events::EventLog, files::put_shared};
 
 /// One agent's conversation inside a session.
 #[derive(Debug, Clone, PartialEq)]
@@ -422,6 +422,18 @@ impl Step {
             },
             // whoever answers a custom tool sends the result as an event of its own
             CallKind::Custom => return Ok(()),
+        };
+        self.event(thread, &body).await?;
+        Ok(())
+    }
+
+    /// Stores a file of the sandbox for the people the session works for, and shows it as an event.
+    pub async fn share_file(&mut self, thread: &Thread, name: &str, content: &[u8]) -> Result<()> {
+        let file_id = put_shared(&mut self.tx, &self.session_id, name, content).await?;
+        let body = EventBody::AgentFile {
+            file_id,
+            name: name.to_owned(),
+            size_bytes: i64::try_from(content.len()).map_err(Error::internal)?,
         };
         self.event(thread, &body).await?;
         Ok(())

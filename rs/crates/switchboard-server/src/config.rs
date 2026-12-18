@@ -1,6 +1,6 @@
 //! The configuration of one pod, from environment variables. Models and Teams read their own.
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use switchboard_sandbox::{
     aca::{AcaConfig, DiskImage, HookRouting, Vnet},
@@ -56,6 +56,8 @@ pub struct Config {
     pub sandboxes: SandboxConfig,
     /// Where the sandboxes' egress proxies reach the hook.
     pub egress_hook_url: Url,
+    /// The MCP servers that may get tokens of Switchboard's own identity, and the app registration of each.
+    pub mcp_identity_servers: BTreeMap<String, String>,
     /// The built web app; without it only the API is served.
     pub web_dir: Option<PathBuf>,
 }
@@ -121,6 +123,8 @@ impl Config {
             federated_token_file: get("AZURE_FEDERATED_TOKEN_FILE").map(PathBuf::from),
             sandboxes,
             egress_hook_url,
+            mcp_identity_servers: get("MCP_IDENTITY_SERVERS")
+                .map_or(Ok(BTreeMap::new()), |list| identity_servers(&list))?,
             web_dir: get("WEB_DIR").map(PathBuf::from),
         })
     }
@@ -152,6 +156,29 @@ fn web_address(name: &str, value: &str) -> Result<Url> {
         "http" if is_loopback => Ok(url),
         _ => Err(error(format!("{name}: it must start with https://"))),
     }
+}
+
+/// `<address>=<client ID>`, separated by commas.
+fn identity_servers(list: &str) -> Result<BTreeMap<String, String>> {
+    list.split(',')
+        .map(|entry| {
+            let parts = entry.trim().rsplit_once('=');
+            parts
+                .filter(|(url, app)| Url::parse(url).is_ok() && uuid_like(app))
+                .map(|(url, app)| (url.to_owned(), app.to_owned()))
+                .ok_or_else(|| {
+                    error("MCP_IDENTITY_SERVERS: <address of the server>=<client ID of its app registration>, …")
+                })
+        })
+        .collect()
+}
+
+/// Client IDs are GUIDs. Names like `https://management.azure.com` would get tokens for Azure itself.
+fn uuid_like(text: &str) -> bool {
+    text.len() == 36
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
 fn aca(get: &impl Fn(&str) -> Option<String>) -> Result<AcaConfig> {
@@ -267,6 +294,26 @@ mod tests {
             load(&[ENTRA[0], ENTRA[1], open, ("LISTEN", "127.0.0.1:8080")]).is_err(),
             "two ways to sign in contradict each other"
         );
+    }
+
+    #[test]
+    fn servers_for_the_own_identity_are_named_with_their_app() {
+        let app = "00000000-0000-0000-0000-000000000000";
+        let servers = |list: &str| {
+            load(&[ENTRA[0], ENTRA[1], ("MCP_IDENTITY_SERVERS", list)])
+                .map(|config| config.mcp_identity_servers)
+        };
+        let two = format!("https://a.example.com/mcp={app}, http://b:8080/mcp?x=1={app}");
+        let two = servers(&two).expect("valid");
+        assert_eq!(two["https://a.example.com/mcp"], app);
+        assert_eq!(two["http://b:8080/mcp?x=1"], app);
+        for bad in [
+            "https://a.example.com/mcp",
+            "https://a.example.com/mcp=https://management.azure.com",
+            "https://a.example.com/mcp=",
+        ] {
+            assert!(servers(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -58,7 +58,7 @@ function ImageView({ id, source }: { id: string; source: Source }) {
     return url === undefined ? <Spinner size="tiny" /> : <img className={styles.image} src={url} alt="Attachment" />;
 }
 
-function DocumentView({ source, title }: { source: Source; title: string }) {
+export function DocumentView({ source, title }: { source: Source; title: string }) {
     const styles = useStyles();
     const saving = useMutation({
         mutationFn: async () => download(title, await contentOf(source)),
