@@ -5,7 +5,18 @@ import { isSame, mergeChanges } from '../ui/mergeChanges.ts';
 import { ALLOW_ALL, type ToolRules } from './toolRules.ts';
 
 /** The tools every agent toolset offers; they act inside the session's sandbox. */
-export const BUILT_IN_TOOLS = ['bash', 'read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'share_file'] as const;
+export const BUILT_IN_TOOLS = [
+    'bash',
+    'read',
+    'write',
+    'edit',
+    'glob',
+    'grep',
+    'web_fetch',
+    'share_file',
+    'mcp_download',
+    'mcp_upload',
+] as const;
 
 export type ServerDraft = { key: number; name: string; url: string };
 

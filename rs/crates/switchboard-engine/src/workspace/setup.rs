@@ -7,7 +7,6 @@ use std::{
 
 use switchboard_core::{
     Error,
-    agent::Tool,
     environment::{Networking, PACKAGE_HOSTS, Packages},
     id::random_token,
     sandbox::{EgressHook, NetworkPolicy, SandboxError, SandboxSpec},
@@ -22,7 +21,7 @@ use super::{
     MEMORY_ROOT, SKILLS_ROOT, WORKSPACE, Workspace, WorkspaceError, patiently, shell_word,
     upload_path,
 };
-use crate::egress::token_hash;
+use crate::{egress::token_hash, toolbox::used_servers};
 
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const ARCHIVE: &str = "/tmp/switchboard-setup.tar";
@@ -146,12 +145,7 @@ impl Workspace {
         if *allow_mcp_servers {
             let agents = std::iter::once(&self.session.agent).chain(&self.session.agent.subagents);
             for agent in agents {
-                let used = agent.mcp_servers.iter().filter(|server| {
-                    agent.tools.iter().any(|tool| {
-                        matches!(tool, Tool::McpToolset { mcp_server_name, .. } if *mcp_server_name == server.name)
-                    })
-                });
-                hosts.extend(used.filter_map(|server| {
+                hosts.extend(used_servers(agent).iter().filter_map(|server| {
                     Url::parse(&server.url).ok()?.host_str().map(str::to_owned)
                 }));
             }

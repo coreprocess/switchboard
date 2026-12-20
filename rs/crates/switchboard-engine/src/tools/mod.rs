@@ -5,6 +5,7 @@ mod files;
 mod input;
 mod search;
 mod shell;
+mod transfer;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,8 +17,9 @@ use switchboard_db::run::{Thread, ToolCall};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    calls::CallEnd,
+    calls::{CallEnd, INTERRUPTED},
     run::{Flow, Halt, Run},
+    toolbox::used_servers,
     workspace::{MEMORY_ROOT, WORKSPACE, WorkspaceError},
 };
 
@@ -80,7 +82,7 @@ impl Run {
             Err(ToolError::Workspace(error)) => CallEnd::error(error.for_model()?),
             Err(ToolError::Halt(halt)) => return Err(halt),
         };
-        if !may_write(call) {
+        if !may_write(&call.name, &call.input) {
             return Ok(end);
         }
         let notes = match self.workspace.push_memory().await {
@@ -115,6 +117,17 @@ impl Run {
                 let (name, content) = files::to_share(workspace, parse(input)?).await?;
                 self.share_file(thread, &name, &content).await
             }
+            "mcp_download" => {
+                let servers = used_servers(&thread.agent);
+                let moved =
+                    transfer::download(workspace, &self.engine.mcp, &servers, parse(input)?);
+                unless_interrupted(moved, interrupt).await
+            }
+            "mcp_upload" => {
+                let servers = used_servers(&thread.agent);
+                let moved = transfer::upload(workspace, &self.engine.mcp, &servers, parse(input)?);
+                unless_interrupted(moved, interrupt).await
+            }
             other => Err(refused(format!("There is no tool '{other}'."))),
         }
     }
@@ -130,14 +143,24 @@ impl Run {
     }
 }
 
+/// What the call comes to, unless the user interrupts it first.
+async fn unless_interrupted(
+    call: impl Future<Output = ToolResult>,
+    interrupt: &CancellationToken,
+) -> ToolResult {
+    tokio::select! {
+        end = call => end,
+        () = interrupt.cancelled() => Ok(CallEnd::error(INTERRUPTED)),
+    }
+}
+
 /// Only after these tools the memory is looked through for changes.
-fn may_write(call: &ToolCall) -> bool {
-    match call.name.as_str() {
+fn may_write(tool: &str, input: &Value) -> bool {
+    match tool {
         "bash" => true,
-        "write" | "edit" => call
-            .input
-            .get("file_path")
-            .and_then(Value::as_str)
+        "write" | "edit" | "mcp_download" => ["file_path", "path"]
+            .iter()
+            .find_map(|name| input.get(name).and_then(Value::as_str))
             .is_some_and(|path| absolute(path).starts_with(MEMORY_ROOT)),
         _ => false,
     }
@@ -283,6 +306,34 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
             }),
             json!(["file_path"]),
         ),
+        "mcp_download" => (
+            "Fetches the file behind a link of one of your MCP servers and writes it into the sandbox. Use it for \
+             the download links the servers' tools return, such as the files of a result, even if a server's \
+             description tells you to use curl: the sandbox may not reach the server. The link must have the \
+             scheme, host and port of one of your MCP servers. The request is a plain GET without credentials or \
+             other headers, and a redirect is not followed. At most 30 MB per file.",
+            json!({
+                "url": {"type": "string", "description": "The link, complete, as the server's tool returned it."},
+                "file_path": {
+                    "type": "string",
+                    "description": "Where the file is written, from the working directory; directories are created \
+                                    and an existing file is replaced.",
+                },
+            }),
+            json!(["url", "file_path"]),
+        ),
+        "mcp_upload" => (
+            "Sends a file from the sandbox to an upload link of one of your MCP servers, in place of `curl -T` in \
+             the sandbox, which may not reach the server. The request is a plain PUT with the file as its body, \
+             without credentials or other headers, and a redirect is not followed. The link must have the scheme, \
+             host and port of one of your MCP servers. If a server gives you a link to upload into and asks for the \
+             file's name after it, add the name yourself, percent-encoded. At most 30 MB per file.",
+            json!({
+                "url": {"type": "string", "description": "The address the file is sent to."},
+                "file_path": {"type": "string", "description": "The file in the sandbox."},
+            }),
+            json!(["url", "file_path"]),
+        ),
         other => unreachable!("'{other}' is no built-in tool"),
     };
     ToolSpec {
@@ -302,6 +353,35 @@ mod tests {
     fn every_tool_is_described() {
         for name in TOOLSET_TOOLS {
             assert_eq!(spec(name).name, name);
+        }
+    }
+
+    #[test]
+    fn memory_is_saved_after_every_tool_that_writes_there() {
+        for (name, input) in [
+            ("bash", json!({"command": "true"})),
+            ("write", json!({"file_path": "/mnt/memory/notes/a.md"})),
+            ("edit", json!({"path": "../mnt/memory/notes/a.md"})),
+            (
+                "mcp_download",
+                json!({"url": "https://a.example.com/r/x", "file_path": "/mnt/memory/n/b.csv"}),
+            ),
+        ] {
+            assert!(may_write(name, &input), "{name}");
+        }
+        for (name, input) in [
+            ("write", json!({"file_path": "a.md"})),
+            (
+                "mcp_download",
+                json!({"url": "https://a.example.com/mnt/memory/x", "file_path": "b.csv"}),
+            ),
+            (
+                "mcp_upload",
+                json!({"url": "https://a.example.com/u/x", "file_path": "/mnt/memory/n/b.csv"}),
+            ),
+            ("read", json!({"file_path": "/mnt/memory/notes/a.md"})),
+        ] {
+            assert!(!may_write(name, &input), "{name}");
         }
     }
 

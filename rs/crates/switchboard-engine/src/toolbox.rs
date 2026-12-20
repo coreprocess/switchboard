@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use switchboard_core::{
-    agent::{McpServer, PermissionPolicy, TOOLSET_TOOLS, Tool, tool_policy},
+    agent::{MCP_FILE_TOOLS, McpServer, PermissionPolicy, TOOLSET_TOOLS, Tool, tool_policy},
     event::SessionErrorKind,
     model::ToolSpec,
+    session::SessionAgent,
 };
 use switchboard_db::run::Thread;
 
@@ -93,16 +94,7 @@ impl Run {
 
     async fn toolbox(&self, thread: &Thread) -> Flow<Toolbox> {
         let agent = &thread.agent;
-        let used: Vec<McpServer> = agent
-            .mcp_servers
-            .iter()
-            .filter(|server| {
-                agent.tools.iter().any(|tool| {
-                    matches!(tool, Tool::McpToolset { mcp_server_name, .. } if *mcp_server_name == server.name)
-                })
-            })
-            .cloned()
-            .collect();
+        let used = used_servers(agent);
         let states = self.servers.connect(&used).await;
         self.report_failures(thread, &used, &states).await?;
 
@@ -114,6 +106,9 @@ impl Run {
                     configs,
                 } => {
                     for name in TOOLSET_TOOLS {
+                        if used.is_empty() && MCP_FILE_TOOLS.contains(&name) {
+                            continue;
+                        }
                         if let Some(policy) = tool_policy(name, default_config, configs) {
                             toolbox.add(tools::spec(name), Route::Toolset { policy });
                         }
@@ -198,6 +193,20 @@ impl Run {
         }
         Ok(())
     }
+}
+
+/// The MCP servers whose tools the agent has.
+pub(crate) fn used_servers(agent: &SessionAgent) -> Vec<McpServer> {
+    agent
+        .mcp_servers
+        .iter()
+        .filter(|server| {
+            agent.tools.iter().any(|tool| {
+                matches!(tool, Tool::McpToolset { mcp_server_name, .. } if *mcp_server_name == server.name)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// `server__tool`, in the characters and the length every model provider takes.

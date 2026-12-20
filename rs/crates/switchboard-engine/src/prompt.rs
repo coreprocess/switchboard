@@ -1,7 +1,6 @@
 //! The system prompt: the agent's own instructions, then what it finds in its sandbox.
 
 use switchboard_core::{
-    agent::Tool,
     environment::{Networking, PACKAGE_HOSTS},
     session::{MemoryAccess, Resource},
     vault::GithubApp,
@@ -10,7 +9,7 @@ use switchboard_db::run::Thread;
 
 use crate::{
     run::{Flow, Run},
-    toolbox::Toolbox,
+    toolbox::{Toolbox, used_servers},
     workspace::{MEMORY_ROOT, SKILLS_ROOT, UPLOADS_ROOT, Variable, skill_dir, upload_path},
 };
 
@@ -72,12 +71,7 @@ impl Run {
                     hosts.join(", ")
                 };
                 text.push_str(&format!("\n\nFrom the sandbox you reach only: {hosts}."));
-                let has_servers = thread
-                    .agent
-                    .tools
-                    .iter()
-                    .any(|tool| matches!(tool, Tool::McpToolset { .. }));
-                if *allow_mcp_servers && has_servers {
+                if *allow_mcp_servers && !used_servers(&thread.agent).is_empty() {
                     text.push_str(" The hosts of your MCP servers are open, too.");
                 }
             }

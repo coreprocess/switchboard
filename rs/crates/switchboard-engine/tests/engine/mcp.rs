@@ -1,5 +1,5 @@
-//! MCP servers: tools, sessions, sign-in and failures, against a small server in the test. Needs the development
-//! database.
+//! MCP servers: tools, sessions, sign-in, failures and files, against a small server in the test. Needs the
+//! development database, and for the files Docker and the image built from `sandbox/`.
 
 use std::{
     sync::{Arc, Mutex},
@@ -9,10 +9,11 @@ use std::{
 use crate::common::{Stage, calls, latest, says};
 use axum::{
     Form, Json, Router,
-    extract::State,
+    body::{Body, Bytes},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::{get, post},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post, put},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ struct Server {
     forgotten: usize,
     refreshes: usize,
     challenge: Option<String>,
+    /// The files that were sent to it, by name.
+    uploads: Vec<(String, Vec<u8>)>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -62,6 +65,8 @@ async fn serve(token: Option<&str>) -> Shared {
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route("/register", post(register))
         .route("/token", post(token_endpoint))
+        .route("/r/{name}", get(file))
+        .route("/u/{name}", put(take_file))
         .with_state(server.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
     server
@@ -205,6 +210,49 @@ async fn mcp(
         }
         _ => StatusCode::BAD_REQUEST.into_response(),
     }
+}
+
+/// The server's files are behind links that need nothing else: a credential that comes along is a mistake.
+fn carries_credential(headers: &HeaderMap) -> Option<Response> {
+    headers
+        .contains_key(header::AUTHORIZATION)
+        .then(|| (StatusCode::BAD_REQUEST, "a credential came along").into_response())
+}
+
+async fn file(Path(name): Path<String>, headers: HeaderMap) -> Response {
+    if let Some(refusal) = carries_credential(&headers) {
+        return refusal;
+    }
+    let megabyte = || Bytes::from(vec![0_u8; 1024 * 1024]);
+    match name.as_str() {
+        "data.csv" => ([(header::CONTENT_TYPE, "text/csv")], "a,b\n1,2\n").into_response(),
+        "large.bin" => vec![0_u8; 31 * 1024 * 1024].into_response(),
+        // without a length, so that only reading it shows its size
+        "endless.bin" => {
+            let parts = (0..31).map(move |_| Ok::<_, std::io::Error>(megabyte()));
+            Body::from_stream(futures::stream::iter(parts)).into_response()
+        }
+        "moved.csv" => Redirect::temporary("/r/data.csv").into_response(),
+        "later.csv" => StatusCode::ACCEPTED.into_response(),
+        _ => (StatusCode::NOT_FOUND, "no such file").into_response(),
+    }
+}
+
+async fn take_file(
+    State(server): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    content: Bytes,
+) -> Response {
+    if let Some(refusal) = carries_credential(&headers) {
+        return refusal;
+    }
+    if name == "refused.csv" {
+        return (StatusCode::FORBIDDEN, "not here").into_response();
+    }
+    let mut server = server.lock().expect("no panic");
+    server.uploads.push((name, content.to_vec()));
+    (StatusCode::CREATED, "stored").into_response()
 }
 
 fn agent(name: &str, address: &str) -> Value {
@@ -461,4 +509,150 @@ async fn nobody_has_to_wait_for_a_silent_server() {
     stage.shutdown.cancel();
     let stopped = tokio::time::timeout(Duration::from_secs(10), pod).await;
     stopped.expect("at once").expect("without a panic");
+}
+
+fn tool_names(request: &switchboard_core::model::ModelRequest) -> Vec<&str> {
+    request
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn files_travel_between_a_server_and_the_sandbox() {
+    let server = serve(Some("the-token")).await;
+    let address = server.lock().expect("no panic").address.clone();
+    let link = {
+        let address = address.clone();
+        move |path: &str| format!("{address}{path}")
+    };
+    let stage = Stage::new(move |request| match latest(request).as_str() {
+        "Go" => calls(&[(
+            "mcp_download",
+            json!({"url": link("/r/data.csv"), "file_path": "in/data.csv"}),
+        )]),
+        "/workspace/in/data.csv was written (8 bytes, text/csv)." => calls(&[(
+            "bash",
+            json!({"command": "tr 12 34 < in/data.csv > out.csv"}),
+        )]),
+        "(no output)" => calls(&[(
+            "mcp_upload",
+            json!({"url": link("/u/out.csv"), "file_path": "out.csv"}),
+        )]),
+        text if text.starts_with("/workspace/out.csv was uploaded") => calls(&[
+            (
+                "mcp_download",
+                json!({"url": link("/r/moved.csv"), "file_path": "a"}),
+            ),
+            (
+                "mcp_download",
+                json!({"url": link("/r/missing.csv"), "file_path": "b"}),
+            ),
+            (
+                "mcp_download",
+                json!({"url": link("/r/large.bin"), "file_path": "c"}),
+            ),
+            (
+                "mcp_download",
+                json!({"url": link("/r/endless.bin"), "file_path": "d"}),
+            ),
+            (
+                "mcp_download",
+                json!({"url": link("/r/later.csv"), "file_path": "e"}),
+            ),
+            (
+                "mcp_download",
+                json!({"url": "http://127.0.0.1:9/r/data.csv", "file_path": "f"}),
+            ),
+            (
+                "mcp_upload",
+                json!({"url": link("/u/none.csv"), "file_path": "none.csv"}),
+            ),
+            (
+                "mcp_upload",
+                json!({"url": link("/u/refused.csv"), "file_path": "out.csv"}),
+            ),
+            (
+                "bash",
+                json!({"command": "ls a b c d e f 2>/dev/null | wc -l"}),
+            ),
+        ]),
+        text => says(text),
+    })
+    .await;
+    stage.start();
+    let db = &stage.test_db.db;
+    let vault = db
+        .create_vault("main", &Default::default())
+        .await
+        .expect("a vault");
+    let auth = CredentialAuth::StaticBearer {
+        mcp_server_url: format!("{address}/mcp"),
+    };
+    let token = switchboard_db::credentials::Secret::Token {
+        token: "the-token".to_owned(),
+    };
+    db.create_credential(&vault.id, "Demo", &auth, Some(&token))
+        .await
+        .expect("a credential");
+    let mut agent = agent("a", &address);
+    agent["tools"] = json!([
+        {"type": "agent_toolset_20260401"},
+        {"type": "mcp_toolset", "mcp_server_name": "demo"},
+    ]);
+    let deployment = stage.deploy(agent, json!({"vault_ids": [vault.id]})).await;
+    let session = stage.begin(&deployment, "Go").await;
+    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+
+    let uploads = server.lock().expect("no panic").uploads.clone();
+    assert_eq!(uploads, [("out.csv".to_owned(), b"a,b\n3,4\n".to_vec())]);
+    let messages = stage.messages(&session).await;
+    let results: Vec<&str> = messages[0].lines().collect();
+    let foreign = format!(
+        "The address belongs to none of your MCP servers ({address}). This tool moves files only to and from \
+         them; for other addresses use the sandbox."
+    );
+    assert_eq!(
+        results,
+        [
+            "The file was not downloaded: the server answered with a redirect (307), which is not followed.",
+            "The file was not downloaded: the server answered with status 404: no such file.",
+            "The file was not downloaded: the file has more than 30 MB.",
+            "The file was not downloaded: the file has more than 30 MB.",
+            "The file was not downloaded: the server answered with status 202 in place of the file.",
+            foreign.as_str(),
+            "There is no file /workspace/none.csv.",
+            "The file was not uploaded: the server answered with status 403: not here.",
+            "0",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_an_agent_with_servers_gets_the_tools_for_their_files() {
+    let server = serve(None).await;
+    let address = server.lock().expect("no panic").address.clone();
+    let stage = Stage::new(|request| says(&tool_names(request).join(" "))).await;
+    stage.start();
+    let toolset = json!({"type": "agent_toolset_20260401"});
+    let mut with = agent("with", &address);
+    with["tools"] = json!([toolset, {"type": "mcp_toolset", "mcp_server_name": "demo"}]);
+    let mut unused = agent("unused", &address);
+    unused["tools"] = json!([toolset]);
+    let without = json!({"name": "without", "model": {"id": "big"}, "tools": [toolset]});
+    let mut tools = Vec::new();
+    for agent in [with, unused, without] {
+        let deployment = stage.deploy(agent, json!({})).await;
+        let session = stage.begin(&deployment, "Go").await;
+        assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
+        tools.push(stage.messages(&session).await.remove(0));
+    }
+    assert!(
+        tools[0].contains("share_file mcp_download mcp_upload demo__echo"),
+        "{tools:?}"
+    );
+    for tools in &tools[1..] {
+        assert!(tools.ends_with("share_file"), "{tools:?}");
+    }
 }

@@ -245,7 +245,11 @@ fn replace(text: &str, input: &EditInput) -> Result<(String, usize), String> {
     }
 }
 
-async fn load(workspace: &Workspace, path: &str, limit: usize) -> Result<Vec<u8>, ToolError> {
+pub(super) async fn load(
+    workspace: &Workspace,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<u8>, ToolError> {
     workspace
         .read_file(path, limit)
         .await
