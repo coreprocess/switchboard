@@ -9,8 +9,8 @@ use utoipa::ToSchema;
 
 use crate::{Error, Result, Timestamp};
 
-/// The tools every agent toolset offers; they act inside the session's sandbox.
-pub const TOOLSET_TOOLS: [&str; 8] = [
+/// The tools an agent toolset offers; they act inside the session's sandbox.
+pub const TOOLSET_TOOLS: [&str; 10] = [
     "bash",
     "read",
     "write",
@@ -19,7 +19,13 @@ pub const TOOLSET_TOOLS: [&str; 8] = [
     "grep",
     "web_fetch",
     "share_file",
+    "mcp_download",
+    "mcp_upload",
 ];
+
+/// Those of them that move files between the sandbox and the agent's MCP servers: an agent without such a server
+/// does not get them.
+pub const MCP_FILE_TOOLS: [&str; 2] = ["mcp_download", "mcp_upload"];
 
 /// The tools Switchboard offers to agents that may bring in other agents or an advisor.
 pub const PLATFORM_TOOLS: [&str; 3] = ["start_subagent", "message_subagent", "consult_advisor"];

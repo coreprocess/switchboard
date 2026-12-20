@@ -13,6 +13,8 @@ const HINTS: Record<(typeof BUILT_IN_TOOLS)[number], string> = {
     grep: 'searches in files',
     web_fetch: 'loads a web address',
     share_file: 'offers a file for download',
+    mcp_download: 'fetches a file from an MCP server; only with the tools of one',
+    mcp_upload: 'sends a file to an MCP server; only with the tools of one',
 };
 
 function rowsOf(rules: ToolRules, onChange: (rules: ToolRules) => void) {

@@ -17,7 +17,7 @@ use crate::{
     transcript::storable_content,
 };
 
-const INTERRUPTED: &str = "The user interrupted this call before it ended.";
+pub(crate) const INTERRUPTED: &str = "The user interrupted this call before it ended.";
 const UNKNOWN_OUTCOME: &str = "This call was interrupted by a restart. Whether it had effects is unknown: check the \
                                state before you repeat it.";
 

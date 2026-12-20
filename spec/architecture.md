@@ -124,6 +124,16 @@ that `MCP_IDENTITY_SERVERS` names, checked when a credential is stored and at ev
 through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
 OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
 
+**Files.** Servers hand out links for what does not fit into a tool's result: results to download, places to upload
+to. A sandbox often cannot reach the server, so Switchboard carries such files too. The built-in tools `mcp_download`
+and `mcp_upload` take a link and a path in the sandbox; an agent has them when it has the toolset and the toolset of
+at least one MCP server, whatever the environment's network rules are. Switchboard calls the link itself (`GET`, or
+`PUT` with the file as the body) and reads or writes the file through the sandbox provider. A link must have the
+scheme, host and port of one of these servers, without a user or password in it. No credential goes along, since the
+link carries what its server asks for, and a redirect is not followed. Only an answer with status 200 is a file. When
+an upload's answer does not come, the agent is told that the outcome is unknown. A file is held in memory on its way
+and has at most 30 MB.
+
 ## 8. MCP server for local agents
 
 `/mcp` (`switchboard-server/src/mcp`) lets a person's local agent talk to the deployments. It is not part of
