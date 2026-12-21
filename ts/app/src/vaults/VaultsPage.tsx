@@ -14,7 +14,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
 import { credentialsQuery, vaultsQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
@@ -49,10 +49,11 @@ function SignInError() {
 
 export function VaultsPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
     const [showsArchived, setShowsArchived] = useState(false);
     const [isCreating, setIsCreating] = useState(false);
-    const vaults = useQuery(vaultsQuery(showsArchived));
+    const vaults = useQuery(vaultsQuery(space.id, showsArchived));
     const credentials = useQueries({ queries: (vaults.data ?? []).map(({ id }) => credentialsQuery(id)) });
     const credentialsOf = (vault: Vault) => credentials[vaults.data?.indexOf(vault) ?? -1]?.data;
 
@@ -85,7 +86,7 @@ export function VaultsPage() {
                 about="Credentials that sessions use without ever seeing them. Secrets go in and never come out."
                 notice={<SignInError />}
                 actions={
-                    isAdmin && (
+                    canConfigure && (
                         <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsCreating(true)}>
                             New vault
                         </Button>
@@ -103,7 +104,9 @@ export function VaultsPage() {
                 <VaultDialog
                     title="New vault"
                     submitLabel="Create"
-                    submit={(display_name) => answer(api.POST('/v1/vaults', { body: { display_name } }))}
+                    submit={(display_name) =>
+                        answer(api.POST('/v1/vaults', { body: { space_id: space.id, display_name } }))
+                    }
                     onDone={({ id }) => navigate(`/vaults/${id}`)}
                     onClose={() => setIsCreating(false)}
                 />

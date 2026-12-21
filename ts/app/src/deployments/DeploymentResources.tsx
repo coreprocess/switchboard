@@ -5,6 +5,7 @@ import type { MemoryAccess, Resource } from '@this/switchboard-api/types.ts';
 import { useRef } from 'react';
 import { uploadFile } from '../api.ts';
 import { memoryStoresQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
 import { useIsEditing } from '../ui/Editing.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
@@ -65,7 +66,7 @@ export function DeploymentResources({ value, onChange }: Props) {
     const styles = useStyles();
     const { row, grow, rowCentered } = useLayoutStyles();
     const isEditing = useIsEditing();
-    const stores = useQuery(memoryStoresQuery(true));
+    const stores = useQuery(memoryStoresQuery(useSpace().id, true));
     const isUsed = (id: string) =>
         value.some((resource) => resource.type === 'memory_store' && resource.memory_store_id === id);
     const free = (stores.data ?? []).filter(({ id, archived_at }) => !archived_at && !isUsed(id));

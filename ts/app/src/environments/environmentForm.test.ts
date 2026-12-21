@@ -18,7 +18,7 @@ test('an environment survives the way through the form', () => {
         },
         metadata: { team: 'ops' },
     };
-    const environment: Environment = { ...spec, id: 'env_1', created_at: '', updated_at: '' };
+    const environment: Environment = { ...spec, id: 'env_1', space_id: 'space_1', created_at: '', updated_at: '' };
     expect(toSpec(toForm(environment))).toEqual(spec);
     const open = { ...spec, config: { ...spec.config, networking: { type: 'unrestricted' as const } } };
     expect(toSpec(toForm({ ...environment, ...open }))).toEqual(open);

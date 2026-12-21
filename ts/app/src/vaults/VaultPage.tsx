@@ -8,6 +8,8 @@ import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { credentialsQuery, vaultQuery } from '../queries.ts';
 import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
@@ -23,9 +25,7 @@ import { CredentialDialog } from './CredentialDialog.tsx';
 import { SecretDialog } from './SecretDialog.tsx';
 import { SignInButton } from './SignInButton.tsx';
 import { VaultDialog } from './VaultDialog.tsx';
-import { KINDS } from './words.ts';
-
-const worksWithoutSecret = ({ type }: CredentialAuth) => type === 'github_app' || type === 'azure_identity';
+import { KINDS, worksWithoutSecret } from './words.ts';
 
 function StatusView({ credential }: { credential: Credential }) {
     const { small } = useLayoutStyles();
@@ -76,7 +76,8 @@ type Open = { kind: 'new' } | { kind: 'rename' } | { kind: 'edit' | 'secret'; cr
 
 function Credentials({ vault, onOpen }: { vault: Vault; onOpen: (open: Open) => void }) {
     const { rowCentered } = useLayoutStyles();
-    const canEdit = useIsAdmin() && !vault.archived_at;
+    const canEdit = useCan('configure') && !vault.archived_at;
+    const isAdmin = useIsAdmin();
     const columns: Column<Credential>[] = [
         { label: 'Name', render: ({ display_name }) => <strong>{display_name}</strong> },
         { label: 'Kind', render: ({ auth }) => KINDS[auth.type] },
@@ -102,24 +103,31 @@ function Credentials({ vault, onOpen }: { vault: Vault; onOpen: (open: Open) => 
                                 {status === 'active' ? 'Replace secret' : 'Set secret'}
                             </Button>
                         )}
-                        <Button
-                            size="small"
-                            appearance="subtle"
-                            icon={<EditRegular />}
-                            aria-label={`Change ${name}`}
-                            title={`Change ${name}`}
-                            onClick={() => onOpen({ kind: 'edit', credential })}
-                        />
-                        <ConfirmButton
-                            label="Delete"
-                            isIconOnly
-                            size="small"
-                            appearance="subtle"
-                            icon={<DeleteRegular />}
-                            question={`Delete the credential “${name}”?`}
-                            consequence="Its secret is removed for good. Sessions that use this vault lose access at once."
-                            action={() => answer(api.DELETE('/v1/credentials/{id}', { params: { path: { id } } }))}
-                        />
+                        {/* what lends Switchboard's own standing is changed by admins only */}
+                        {(isAdmin || !worksWithoutSecret(auth)) && (
+                            <>
+                                <Button
+                                    size="small"
+                                    appearance="subtle"
+                                    icon={<EditRegular />}
+                                    aria-label={`Change ${name}`}
+                                    title={`Change ${name}`}
+                                    onClick={() => onOpen({ kind: 'edit', credential })}
+                                />
+                                <ConfirmButton
+                                    label="Delete"
+                                    isIconOnly
+                                    size="small"
+                                    appearance="subtle"
+                                    icon={<DeleteRegular />}
+                                    question={`Delete the credential “${name}”?`}
+                                    consequence="Its secret is removed for good. Sessions that use this vault lose access at once."
+                                    action={() =>
+                                        answer(api.DELETE('/v1/credentials/{id}', { params: { path: { id } } }))
+                                    }
+                                />
+                            </>
+                        )}
                     </div>
                 );
             },
@@ -141,7 +149,7 @@ function Credentials({ vault, onOpen }: { vault: Vault; onOpen: (open: Open) => 
 function VaultView({ vault }: { vault: Vault }) {
     const navigate = useNavigate();
     const notify = useNotify();
-    const canEdit = useIsAdmin() && !vault.archived_at;
+    const canEdit = useCan('configure') && !vault.archived_at;
     const [open, setOpen] = useState<Open>();
     const close = () => setOpen(undefined);
     const params = { path: { id: vault.id } };
@@ -206,5 +214,13 @@ function VaultView({ vault }: { vault: Vault }) {
 
 export function VaultPage() {
     const { id = '' } = useParams();
-    return <Loaded query={useQuery(vaultQuery(id))}>{(vault) => <VaultView key={vault.id} vault={vault} />}</Loaded>;
+    return (
+        <Loaded query={useQuery(vaultQuery(id))}>
+            {(vault) => (
+                <OfSpace spaceId={vault.space_id}>
+                    <VaultView key={vault.id} vault={vault} />
+                </OfSpace>
+            )}
+        </Loaded>
+    );
 }

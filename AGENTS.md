@@ -58,8 +58,10 @@ Switchboard sits between people, agents, the web and MCP servers; none of them i
   `SWITCHBOARD_ADMINS` the same way. Changes to these paths come with cases in `switchboard-teams/src/tests`.
 - No secret enters a sandbox: scripts get placeholders, and only the egress hook puts in the credential, only for its
   own hosts. Switchboard calls MCP servers itself.
-- Every API route belongs to one of the groups in `switchboard-server/src/routes/mod.rs`; the group checks the role. A
-  new route comes with a case in `tests/api/access.rs`.
+- Every API route belongs to one of the groups in `switchboard-server/src/routes/mod.rs`; the group checks the role.
+  A route for users takes `Access` (`switchboard-server/src/access.rs`) and asks it for the right in the workspace
+  its action needs; whoever has no right there gets `404`. Whatever a definition names is of its own workspace. A new
+  route comes with a line in the table of `tests/api/access.rs`.
 - Never log secrets (keys, tokens, credentials) or content (messages, cards, attachments) above `debug`;
   log IDs, sizes and outcomes.
 

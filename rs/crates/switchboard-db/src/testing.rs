@@ -40,6 +40,25 @@ impl TestDb {
         Self { db, url, name }
     }
 
+    /// The workspace every database starts with.
+    pub async fn space(&self) -> String {
+        let spaces = self.db.spaces().await.expect("the workspaces");
+        spaces.first().expect("the first workspace").id.clone()
+    }
+
+    /// Lets the first workspace's agents and credentials name these MCP servers, too.
+    pub async fn allow_servers(&self, servers: &[&str]) {
+        let spaces = self.db.spaces().await.expect("the workspaces");
+        let space = spaces.first().expect("the first workspace");
+        let mut spec = space.spec.clone();
+        spec.mcp_servers
+            .extend(servers.iter().map(|&server| server.to_owned()));
+        self.db
+            .update_space(&space.id, &spec)
+            .await
+            .expect("the workspace is saved");
+    }
+
     pub fn cipher() -> Cipher {
         Cipher::from_base64(TEST_KEY).expect("a valid key")
     }

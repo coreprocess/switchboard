@@ -44,6 +44,20 @@ impl ContentBlock {
         Self::Text { text: text.into() }
     }
 
+    /// The stored file the block shows, if it shows one.
+    pub fn file_id(&self) -> Option<&str> {
+        match self {
+            Self::Image {
+                source: Source::File { file_id },
+            }
+            | Self::Document {
+                source: Source::File { file_id },
+                ..
+            } => Some(file_id),
+            _ => None,
+        }
+    }
+
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text { text } => Some(text),

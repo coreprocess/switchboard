@@ -2,6 +2,7 @@ import { makeStyles, Subtitle2 } from '@fluentui/react-components';
 import { useQuery } from '@tanstack/react-query';
 import type { AgentSpec } from '@this/switchboard-api/types.ts';
 import { agentsQuery, skillsQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import { DiffView } from '../ui/DiffView.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { changedParts, PART_NAMES, type Part, partText } from './agentParts.ts';
@@ -14,8 +15,9 @@ type Props = { before: AgentSpec; after: AgentSpec /** Only these; all that chan
 export function AgentComparison({ before, after, parts = changedParts(before, after) }: Props) {
     const styles = useStyles();
     const { quiet } = useLayoutStyles();
-    const skills = useQuery(skillsQuery).data ?? [];
-    const agents = useQuery(agentsQuery(true)).data ?? [];
+    const space = useSpace();
+    const skills = useQuery(skillsQuery(space.id)).data ?? [];
+    const agents = useQuery(agentsQuery(space.id, true)).data ?? [];
     const names = new Map([...skills, ...agents].map(({ id, name }) => [id, name]));
     if (parts.length === 0) {
         return <p className={quiet}>Both are the same.</p>;

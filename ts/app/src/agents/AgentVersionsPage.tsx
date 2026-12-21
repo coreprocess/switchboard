@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import type { Agent } from '@this/switchboard-api/types.ts';
 import { useParams, useSearchParams } from 'react-router';
 import { agentVersionsQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { type Column, DataTable } from '../ui/DataTable.tsx';
 import { ChoiceField } from '../ui/fields.tsx';
@@ -21,7 +22,7 @@ import { updateAgent } from './saveAgent.ts';
 /** The versions of an agent, newest first, and what changed between two of them. */
 function Versions({ versions, latest }: { versions: Agent[]; latest: Agent }) {
     const { row, small } = useLayoutStyles();
-    const canRestore = useIsAdmin() && !latest.archived_at;
+    const canRestore = useCan('configure') && !latest.archived_at;
     const notify = useNotify();
     const [params, setParams] = useSearchParams();
     const find = (name: string, fallback: Agent) =>
@@ -118,9 +119,14 @@ export function AgentVersionsPage() {
                 const latest = versions[0];
                 return (
                     latest && (
-                        <Page title={`Versions of ${latest.name}`} parent={{ label: latest.name, to: `/agents/${id}` }}>
-                            <Versions versions={versions} latest={latest} />
-                        </Page>
+                        <OfSpace spaceId={latest.space_id}>
+                            <Page
+                                title={`Versions of ${latest.name}`}
+                                parent={{ label: latest.name, to: `/agents/${id}` }}
+                            >
+                                <Versions versions={versions} latest={latest} />
+                            </Page>
+                        </OfSpace>
                     )
                 );
             }}

@@ -14,11 +14,21 @@ use utoipa::{IntoParams, ToSchema};
 use super::{Archived, DONE, List};
 use crate::{
     AppState,
+    access::{Access, CONFIGURE, READ},
     error::{ApiResult, Body, Failures, Ids, Params},
-    identity::Identity,
 };
 
+const CHANGING: &str = "changing memory stores";
+
 const MAX_VERSIONS: i64 = 100;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemoryStoreCreate {
+    /// The workspace the store belongs to.
+    pub space_id: String,
+    #[serde(flatten)]
+    pub spec: MemoryStoreSpec,
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct MemoryStoreSpec {
@@ -58,21 +68,29 @@ pub struct Deletion {
     params(Archived), responses((status = 200, body = List<MemoryStore>), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Params(query): Params<Archived>,
 ) -> ApiResult<Json<List<MemoryStore>>> {
-    let data = state.db.memory_stores(query.include_archived).await?;
+    let stores = state.db.memory_stores(query.include_archived).await?;
+    let data = access.only(stores, READ, query.space_id.as_deref());
     Ok(Json(List { data }))
 }
 
 #[utoipa::path(post, path = "/v1/memory_stores", tag = "memory", operation_id = "create_memory_store",
-    request_body = MemoryStoreSpec, responses((status = 201, body = MemoryStore), Failures))]
+    request_body = MemoryStoreCreate, responses((status = 201, body = MemoryStore), Failures))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
-    Body(spec): Body<MemoryStoreSpec>,
+    access: Access,
+    Body(new): Body<MemoryStoreCreate>,
 ) -> ApiResult<(StatusCode, Json<MemoryStore>)> {
+    access.require(&new.space_id, CONFIGURE, "the workspace", CHANGING)?;
     let store = state
         .db
-        .create_memory_store(&spec.name, spec.description.as_deref())
+        .create_memory_store(
+            &new.space_id,
+            &new.spec.name,
+            new.spec.description.as_deref(),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(store)))
 }
@@ -81,9 +99,10 @@ pub async fn create(
     params(("id" = String, Path)), responses((status = 200, body = MemoryStore), Failures))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<Json<MemoryStore>> {
-    Ok(Json(store(&state, &id).await?))
+    Ok(Json(readable(&state, &access, &id).await?))
 }
 
 #[utoipa::path(put, path = "/v1/memory_stores/{id}", tag = "memory", operation_id = "update_memory_store",
@@ -91,9 +110,11 @@ pub async fn get(
     responses((status = 200, body = MemoryStore), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Body(spec): Body<MemoryStoreSpec>,
 ) -> ApiResult<Json<MemoryStore>> {
+    changeable(&state, &access, &id).await?;
     let store = state
         .db
         .update_memory_store(&id, &spec.name, spec.description.as_deref())
@@ -105,8 +126,10 @@ pub async fn update(
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn archive(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
+    changeable(&state, &access, &id).await?;
     state.db.archive_memory_store(&id).await?;
     Ok(DONE)
 }
@@ -116,8 +139,10 @@ pub async fn archive(
     params(("id" = String, Path)), responses((status = 200, body = List<Memory>), Failures))]
 pub async fn memories(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<Json<List<Memory>>> {
+    readable(&state, &access, &id).await?;
     let data = state.db.memories(&id, false).await?;
     Ok(Json(List { data }))
 }
@@ -127,11 +152,12 @@ pub async fn memories(
     params(("id" = String, Path), File), responses((status = 200, body = Memory), Failures))]
 pub async fn memory(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Params(file): Params<File>,
 ) -> ApiResult<Json<Memory>> {
-    let memory = state.db.memory(&id, &file.path).await?;
-    Ok(Json(memory.ok_or_else(|| Error::not_found("the memory"))?))
+    readable(&state, &access, &id).await?;
+    Ok(Json(file_of(&state, &id, &file.path).await?))
 }
 
 #[utoipa::path(put, path = "/v1/memory_stores/{id}/memory", tag = "memory", operation_id = "write_memory",
@@ -139,37 +165,42 @@ pub async fn memory(
     responses((status = 200, body = Memory), Failures))]
 pub async fn write(
     State(state): State<Arc<AppState>>,
-    identity: Identity,
+    access: Access,
     Ids(id): Ids<String>,
     Params(file): Params<File>,
     Body(input): Body<MemoryContent>,
 ) -> ApiResult<Json<Memory>> {
-    if store(&state, &id).await?.archived_at.is_some() {
+    if changeable(&state, &access, &id)
+        .await?
+        .archived_at
+        .is_some()
+    {
         return Err(Error::conflict("the memory store is archived").into());
     }
     let expected = expected(input.expected_sha256.as_deref());
     let actor = MemoryActor::Person {
-        name: identity.name,
+        name: access.identity.name,
     };
     let written = state
         .db
         .write_memory(&id, &file.path, &input.content, expected, &actor)
         .await?;
     refuse_change(&written)?;
-    memory(State(state), Ids(id), Params(file)).await
+    Ok(Json(file_of(&state, &id, &file.path).await?))
 }
 
 #[utoipa::path(delete, path = "/v1/memory_stores/{id}/memory", tag = "memory", operation_id = "delete_memory",
     params(("id" = String, Path), Deletion), responses((status = 204), Failures))]
 pub async fn delete(
     State(state): State<Arc<AppState>>,
-    identity: Identity,
+    access: Access,
     Ids(id): Ids<String>,
     Params(deletion): Params<Deletion>,
 ) -> ApiResult<StatusCode> {
+    changeable(&state, &access, &id).await?;
     let expected = expected(deletion.expected_sha256.as_deref());
     let actor = MemoryActor::Person {
-        name: identity.name,
+        name: access.identity.name,
     };
     let deleted = state
         .db
@@ -185,9 +216,11 @@ pub async fn delete(
     responses((status = 200, body = List<MemoryVersion>), Failures))]
 pub async fn versions(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Params(file): Params<File>,
 ) -> ApiResult<Json<List<MemoryVersion>>> {
+    readable(&state, &access, &id).await?;
     let data = state
         .db
         .memory_versions(&id, &file.path, MAX_VERSIONS)
@@ -195,12 +228,23 @@ pub async fn versions(
     Ok(Json(List { data }))
 }
 
-async fn store(state: &AppState, id: &str) -> Result<MemoryStore, Error> {
-    state
-        .db
-        .memory_store(id)
-        .await?
-        .ok_or_else(|| Error::not_found("the memory store"))
+const WHAT: &str = "the memory store";
+
+/// The store, for who may read what the workspace's agents remember.
+async fn readable(state: &AppState, access: &Access, id: &str) -> ApiResult<MemoryStore> {
+    let store = state.db.memory_store(id).await?;
+    access.check(store, READ, WHAT, "reading memory stores")
+}
+
+/// The store, for who may configure its workspace.
+async fn changeable(state: &AppState, access: &Access, id: &str) -> ApiResult<MemoryStore> {
+    let store = state.db.memory_store(id).await?;
+    access.check(store, CONFIGURE, WHAT, CHANGING)
+}
+
+async fn file_of(state: &AppState, store_id: &str, path: &str) -> Result<Memory, Error> {
+    let memory = state.db.memory(store_id, path).await?;
+    memory.ok_or_else(|| Error::not_found("the memory"))
 }
 
 fn expected(hash: Option<&str>) -> Expected<'_> {

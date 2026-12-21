@@ -34,8 +34,8 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use switchboard_core::{Error, id::random_token};
-use switchboard_db::mcp_sign_ins::{ACCESS_LIFETIME, CodeBinding, Person, Tokens};
+use switchboard_core::{Error, id::random_token, space::Person};
+use switchboard_db::mcp_sign_ins::{ACCESS_LIFETIME, CodeBinding, Tokens};
 use tower_http::set_header::SetResponseHeaderLayer;
 use url::Url;
 
@@ -405,6 +405,8 @@ async fn sign_in(state: &AppState, query: FromEntra, attempt: &Attempt) -> Oauth
         redirect_uri: &attempt.redirect_uri,
         challenge: &attempt.challenge,
     };
+    // from now on an admin can give them rights in a workspace
+    state.db.see_person(&person).await?;
     let code = state
         .db
         .start_mcp_sign_in(&person, &signed_in.refresh_token, binding)

@@ -1,8 +1,9 @@
 //! Sign-ins of MCP clients: what works once, and what ends a sign-in.
 
+use switchboard_core::space::Person;
 use switchboard_db::{
     Db,
-    mcp_sign_ins::{CodeBinding, Person, Tokens},
+    mcp_sign_ins::{CodeBinding, Tokens},
     testing::TestDb,
 };
 

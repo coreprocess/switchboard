@@ -16,7 +16,8 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { agentQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
 import { downloadText } from '../ui/download.ts';
@@ -35,7 +36,7 @@ function exportAgent(agent: Agent) {
 
 function AgentActions({ agent, onImport }: { agent: Agent; onImport: () => void }) {
     const navigate = useNavigate();
-    const canEdit = useIsAdmin() && !agent.archived_at;
+    const canEdit = useCan('configure') && !agent.archived_at;
     return (
         <>
             <Button icon={<HistoryRegular />} onClick={() => navigate(`/agents/${agent.id}/versions`)}>
@@ -107,5 +108,13 @@ function AgentView({ agent }: { agent: Agent }) {
 
 export function AgentPage() {
     const { id = '' } = useParams();
-    return <Loaded query={useQuery(agentQuery(id))}>{(agent) => <AgentView key={agent.id} agent={agent} />}</Loaded>;
+    return (
+        <Loaded query={useQuery(agentQuery(id))}>
+            {(agent) => (
+                <OfSpace spaceId={agent.space_id}>
+                    <AgentView key={agent.id} agent={agent} />
+                </OfSpace>
+            )}
+        </Loaded>
+    );
 }

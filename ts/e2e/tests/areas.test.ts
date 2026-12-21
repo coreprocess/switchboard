@@ -1,7 +1,17 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
-const AREAS = ['Sessions', 'Agents', 'Deployments', 'Environments', 'Vaults', 'Memory', 'Skills', 'Models'];
+const AREAS = [
+    'Sessions',
+    'Agents',
+    'Deployments',
+    'Environments',
+    'Vaults',
+    'Memory',
+    'Skills',
+    'Models',
+    'Workspaces',
+];
 const FORMS = ['/agents/new', '/deployments/new', '/environments/new'];
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -24,6 +34,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
                 await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
                 expect(await violations(page), path).toEqual([]);
             }
+            await page.goto('/workspaces');
+            await page.getByRole('table', { name: 'Workspaces' }).getByRole('link').first().click();
+            await expect(page.getByRole('region', { name: 'Members' })).toBeVisible();
+            await expect(page.getByText('Loading', { exact: true })).toBeHidden();
+            expect(await violations(page), 'a workspace').toEqual([]);
         });
     });
 }

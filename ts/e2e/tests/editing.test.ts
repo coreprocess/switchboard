@@ -13,6 +13,12 @@ async function send(page: Page, method: 'GET' | 'POST' | 'PUT', path: string, da
     return response.status() === 204 ? undefined : response.json();
 }
 
+/** Makes something in the first workspace. */
+async function create(page: Page, path: string, data: object) {
+    const spaces = await send(page, 'GET', '/spaces');
+    return send(page, 'POST', path, { ...data, space_id: spaces.data[0].id });
+}
+
 /** Types into the field after its earlier text was sent, and before the server's answer arrives. */
 async function typeWhileSaving(page: Page, input: Locator, save: string) {
     const held = Promise.withResolvers<void>();
@@ -35,7 +41,7 @@ async function typeWhileSaving(page: Page, input: Locator, save: string) {
 }
 
 test('what is typed into an agent while it is saved stays', async ({ page }) => {
-    const agent = await send(page, 'POST', '/agents', { name: uniqueName(), model: { id: 'any' } });
+    const agent = await create(page, '/agents', { name: uniqueName(), model: { id: 'any' } });
     await page.goto(`/agents/${agent.id}`);
     await typeWhileSaving(page, field(page, 'Description'), 'Save as new version');
     await expect
@@ -48,7 +54,7 @@ test('what is typed into an agent while it is saved stays', async ({ page }) => 
 });
 
 test('what is typed into a memory file while it is saved stays', async ({ page }) => {
-    const store = await send(page, 'POST', '/memory_stores', { name: uniqueName() });
+    const store = await create(page, '/memory_stores', { name: uniqueName() });
     const file = `/memory_stores/${store.id}/memory?path=notes.md`;
     await send(page, 'PUT', file, { content: 'old' });
     await page.goto(`/memory/${store.id}?path=notes.md`);
@@ -84,11 +90,11 @@ async function changeTogether(page: Page, path: string) {
 
 test('two people change an environment and a deployment at the same time', async ({ page }) => {
     const name = uniqueName();
-    const agent = await send(page, 'POST', '/agents', { name, model: { id: 'any' } });
+    const agent = await create(page, '/agents', { name, model: { id: 'any' } });
     const config = { networking: { type: 'unrestricted' } };
-    const environment = await send(page, 'POST', '/environments', { name, config });
+    const environment = await create(page, '/environments', { name, config });
     const spec = { name, agent: { id: agent.id }, environment_id: environment.id };
-    const deployment = await send(page, 'POST', '/deployments', spec);
+    const deployment = await create(page, '/deployments', spec);
     const paths = [`/deployments/${deployment.id}`, `/environments/${environment.id}`];
     for (const path of paths) {
         await changeTogether(page, path);

@@ -105,13 +105,7 @@ impl Db {
         secret: Option<&Secret>,
     ) -> Result<Credential> {
         auth.validate()?;
-        if self
-            .vault(vault_id)
-            .await?
-            .is_none_or(|vault| vault.archived_at.is_some())
-        {
-            return Err(Error::not_found("the vault"));
-        }
+        self.check_server(vault_id, auth).await?;
         let id = new_id(Kind::Credential);
         let sealed = secret
             .map(|secret| self.cipher.seal(&id, secret))
@@ -159,6 +153,7 @@ impl Db {
                 "a credential keeps its kind and its server; create a new one",
             ));
         }
+        self.check_server(&current.vault_id, auth).await?;
         let row: Row = sqlx::query_as(
             "update credentials set display_name = $2, auth = $3, updated_at = now() where id = $1 returning *",
         )
@@ -169,6 +164,19 @@ impl Db {
         .await
         .map_err(db_error("a credential"))?;
         Ok(row.into_credential())
+    }
+
+    /// The vault must take credentials, and its workspace must allow the server the credential is for.
+    async fn check_server(&self, vault_id: &str, auth: &CredentialAuth) -> Result<()> {
+        let vault = self.vault(vault_id).await?;
+        let vault = vault
+            .filter(|vault| vault.archived_at.is_none())
+            .ok_or_else(|| Error::not_found("the vault"))?;
+        let Some(server) = auth.mcp_server_url() else {
+            return Ok(());
+        };
+        let space = self.space_for(&vault.space_id).await?;
+        space.spec.check_server(server)
     }
 
     pub async fn delete_credential(&self, id: &str) -> Result<()> {

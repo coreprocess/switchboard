@@ -19,8 +19,10 @@ export async function uploadFile(file: File): Promise<string> {
     return id;
 }
 
-export async function fileContent(id: string): Promise<Blob> {
-    const response = await fetchRaw(options, `/v1/files/${encodeURIComponent(id)}/content`);
+/** A file is read through a session that knows it. */
+export async function fileContent(sessionId: string, id: string): Promise<Blob> {
+    const path = `/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(id)}/content`;
+    const response = await fetchRaw(options, path);
     return response.blob();
 }
 

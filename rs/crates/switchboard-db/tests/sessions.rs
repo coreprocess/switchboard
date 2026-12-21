@@ -35,8 +35,10 @@ async fn session(db: &Db, first: &str) -> String {
 async fn session_with_id(db: &Db, id: Option<String>, first: &str) -> String {
     let agent: SessionAgent =
         serde_json::from_value(json!({"name": "ops", "model": {"id": "m"}})).expect("an agent");
+    let spaces = db.spaces().await.expect("the workspaces");
     let record = SessionRecord {
         id,
+        space_id: spaces[0].id.clone(),
         title: None,
         agent,
         deployment_id: None,
@@ -55,6 +57,7 @@ async fn session_with_id(db: &Db, id: Option<String>, first: &str) -> String {
             vec![ContentBlock::text(first)]
         },
         uploads: Vec::new(),
+        sender: None,
     };
     db.create_session(&record).await.expect("a session").id
 }
@@ -391,7 +394,7 @@ async fn uploads_belong_to_one_session_and_follow_its_sandbox() {
     let (one, other) = (session(db, "").await, session(db, "").await);
     let send = |id: String| {
         let ids = ids.clone();
-        async move { db.send_with_uploads(&id, vec![message("Look")], &ids).await }
+        async move { db.send_from(&id, None, vec![message("Look")], &ids).await }
     };
     send(one.clone()).await.expect("sent");
     send(one.clone()).await.expect("the session has it already");
@@ -405,7 +408,7 @@ async fn uploads_belong_to_one_session_and_follow_its_sandbox() {
     assert!(missing("first").await.is_empty());
     assert_eq!(missing("second").await.len(), 1, "a new sandbox is empty");
 
-    let attachment = db.put_file("b.csv", "text/csv", b"1").await;
+    let attachment = db.put_file("b.csv", "text/csv", b"1", None).await;
     let attachment = vec![attachment.expect("stored")];
     assert!(db.uploads(&attachment).await.is_err(), "not an upload");
     db.delete_session(&one).await.expect("deleted");

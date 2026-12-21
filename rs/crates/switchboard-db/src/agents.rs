@@ -3,7 +3,7 @@
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
     Error, Result,
-    agent::{Agent, AgentSpec},
+    agent::{Agent, AgentRef, AgentSpec, SkillRef},
     id::{Kind, new_id},
 };
 use time::OffsetDateTime;
@@ -13,6 +13,7 @@ use crate::{Db, db_error};
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     version: i32,
     spec: Json<AgentSpec>,
     created_at: OffsetDateTime,
@@ -24,6 +25,7 @@ impl From<Row> for Agent {
     fn from(row: Row) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             version: row.version,
             spec: row.spec.0,
             created_at: row.created_at.into(),
@@ -34,7 +36,7 @@ impl From<Row> for Agent {
 }
 
 const SELECT: &str =
-    "select a.id, v.version, v.spec, a.created_at, v.created_at as updated_at, a.archived_at
+    "select a.id, a.space_id, v.version, v.spec, a.created_at, v.created_at as updated_at, a.archived_at
     from agents a join agent_versions v on v.agent_id = a.id";
 
 /// The versions of agents new sessions can get: the latest ones, and those a deployment or another agent names.
@@ -92,17 +94,20 @@ impl Db {
         Ok(rows.into_iter().map(Agent::from).collect())
     }
 
-    /// Creates an agent.
-    pub async fn create_agent(&self, spec: &AgentSpec) -> Result<Agent> {
-        spec.validate()?;
+    /// Creates an agent in a workspace.
+    pub async fn create_agent(&self, space_id: &str, spec: &AgentSpec) -> Result<Agent> {
+        self.check_agent(space_id, spec).await?;
         let id = new_id(Kind::Agent);
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        sqlx::query("insert into agents (id, name, latest_version) values ($1, $2, 1)")
-            .bind(&id)
-            .bind(&spec.name)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error("an agent"))?;
+        sqlx::query(
+            "insert into agents (id, space_id, name, latest_version) values ($1, $2, $3, 1)",
+        )
+        .bind(&id)
+        .bind(space_id)
+        .bind(&spec.name)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error("an agent"))?;
         sqlx::query("insert into agent_versions (agent_id, version, spec) values ($1, 1, $2)")
             .bind(&id)
             .bind(Json(spec))
@@ -118,7 +123,10 @@ impl Db {
     /// Saves a new version of the agent, if `based_on` is still its newest one. An unchanged definition saves
     /// nothing.
     pub async fn update_agent(&self, id: &str, based_on: i32, spec: &AgentSpec) -> Result<Agent> {
-        spec.validate()?;
+        let Some(agent) = self.agent(id, None).await? else {
+            return Err(Error::not_found("the agent"));
+        };
+        self.check_agent(&agent.space_id, spec).await?;
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         let latest: Option<(i32, Json<AgentSpec>, Option<OffsetDateTime>)> = sqlx::query_as(
             "select a.latest_version, v.spec, a.archived_at from agents a
@@ -160,6 +168,33 @@ impl Db {
         self.agent(id, None)
             .await?
             .ok_or_else(|| Error::not_found("the agent"))
+    }
+
+    /// What can be told about an agent before it is saved: its own rules, that its workspace allows its MCP servers,
+    /// and that its skills and subagents are of the same workspace.
+    async fn check_agent(&self, space_id: &str, spec: &AgentSpec) -> Result<()> {
+        spec.validate()?;
+        let space = self.space_for(space_id).await?;
+        for server in &spec.mcp_servers {
+            space.spec.check_server(&server.url)?;
+        }
+        for SkillRef { skill_id, .. } in &spec.skills {
+            let skill = self.skill(skill_id).await?;
+            if skill.is_none_or(|skill| skill.space_id != space_id) {
+                return Err(Error::invalid(format!(
+                    "skills: there is no skill {skill_id}"
+                )));
+            }
+        }
+        for AgentRef { id, version } in &spec.multiagent.subagents {
+            let subagent = self.agent(id, *version).await?;
+            if subagent.is_none_or(|subagent| subagent.space_id != space_id) {
+                return Err(Error::invalid(format!(
+                    "multiagent.subagents: there is no agent {id} (or version)"
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub async fn archive_agent(&self, id: &str) -> Result<()> {

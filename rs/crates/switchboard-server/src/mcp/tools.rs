@@ -11,6 +11,8 @@ use switchboard_core::{
     deployment::Deployment,
     event::IncomingEvent,
     service::SessionService,
+    session::Session,
+    space::Right,
     text::{clip, neutralise_json},
 };
 use switchboard_db::sessions::SessionFilter;
@@ -21,7 +23,8 @@ use super::{
 };
 use crate::{
     AppState,
-    error::{ApiError, ApiResult},
+    access::Access,
+    error::{ApiError, ApiResult, ErrorKind},
     identity::Identity,
     routes::{
         files::MAX_FILE_BYTES,
@@ -223,7 +226,10 @@ pub async fn call(
     tool: Tool,
     arguments: Value,
 ) -> ApiResult<Vec<String>> {
-    let result = carry_out(state, identity, tool, arguments).await;
+    let result = match Access::of(state, identity.clone()).await {
+        Ok(access) => carry_out(state, &access, tool, arguments).await,
+        Err(error) => Err(error),
+    };
     let error = result.as_ref().err().map(ApiError::kind);
     tracing::info!(
         ?tool,
@@ -236,18 +242,24 @@ pub async fn call(
 
 async fn carry_out(
     state: &AppState,
-    identity: &Identity,
+    access: &Access,
     tool: Tool,
     arguments: Value,
 ) -> ApiResult<Vec<String>> {
     match tool {
         Tool::ListAgents => {
             let NoInput {} = read(arguments)?;
-            Ok(vec![pretty(&agents(state).await?)])
+            Ok(vec![pretty(&agents(state, access).await?)])
         }
         Tool::CreateUpload => {
             let NoInput {} = read(arguments)?;
-            let url = transfers::upload_url(state, identity)?;
+            if !access.has_anywhere(&[Right::Run]) {
+                return Err(ApiError::new(
+                    ErrorKind::PermissionError,
+                    "You have no workspace to start agents in.",
+                ));
+            }
+            let url = transfers::upload_url(state, &access.identity)?;
             Ok(vec![pretty(&json!({
                 "upload_url": url,
                 "how": format!("curl --fail-with-body -T <file> '{url}'"),
@@ -258,7 +270,7 @@ async fn carry_out(
         Tool::StartConversation => {
             let input: StartInput = read(arguments)?;
             let content = message(&input.message)?;
-            let deployment = find_agent(state, &input.agent).await?;
+            let deployment = find_agent(state, access, &input.agent).await?;
             if !input.files.is_empty() {
                 let AgentRef { id, version } = &deployment.spec.agent;
                 let agent = state.engine.agent(id, *version).await?;
@@ -275,52 +287,76 @@ async fn carry_out(
                 content,
             };
             let uploads = uploads(state, input.files).await?;
-            let session = start(state, identity.clone(), from, uploads).await?;
+            let session = start(state, access, from, uploads).await?;
             conversation::follow(state, &session.id, None, wait(input.wait_seconds)).await
         }
         Tool::SendMessage => {
             let input: SendInput = read(arguments)?;
             let content = message(&input.message)?;
             let id = &input.conversation_id;
+            let session = conversation(state, access, id, Use::Write).await?;
             if !input.files.is_empty() {
-                let session = state.db.session(id).await?;
-                check_sandbox(
-                    &session
-                        .ok_or_else(|| Error::not_found("the conversation"))?
-                        .agent
-                        .tools,
-                )?;
+                check_sandbox(&session.agent.tools)?;
             }
             let uploads = uploads(state, input.files).await?;
             let mut content = from_person(content);
             content.extend(uploads.notice);
             let message = IncomingEvent::Message { content };
+            let sender = access.person();
             state
                 .db
-                .send_with_uploads(id, vec![message], &uploads.ids)
+                .send_from(id, Some(&sender), vec![message], &uploads.ids)
                 .await?;
             conversation::follow(state, id, None, wait(input.wait_seconds)).await
         }
         Tool::WaitForReply => {
             let input: WaitInput = read(arguments)?;
             let limit = wait(input.wait_seconds);
-            conversation::follow(state, &input.conversation_id, input.after, limit).await
+            let id = &input.conversation_id;
+            conversation(state, access, id, Use::Read).await?;
+            conversation::follow(state, id, input.after, limit).await
         }
         Tool::ListConversations => {
             let input: ListInput = read(arguments)?;
             let limit = input.limit.unwrap_or(LIST_LENGTH).clamp(1, MAX_LIST_LENGTH);
-            Ok(vec![pretty(&conversations(state, identity, limit).await?)])
+            Ok(vec![pretty(&conversations(state, access, limit).await?)])
         }
         Tool::Interrupt => {
             let input: InterruptInput = read(arguments)?;
             let id = &input.conversation_id;
+            conversation(state, access, id, Use::Write).await?;
+            let sender = access.person();
             state
-                .engine
-                .send(id, vec![IncomingEvent::Interrupt {}])
+                .db
+                .send_from(id, Some(&sender), vec![IncomingEvent::Interrupt {}], &[])
                 .await?;
             conversation::follow(state, id, None, INTERRUPT_WAIT).await
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Use {
+    Read,
+    Write,
+}
+
+/// The conversation, for who may use it this way: the rules are those of the API's sessions.
+async fn conversation(
+    state: &AppState,
+    access: &Access,
+    id: &str,
+    wanted: Use,
+) -> ApiResult<Session> {
+    let found = state.db.session(id).await?;
+    let checked = match wanted {
+        Use::Read => access.readable(found),
+        Use::Write => access.continuable(found),
+    };
+    checked.map_err(|error| match error.kind() {
+        ErrorKind::NotFoundError => Error::not_found("the conversation").into(),
+        _ => error,
+    })
 }
 
 fn read<T: DeserializeOwned>(arguments: Value) -> ApiResult<T> {
@@ -368,7 +404,13 @@ pub fn pretty(value: &Value) -> String {
     format!("{:#}", neutralise_json(value))
 }
 
-async fn agents(state: &AppState) -> ApiResult<Value> {
+/// The deployments the person may start sessions from, sorted by name.
+async fn startable(state: &AppState, access: &Access) -> ApiResult<Vec<Deployment>> {
+    let deployments = state.engine.deployments().await?;
+    Ok(access.only(deployments, &[Right::Run], None))
+}
+
+async fn agents(state: &AppState, access: &Access) -> ApiResult<Value> {
     // the agents are worth showing without the models
     let models = state.models.list().await.unwrap_or_else(|error| {
         tracing::warn!(%error, "the models could not be listed");
@@ -378,8 +420,18 @@ async fn agents(state: &AppState) -> ApiResult<Value> {
         .into_iter()
         .map(|model| (model.id.clone(), json!(model.processing)))
         .collect();
+    let workspaces: HashMap<String, String> = state
+        .db
+        .spaces()
+        .await?
+        .into_iter()
+        .map(|space| (space.id, space.spec.name))
+        .collect();
     let mut agents = Vec::new();
-    for Deployment { id, spec, .. } in state.engine.deployments().await? {
+    for Deployment {
+        id, space_id, spec, ..
+    } in startable(state, access).await?
+    {
         let agent = state
             .engine
             .agent(&spec.agent.id, spec.agent.version)
@@ -390,6 +442,7 @@ async fn agents(state: &AppState) -> ApiResult<Value> {
         agents.push(json!({
             "id": id,
             "name": spec.name,
+            "workspace": workspaces.get(&space_id),
             "description": description.map(|text| clip(&text, MAX_DESCRIPTION_CHARS)),
             "processing": models.get(&model).map_or_else(|| json!("unknown"), place),
             "model": model,
@@ -408,21 +461,30 @@ fn place(processing: &Value) -> Value {
     }
 }
 
-/// The deployment with this ID or name.
-async fn find_agent(state: &AppState, wanted: &str) -> ApiResult<Deployment> {
+/// The deployment with this ID or name, among those the person may start. A name can stand for one in each
+/// workspace; then only the ID tells them apart.
+async fn find_agent(state: &AppState, access: &Access, wanted: &str) -> ApiResult<Deployment> {
     let name = wanted.trim().to_lowercase();
-    let deployments = state.engine.deployments().await?;
-    let found = deployments
+    let mut matching: Vec<Deployment> = startable(state, access)
+        .await?
         .into_iter()
-        .find(|known| known.id == wanted.trim() || known.spec.name.to_lowercase() == name);
-    Ok(found.ok_or_else(|| {
+        .filter(|known| known.id == wanted.trim() || known.spec.name.to_lowercase() == name)
+        .collect();
+    if matching.len() > 1 {
+        return Err(ApiError::invalid(
+            "agent: several workspaces have an agent with this name; use its ID (list_agents lists them)",
+        ));
+    }
+    Ok(matching.pop().ok_or_else(|| {
         Error::not_found("an agent with this ID or name (list_agents lists them)")
     })?)
 }
 
-async fn conversations(state: &AppState, identity: &Identity, limit: i64) -> ApiResult<Value> {
+/// The person's own conversations, where they may still run agents.
+async fn conversations(state: &AppState, access: &Access, limit: i64) -> ApiResult<Value> {
     let filter = SessionFilter {
-        created_by_id: Some(identity.id.clone()),
+        visible: access.visible_sessions(),
+        created_by_id: Some(access.identity.id.clone()),
         limit,
         ..SessionFilter::default()
     };

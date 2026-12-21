@@ -4,17 +4,27 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
-use switchboard_core::{
-    Error,
-    agent::{Agent, AgentSpec},
-};
+use switchboard_core::agent::{Agent, AgentSpec};
 use utoipa::{IntoParams, ToSchema};
 
 use super::{Archived, DONE, List};
 use crate::{
     AppState,
+    access::{Access, CONFIGURE},
     error::{ApiResult, Body, Failures, Ids, Params},
 };
+
+const WHAT: &str = "the agent";
+const READING: &str = "reading agents";
+const CHANGING: &str = "changing agents";
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AgentCreate {
+    /// The workspace the agent belongs to.
+    pub space_id: String,
+    #[serde(flatten)]
+    pub spec: AgentSpec,
+}
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -35,19 +45,23 @@ pub struct AgentUpdate {
     responses((status = 200, body = List<Agent>), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Params(query): Params<Archived>,
 ) -> ApiResult<Json<List<Agent>>> {
-    let data = state.db.agents(query.include_archived).await?;
+    let agents = state.db.agents(query.include_archived).await?;
+    let data = access.only(agents, CONFIGURE, query.space_id.as_deref());
     Ok(Json(List { data }))
 }
 
-#[utoipa::path(post, path = "/v1/agents", tag = "agents", operation_id = "create_agent", request_body = AgentSpec,
+#[utoipa::path(post, path = "/v1/agents", tag = "agents", operation_id = "create_agent", request_body = AgentCreate,
     responses((status = 201, body = Agent), Failures))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
-    Body(spec): Body<AgentSpec>,
+    access: Access,
+    Body(new): Body<AgentCreate>,
 ) -> ApiResult<(StatusCode, Json<Agent>)> {
-    let agent = state.db.create_agent(&spec).await?;
+    access.require(&new.space_id, CONFIGURE, "the workspace", CHANGING)?;
+    let agent = state.db.create_agent(&new.space_id, &new.spec).await?;
     Ok((StatusCode::CREATED, Json(agent)))
 }
 
@@ -55,11 +69,12 @@ pub async fn create(
     params(("id" = String, Path), Version), responses((status = 200, body = Agent), Failures))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Params(query): Params<Version>,
 ) -> ApiResult<Json<Agent>> {
     let agent = state.db.agent(&id, query.version).await?;
-    Ok(Json(agent.ok_or_else(|| Error::not_found("the agent"))?))
+    Ok(Json(access.check(agent, CONFIGURE, WHAT, READING)?))
 }
 
 /// All versions, newest first.
@@ -67,8 +82,10 @@ pub async fn get(
     params(("id" = String, Path)), responses((status = 200, body = List<Agent>), Failures))]
 pub async fn versions(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<Json<List<Agent>>> {
+    access.check(state.db.agent(&id, None).await?, CONFIGURE, WHAT, READING)?;
     let data = state.db.agent_versions(&id).await?;
     Ok(Json(List { data }))
 }
@@ -79,9 +96,11 @@ pub async fn versions(
     responses((status = 200, body = Agent), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Body(update): Body<AgentUpdate>,
 ) -> ApiResult<Json<Agent>> {
+    access.check(state.db.agent(&id, None).await?, CONFIGURE, WHAT, CHANGING)?;
     let agent = state
         .db
         .update_agent(&id, update.version, &update.spec)
@@ -93,8 +112,10 @@ pub async fn update(
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn archive(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
+    access.check(state.db.agent(&id, None).await?, CONFIGURE, WHAT, CHANGING)?;
     state.db.archive_agent(&id).await?;
     Ok(DONE)
 }

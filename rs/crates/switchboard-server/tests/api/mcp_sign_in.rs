@@ -275,7 +275,7 @@ async fn a_client_finds_its_way_to_a_conversation() {
         claims["roles"] = json!(["Switchboard.Admin"]);
         claims["oid"] = json!("someone else");
     });
-    stage.server.token = Some(admin);
+    stage.server.token = Some(admin.clone());
     let deployment = stage.server.deploy().await;
     let start =
         json!({"deployment_id": deployment, "content": [{"type": "text", "text": "Theirs"}]});
@@ -292,8 +292,29 @@ async fn a_client_finds_its_way_to_a_conversation() {
     assert_eq!(tokens["token_type"], "Bearer");
     assert_eq!(tokens["expires_in"], 3600);
 
+    // signing in opens no workspace
     stage.server.token = access(&tokens);
     let start = json!({"agent": "echo", "message": "Hello"});
+    let agents = stage.server.tool("list_agents", json!({})).await;
+    assert_eq!(agents.facts["agents"], json!([]));
+    let refused = stage
+        .server
+        .refused_tool("start_conversation", start.clone());
+    let refused = refused.await;
+    assert!(refused.contains("was not found"), "{refused}");
+    let refused = stage.server.refused_tool("create_upload", json!({})).await;
+    assert!(refused.contains("no workspace"), "{refused}");
+    let space = stage.server.space().await;
+    let member = format!("/v1/spaces/{space}/members/person");
+    let run = Some(json!({"run": true}));
+    stage.server.token = Some(admin.clone());
+    stage.server.ok("PUT", &member, run).await;
+    stage.server.token = access(&tokens);
+    let agents = stage.server.tool("list_agents", json!({})).await;
+    let listed = &agents.facts["agents"][0];
+    let known = (&listed["name"], &listed["workspace"]);
+    assert_eq!(known, (&json!("echo"), &json!("Default")));
+
     let answer = stage.server.tool("start_conversation", start).await;
     assert!(answer.words.ends_with("Hello"));
     let id = answer.facts["conversation_id"].as_str().expect("an ID");
@@ -304,10 +325,20 @@ async fn a_client_finds_its_way_to_a_conversation() {
         .clone();
     assert_eq!(mine.len(), 1, "only the person's own");
     assert_eq!(mine[0]["conversation_id"], id);
-    // like the API, which shows people all sessions
+    // like the API: who may run agents reads their own sessions, and those of others with a right of its own
     let wait = json!({"conversation_id": theirs["id"]});
+    let refused = stage.server.refused_tool("wait_for_reply", wait.clone());
+    let refused = refused.await;
+    assert!(refused.contains("do not cover"), "{refused}");
+    let read_all = Some(json!({"run": true, "read_all": true}));
+    stage.server.token = Some(admin);
+    stage.server.ok("PUT", &member, read_all).await;
+    stage.server.token = access(&tokens);
     let read = stage.server.tool("wait_for_reply", wait).await;
     assert!(read.words.ends_with("Theirs"));
+    let write = json!({"conversation_id": theirs["id"], "message": "Mine"});
+    let refused = stage.server.refused_tool("send_message", write).await;
+    assert!(refused.contains("do not cover"), "{refused}");
 
     stage.server.token = Some(stage.entra.token(|_| {}));
     let session = format!("/v1/sessions/{id}");

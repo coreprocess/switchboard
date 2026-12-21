@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ProcessingBadge } from '../models/ProcessingBadge.tsx';
 import { agentsQuery, modelsQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
@@ -17,11 +17,12 @@ import { createAgent } from './saveAgent.ts';
 
 export function AgentsPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
     const { rowCentered, small } = useLayoutStyles();
     const [showsArchived, setShowsArchived] = useState(false);
     const [isImporting, setIsImporting] = useState(false);
-    const agents = useQuery(agentsQuery(showsArchived));
+    const agents = useQuery(agentsQuery(space.id, showsArchived));
     const models = useQuery(modelsQuery).data;
 
     const columns: Column<Agent>[] = [
@@ -62,7 +63,7 @@ export function AgentsPage() {
                 title="Agents"
                 about="What an agent is for, which model it uses and what it can do. Every change is a new version."
                 actions={
-                    isAdmin && (
+                    canConfigure && (
                         <>
                             <Button icon={<ArrowImportRegular />} onClick={() => setIsImporting(true)}>
                                 Import
@@ -85,7 +86,7 @@ export function AgentsPage() {
                 <ImportDialog
                     title="Import an agent"
                     submitLabel="Create agent"
-                    submit={createAgent}
+                    submit={(spec) => createAgent(space.id, spec)}
                     onDone={(agent) => navigate(`/agents/${agent.id}`)}
                     onClose={() => setIsImporting(false)}
                 />

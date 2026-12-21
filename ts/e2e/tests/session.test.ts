@@ -18,7 +18,9 @@ const SESSION = {
 
 test('a session appears as soon as its log can be loaded', async ({ page }) => {
     let isServerBusy = true;
-    await page.route('**/v1/sessions/sesn_example', (route) => route.fulfill({ json: SESSION }));
+    const spaces = await (await page.request.get('/v1/spaces')).json();
+    const session = { ...SESSION, space_id: spaces.data[0].id };
+    await page.route('**/v1/sessions/sesn_example', (route) => route.fulfill({ json: session }));
     await page.route('**/v1/sessions/sesn_example/events?*', (route) =>
         isServerBusy ? route.fulfill({ status: 503 }) : route.fulfill({ json: { data: [] } })
     );

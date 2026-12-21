@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use switchboard_core::{Error, Result, Timestamp, id::random_token};
+use switchboard_core::{Error, Result, Timestamp, id::random_token, space::Person};
 use time::OffsetDateTime;
 
 use crate::Db;
@@ -19,14 +19,6 @@ const REUSE: Duration = Duration::from_secs(60);
 /// 256 bits.
 const TOKEN_CHARS: usize = 43;
 const ID_CHARS: usize = 24;
-
-/// The person a client speaks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Person {
-    /// The Entra object ID.
-    pub id: String,
-    pub name: String,
-}
 
 /// What the client of a code has to present to redeem it.
 #[derive(Debug, Clone, Copy)]

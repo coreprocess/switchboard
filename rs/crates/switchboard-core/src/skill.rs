@@ -11,6 +11,8 @@ const MAX_SKILL_FILES: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Skill {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     /// The name in `SKILL.md`; also the directory name in the sandbox.
     pub name: String,
     pub description: String,

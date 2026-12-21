@@ -1,8 +1,10 @@
 import {
     Badge,
     Button,
+    Dropdown,
     makeStyles,
     mergeClasses,
+    Option,
     OverlayDrawer,
     Spinner,
     Subtitle2,
@@ -13,6 +15,7 @@ import {
     BotRegular,
     BoxRegular,
     BrainCircuitRegular,
+    BuildingMultipleRegular,
     ChatMultipleRegular,
     DatabaseRegular,
     KeyMultipleRegular,
@@ -22,9 +25,14 @@ import {
     RocketRegular,
     SignOutRegular,
 } from '@fluentui/react-icons';
-import { Suspense, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { useQuery } from '@tanstack/react-query';
+import { type ReactElement, Suspense, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { spacesQuery } from '../queries.ts';
 import { usePerson } from '../signin/SignInContext.ts';
+import { type Right, useSpaces } from '../spaces/SpaceContext.ts';
+import { SpaceProvider } from '../spaces/SpaceProvider.tsx';
+import { Loaded } from '../ui/Loaded.tsx';
 
 const NARROW = '@media (max-width: 900px)';
 
@@ -72,6 +80,10 @@ const useStyles = makeStyles({
     main: { flex: 1, minHeight: 0, overflowY: 'auto', outlineStyle: 'none' },
     panel: { height: '100%', display: 'flex', flexDirection: 'column', padding: '16px 12px', boxSizing: 'border-box' },
     brand: { display: 'flex', alignItems: 'center', gap: '8px', padding: '0 8px 16px', margin: 0 },
+    space: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 8px 12px' },
+    spaceLabel: { fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3 },
+    spaceChoice: { minWidth: 0 },
+    spaceName: { fontWeight: tokens.fontWeightSemibold, overflow: 'hidden', textOverflow: 'ellipsis' },
     brandIcon: { color: tokens.colorBrandForeground1, fontSize: '22px' },
     links: { listStyleType: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '2px' },
     link: {
@@ -105,29 +117,92 @@ const useStyles = makeStyles({
     loading: { padding: '48px' },
 });
 
-const AREAS = [
+type Area = { to: string; label: string; icon: ReactElement };
+/** An area of a workspace, for who has one of the rights in it; without `needs`, for every member. */
+type SpaceArea = Area & { needs?: Right[] };
+
+const SPACE_AREAS: SpaceArea[] = [
     { to: '/sessions', label: 'Sessions', icon: <ChatMultipleRegular /> },
-    { to: '/agents', label: 'Agents', icon: <BotRegular /> },
+    { to: '/agents', label: 'Agents', icon: <BotRegular />, needs: ['configure'] },
     { to: '/deployments', label: 'Deployments', icon: <RocketRegular /> },
-    { to: '/environments', label: 'Environments', icon: <BoxRegular /> },
-    { to: '/vaults', label: 'Vaults', icon: <KeyMultipleRegular /> },
-    { to: '/memory', label: 'Memory', icon: <DatabaseRegular /> },
-    { to: '/skills', label: 'Skills', icon: <LightbulbRegular /> },
-    { to: '/models', label: 'Models', icon: <BrainCircuitRegular /> },
+    { to: '/environments', label: 'Environments', icon: <BoxRegular />, needs: ['configure'] },
+    { to: '/vaults', label: 'Vaults', icon: <KeyMultipleRegular />, needs: ['configure'] },
+    { to: '/memory', label: 'Memory', icon: <DatabaseRegular />, needs: ['read_all', 'configure'] },
+    { to: '/skills', label: 'Skills', icon: <LightbulbRegular />, needs: ['configure'] },
 ];
+const MODELS: Area = { to: '/models', label: 'Models', icon: <BrainCircuitRegular /> };
+const WORKSPACES: Area = { to: '/workspaces', label: 'Workspaces', icon: <BuildingMultipleRegular /> };
+
+/** The areas the person has a use for. */
+function useAreas(): Area[] {
+    const { identity } = usePerson();
+    const { current } = useSpaces();
+    const ofSpace = SPACE_AREAS.filter(
+        ({ needs }) => current !== undefined && (needs?.some((right) => current.rights[right]) ?? true)
+    );
+    return [...ofSpace, MODELS, ...(identity.role === 'admin' ? [WORKSPACES] : [])];
+}
+
+/** Says which workspace the pages show, and lets people with several choose. */
+function SpaceChoice({ onNavigate }: { onNavigate?: () => void }) {
+    const styles = useStyles();
+    const navigate = useNavigate();
+    const { pathname } = useLocation();
+    const { spaces, current, select } = useSpaces();
+    if (current === undefined) {
+        return null;
+    }
+    const choose = (id: string) => {
+        select(id);
+        // a page of one thing belongs to the workspace that was left; its list has the same things of the new one
+        const [, area, thing] = pathname.split('/');
+        if (thing !== undefined && SPACE_AREAS.some(({ to }) => to === `/${area}`)) {
+            navigate(`/${area}`);
+        }
+        onNavigate?.();
+    };
+    return (
+        <div className={styles.space}>
+            <span className={styles.spaceLabel} id="space-choice">
+                Workspace
+            </span>
+            {spaces.length === 1 ? (
+                <span className={styles.spaceName} title={current.name}>
+                    {current.name}
+                </span>
+            ) : (
+                <Dropdown
+                    className={styles.spaceChoice}
+                    aria-labelledby="space-choice"
+                    value={current.name}
+                    selectedOptions={[current.id]}
+                    onOptionSelect={(_, data) => data.optionValue !== undefined && choose(data.optionValue)}
+                >
+                    {spaces.map(({ id, name }) => (
+                        <Option key={id} value={id}>
+                            {name}
+                        </Option>
+                    ))}
+                </Dropdown>
+            )}
+        </div>
+    );
+}
 
 function SidePanel({ onNavigate }: { onNavigate?: () => void }) {
     const styles = useStyles();
     const { identity, signIn } = usePerson();
+    const areas = useAreas();
     return (
         <div className={styles.panel}>
             <div className={styles.brand}>
                 <PlugConnectedRegular className={styles.brandIcon} />
                 <Subtitle2>Switchboard</Subtitle2>
             </div>
+            <SpaceChoice onNavigate={onNavigate} />
             <nav aria-label="Areas">
                 <ul className={styles.links}>
-                    {AREAS.map((area) => (
+                    {areas.map((area) => (
                         <li key={area.to}>
                             <NavLink
                                 to={area.to}
@@ -163,7 +238,21 @@ function SidePanel({ onNavigate }: { onNavigate?: () => void }) {
     );
 }
 
+/** Everything behind the sign-in: first of all the workspaces of the person. */
 export function Shell() {
+    const spaces = useQuery(spacesQuery);
+    return (
+        <Loaded query={spaces}>
+            {(all) => (
+                <SpaceProvider spaces={all}>
+                    <Frame />
+                </SpaceProvider>
+            )}
+        </Loaded>
+    );
+}
+
+function Frame() {
     const styles = useStyles();
     const { signIn } = usePerson();
     const { pathname } = useLocation();

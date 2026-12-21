@@ -145,6 +145,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * The deployments of the person's workspaces. Vaults, resources and metadata are left out for people who may not
+         *     configure the workspace.
+         */
         get: operations["list_deployments"];
         put?: never;
         post: operations["create_deployment"];
@@ -196,6 +200,7 @@ export interface paths {
         };
         get: operations["list_environments"];
         put?: never;
+        /** Only admins save an environment whose network is unrestricted. */
         post: operations["create_environment"];
         delete?: never;
         options?: never;
@@ -211,7 +216,10 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_environment"];
-        /** Replaces everything that can be configured. Sessions that exist keep what they started with. */
+        /**
+         * Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save
+         *     an environment whose network is unrestricted.
+         */
         put: operations["update_environment"];
         post?: never;
         delete?: never;
@@ -245,24 +253,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stores the request's body; its `Content-Type` is the file's. */
+        /**
+         * Stores the request's body; its `Content-Type` is the file's. For people who may start sessions or configure a
+         *     workspace: nobody else has a use for a file.
+         */
         post: operations["create_file"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/files/{id}/content": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_file_content"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -276,7 +271,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Who is signed in. */
+        /** Who is signed in. Whoever asks is known from then on: admins can make them a member of a workspace. */
         get: operations["me"];
         put?: never;
         post?: never;
@@ -402,6 +397,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Everyone who signed in at least once, sorted by name. */
+        get: operations["list_people"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sessions": {
         parameters: {
             query?: never;
@@ -409,9 +421,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Sessions, newest first. */
+        /**
+         * The sessions the person may read, newest first: all of the workspaces they have `read_all` in, and their own
+         *     where they have `run`.
+         */
         get: operations["list_sessions"];
         put?: never;
+        /** Starts a session from a deployment; needs `run` in its workspace. */
         post: operations["create_session"];
         delete?: never;
         options?: never;
@@ -426,10 +442,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * A session. The agent's instructions and tools, the vaults and the resources are left out for people who may not
+         *     configure the workspace.
+         */
         get: operations["get_session"];
         put?: never;
         post?: never;
-        /** Deletes a session with its log. */
+        /** Deletes a session with its log; needs `configure` in its workspace. */
         delete: operations["delete_session"];
         options?: never;
         head?: never;
@@ -445,7 +465,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Ends a session for good; its log stays readable. */
+        /** Ends a session for good; its log stays readable. For who may write to the session. */
         post: operations["archive_session"];
         delete?: never;
         options?: never;
@@ -464,8 +484,8 @@ export interface paths {
         get: operations["list_events"];
         put?: never;
         /**
-         * Sends messages, interrupts and answers to a session. Results of custom tools are for admins: they come from the
-         *     integration that added the tools.
+         * Sends messages, interrupts and answers to a session: one's own, or any session of a workspace one has
+         *     `continue_all` in. Results of custom tools are for admins: they come from the integration that added the tools.
          */
         post: operations["send_events"];
         delete?: never;
@@ -486,6 +506,26 @@ export interface paths {
          *     writing. Text is only a preview; the complete message follows as an event.
          */
         get: operations["follow_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sessions/{id}/files/{file_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A file of a session: one that was attached or uploaded to it, that its agent shared, or that is one of its
+         *     resources.
+         */
+        get: operations["get_file_content"];
         put?: never;
         post?: never;
         delete?: never;
@@ -561,6 +601,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/spaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The workspaces the person has a right in; all of them for admins. */
+        get: operations["list_spaces"];
+        put?: never;
+        post: operations["create_space"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes the name and the MCP servers the workspace allows. An agent that names a server which is not allowed
+         *     any more starts no new session.
+         */
+        put: operations["update_space"];
+        post?: never;
+        /** Deletes a workspace that holds no sessions, no skills and nothing that is not archived. */
+        delete: operations["delete_space"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The members of a workspace, sorted by name. Admins are not listed: they need no membership. */
+        get: operations["list_space_members"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}/members/{person_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Makes someone who signed in before a member, or changes what a member may do. */
+        put: operations["set_space_member"];
+        post?: never;
+        /** Takes all rights in the workspace from a person. */
+        delete: operations["remove_space_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/vaults": {
         parameters: {
             query?: never;
@@ -602,7 +715,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Archives the vault and deletes its credentials for good. */
+        /**
+         * Archives the vault and deletes its credentials for good. A vault with a credential only admins change is
+         *     archived by an admin.
+         */
         post: operations["archive_vault"];
         delete?: never;
         options?: never;
@@ -619,7 +735,10 @@ export interface paths {
         };
         get: operations["list_credentials"];
         put?: never;
-        /** Creates a credential without its secret. */
+        /**
+         * Creates a credential without its secret. Only admins create one that uses Switchboard's own identity or a GitHub
+         *     App.
+         */
         post: operations["create_credential"];
         delete?: never;
         options?: never;
@@ -633,12 +752,18 @@ export interface components {
     schemas: {
         Agent: components["schemas"]["AgentSpec"] & {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             /** Format: int32 */
             version: number;
             created_at: components["schemas"]["Timestamp"];
             /** @description When this version was saved. */
             updated_at: components["schemas"]["Timestamp"];
             archived_at?: components["schemas"]["Timestamp"] | null;
+        };
+        AgentCreate: components["schemas"]["AgentSpec"] & {
+            /** @description The workspace the agent belongs to. */
+            space_id: string;
         };
         /** @description Another agent; without a version, the newest one when a session starts. */
         AgentRef: {
@@ -730,9 +855,15 @@ export interface components {
         CredentialStatus: "active" | "needs_attention";
         Deployment: components["schemas"]["DeploymentSpec"] & {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
             archived_at?: components["schemas"]["Timestamp"] | null;
+        };
+        DeploymentCreate: components["schemas"]["DeploymentSpec"] & {
+            /** @description The workspace the deployment belongs to; everything it names must be there, too. */
+            space_id: string;
         };
         DeploymentSpec: {
             name: string;
@@ -764,6 +895,8 @@ export interface components {
         };
         Environment: components["schemas"]["EnvironmentSpec"] & {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
             archived_at?: components["schemas"]["Timestamp"] | null;
@@ -771,6 +904,10 @@ export interface components {
         EnvironmentConfig: {
             packages?: components["schemas"]["Packages"];
             networking: components["schemas"]["Networking"];
+        };
+        EnvironmentCreate: components["schemas"]["EnvironmentSpec"] & {
+            /** @description The workspace the environment belongs to. */
+            space_id: string;
         };
         EnvironmentSpec: {
             name: string;
@@ -945,6 +1082,8 @@ export interface components {
         List_Agent: {
             data: (components["schemas"]["AgentSpec"] & {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 /** Format: int32 */
                 version: number;
                 created_at: components["schemas"]["Timestamp"];
@@ -972,6 +1111,8 @@ export interface components {
         List_Deployment: {
             data: (components["schemas"]["DeploymentSpec"] & {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 created_at: components["schemas"]["Timestamp"];
                 updated_at: components["schemas"]["Timestamp"];
                 archived_at?: components["schemas"]["Timestamp"] | null;
@@ -981,10 +1122,16 @@ export interface components {
         List_Environment: {
             data: (components["schemas"]["EnvironmentSpec"] & {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 created_at: components["schemas"]["Timestamp"];
                 updated_at: components["schemas"]["Timestamp"];
                 archived_at?: components["schemas"]["Timestamp"] | null;
             })[];
+        };
+        /** @description A list without pages. */
+        List_Member: {
+            data: (components["schemas"]["Person"] & components["schemas"]["Rights"])[];
         };
         /** @description A list without pages. */
         List_Memory: {
@@ -1005,6 +1152,8 @@ export interface components {
         List_MemoryStore: {
             data: {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 /** @description Also the directory name in the sandbox: `/mnt/memory/<name>`. */
                 name: string;
                 description?: string | null;
@@ -1048,6 +1197,14 @@ export interface components {
             }[];
         };
         /** @description A list without pages. */
+        List_Person: {
+            data: {
+                /** @description The Entra object ID. */
+                id: string;
+                name: string;
+            }[];
+        };
+        /** @description A list without pages. */
         List_SessionEvent: {
             data: (components["schemas"]["EventBody"] & {
                 id: string;
@@ -1060,12 +1217,15 @@ export interface components {
                 session_thread_id?: string | null;
                 created_at: components["schemas"]["Timestamp"];
                 processed_at?: components["schemas"]["Timestamp"] | null;
+                sent_by?: components["schemas"]["Person"] | null;
             })[];
         };
         /** @description A list without pages. */
         List_Skill: {
             data: {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 /** @description The name in `SKILL.md`; also the directory name in the sandbox. */
                 name: string;
                 description: string;
@@ -1076,9 +1236,17 @@ export interface components {
             }[];
         };
         /** @description A list without pages. */
+        List_SpaceView: {
+            data: (components["schemas"]["Space"] & {
+                rights: components["schemas"]["Rights"];
+            })[];
+        };
+        /** @description A list without pages. */
         List_Vault: {
             data: {
                 id: string;
+                /** @description The workspace it belongs to. */
+                space_id: string;
                 display_name: string;
                 metadata?: {
                     [key: string]: string;
@@ -1092,6 +1260,8 @@ export interface components {
             name: string;
             url: string;
         };
+        /** @description A person with rights in a workspace. */
+        Member: components["schemas"]["Person"] & components["schemas"]["Rights"];
         /** @description One file of a store. */
         Memory: {
             id: string;
@@ -1132,6 +1302,8 @@ export interface components {
         MemoryOperation: "written" | "deleted";
         MemoryStore: {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             /** @description Also the directory name in the sandbox: `/mnt/memory/<name>`. */
             name: string;
             description?: string | null;
@@ -1141,6 +1313,10 @@ export interface components {
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
             archived_at?: components["schemas"]["Timestamp"] | null;
+        };
+        MemoryStoreCreate: components["schemas"]["MemoryStoreSpec"] & {
+            /** @description The workspace the store belongs to. */
+            space_id: string;
         };
         MemoryStoreSpec: {
             /** @description Also the directory name in the sandbox: `/mnt/memory/<name>`. */
@@ -1212,6 +1388,12 @@ export interface components {
             /** @enum {string} */
             type: "always_ask";
         };
+        /** @description Someone who signed in. */
+        Person: {
+            /** @description The Entra object ID. */
+            id: string;
+            name: string;
+        };
         /** @description List prices in US dollars per million tokens. */
         Price: {
             input: components["schemas"]["Usd"];
@@ -1252,6 +1434,17 @@ export interface components {
             /** @enum {string} */
             type: "file";
         };
+        /** @description What a person may do in a workspace. */
+        Rights: {
+            /** @description Start sessions; read, continue and archive one's own. */
+            run?: boolean;
+            /** @description Read every session and the memory stores. */
+            read_all?: boolean;
+            /** @description Write to sessions of others, interrupt and archive them; needs `read_all`. */
+            continue_all?: boolean;
+            /** @description Change agents, environments, vaults, skills, memory stores and deployments; delete sessions. */
+            configure?: boolean;
+        };
         /** @enum {string} */
         Role: "user" | "admin";
         /** @description It has no `Debug`, so that it cannot end up in a log. */
@@ -1264,6 +1457,8 @@ export interface components {
         };
         Session: {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             title?: string | null;
             status: components["schemas"]["SessionStatus"];
             stop_reason?: components["schemas"]["StopReason"] | null;
@@ -1323,6 +1518,7 @@ export interface components {
             session_thread_id?: string | null;
             created_at: components["schemas"]["Timestamp"];
             processed_at?: components["schemas"]["Timestamp"] | null;
+            sent_by?: components["schemas"]["Person"] | null;
         };
         SessionPage: {
             data: components["schemas"]["SessionSummary"][];
@@ -1348,6 +1544,7 @@ export interface components {
         /** @description A session in a list. */
         SessionSummary: {
             id: string;
+            space_id: string;
             title?: string | null;
             status: components["schemas"]["SessionStatus"];
             stop_reason?: components["schemas"]["StopReason"] | null;
@@ -1384,6 +1581,8 @@ export interface components {
         };
         Skill: {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             /** @description The name in `SKILL.md`; also the directory name in the sandbox. */
             name: string;
             description: string;
@@ -1391,6 +1590,10 @@ export interface components {
             latest_version: number;
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
+        };
+        SkillCreate: components["schemas"]["SkillFiles"] & {
+            /** @description The workspace the skill belongs to. */
+            space_id: string;
         };
         /** @description All files of a skill; `SKILL.md` at the top names and describes it. */
         SkillFiles: {
@@ -1416,6 +1619,27 @@ export interface components {
             data: string;
             /** @enum {string} */
             type: "text";
+        };
+        Space: components["schemas"]["SpaceSpec"] & {
+            id: string;
+            created_at: components["schemas"]["Timestamp"];
+            updated_at: components["schemas"]["Timestamp"];
+        };
+        /** @description What an admin configures. */
+        SpaceSpec: {
+            name: string;
+            /**
+             * @description The MCP servers the workspace's agents and credentials may name. Switchboard calls them itself, from inside
+             *     its network. It has no default: a change that leaves the list out would take every server away.
+             */
+            mcp_servers: string[];
+        };
+        /**
+         * @description A workspace and what the person who asks may do in it. Its MCP servers are part of how it is configured: the
+         *     list is empty for who may not configure it.
+         */
+        SpaceView: components["schemas"]["Space"] & {
+            rights: components["schemas"]["Rights"];
         };
         /** @description Why a session (or one of its threads) stopped working. */
         StopReason: {
@@ -1495,6 +1719,8 @@ export interface components {
         Usd: number;
         Vault: {
             id: string;
+            /** @description The workspace it belongs to. */
+            space_id: string;
             display_name: string;
             metadata?: {
                 [key: string]: string;
@@ -1502,6 +1728,11 @@ export interface components {
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
             archived_at?: components["schemas"]["Timestamp"] | null;
+        };
+        VaultCreate: {
+            /** @description The workspace the vault belongs to. */
+            space_id: string;
+            display_name: string;
         };
         VaultSpec: {
             display_name: string;
@@ -1520,6 +1751,8 @@ export interface operations {
             query?: {
                 /** @description Also show archived entries. */
                 include_archived?: boolean;
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
             };
             header?: never;
             path?: never;
@@ -1568,7 +1801,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AgentSpec"];
+                "application/json": components["schemas"]["AgentCreate"];
             };
         };
         responses: {
@@ -2003,6 +2236,8 @@ export interface operations {
             query?: {
                 /** @description Also show archived entries. */
                 include_archived?: boolean;
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
             };
             header?: never;
             path?: never;
@@ -2051,7 +2286,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeploymentSpec"];
+                "application/json": components["schemas"]["DeploymentCreate"];
             };
         };
         responses: {
@@ -2223,6 +2458,8 @@ export interface operations {
             query?: {
                 /** @description Also show archived entries. */
                 include_archived?: boolean;
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
             };
             header?: never;
             path?: never;
@@ -2271,7 +2508,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EnvironmentSpec"];
+                "application/json": components["schemas"]["EnvironmentCreate"];
             };
         };
         responses: {
@@ -2485,49 +2722,6 @@ export interface operations {
             };
         };
     };
-    get_file_content: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/octet-stream": number[];
-                };
-            };
-            /** @description The request was refused */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: components["schemas"]["ErrorDetail"];
-                    };
-                };
-            };
-            /** @description The request failed */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: components["schemas"]["ErrorDetail"];
-                    };
-                };
-            };
-        };
-    };
     me: {
         parameters: {
             query?: never;
@@ -2574,6 +2768,8 @@ export interface operations {
             query?: {
                 /** @description Also show archived entries. */
                 include_archived?: boolean;
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
             };
             header?: never;
             path?: never;
@@ -2622,7 +2818,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MemoryStoreSpec"];
+                "application/json": components["schemas"]["MemoryStoreCreate"];
             };
         };
         responses: {
@@ -3061,9 +3257,52 @@ export interface operations {
             };
         };
     };
+    list_people: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List_Person"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
     list_sessions: {
         parameters: {
             query?: {
+                /** @description Only the sessions of this workspace. */
+                space_id?: string;
                 agent_id?: string;
                 deployment_id?: string;
                 status?: components["schemas"]["SessionStatus"];
@@ -3428,6 +3667,50 @@ export interface operations {
             };
         };
     };
+    get_file_content: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
     sign_in_config: {
         parameters: {
             query?: never;
@@ -3449,7 +3732,10 @@ export interface operations {
     };
     list_skills: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3497,7 +3783,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SkillFiles"];
+                "application/json": components["schemas"]["SkillCreate"];
             };
         };
         responses: {
@@ -3708,11 +3994,318 @@ export interface operations {
             };
         };
     };
+    list_spaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List_SpaceView"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    create_space: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceSpec"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Space"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    update_space: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceSpec"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Space"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    delete_space: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    list_space_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List_Member"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    set_space_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Rights"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    remove_space_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
     list_vaults: {
         parameters: {
             query?: {
                 /** @description Also show archived entries. */
                 include_archived?: boolean;
+                /** @description Only the entries of this workspace; those of all workspaces the person can see when absent. */
+                space_id?: string;
             };
             header?: never;
             path?: never;
@@ -3761,7 +4354,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["VaultSpec"];
+                "application/json": components["schemas"]["VaultCreate"];
             };
         };
         responses: {

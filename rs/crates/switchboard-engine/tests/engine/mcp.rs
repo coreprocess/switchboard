@@ -333,8 +333,11 @@ async fn a_person_signs_in_once_and_tokens_are_refreshed() {
     .await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
+    let allowed = format!("{address}/mcp");
+    stage.test_db.allow_servers(&[&allowed]).await;
     let vault = db
-        .create_vault("main", &Default::default())
+        .create_vault(&space, "main", &Default::default())
         .await
         .expect("a vault");
     let auth = CredentialAuth::McpOauth {
@@ -431,8 +434,11 @@ async fn switchboard_signs_in_as_itself_only_where_the_configuration_says_so() {
     let engine = stage.engine_with_identity(&[(format!("{address}/mcp/"), APP)]);
     tokio::spawn(engine.clone().run(stage.shutdown.clone()));
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
+    let allowed = format!("{address}/mcp");
+    stage.test_db.allow_servers(&[&allowed]).await;
     let vault = db
-        .create_vault("main", &Default::default())
+        .create_vault(&space, "main", &Default::default())
         .await
         .expect("a vault");
     let auth = |url: String| CredentialAuth::AzureIdentity {
@@ -456,10 +462,9 @@ async fn switchboard_signs_in_as_itself_only_where_the_configuration_says_so() {
 
     // another server gets no token, not even through a credential that is stored already
     let other = serve(None).await;
-    let other = auth(format!(
-        "{}/mcp",
-        other.lock().expect("no panic").address.clone()
-    ));
+    let other = format!("{}/mcp", other.lock().expect("no panic").address);
+    stage.test_db.allow_servers(&[&other]).await;
+    let other = auth(other);
     assert!(engine.mcp().check_allowed(&other).is_err());
     let stored = db
         .create_credential(&vault.id, "Other", &other, None)
@@ -583,8 +588,11 @@ async fn files_travel_between_a_server_and_the_sandbox() {
     .await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
+    let allowed = format!("{address}/mcp");
+    stage.test_db.allow_servers(&[&allowed]).await;
     let vault = db
-        .create_vault("main", &Default::default())
+        .create_vault(&space, "main", &Default::default())
         .await
         .expect("a vault");
     let auth = CredentialAuth::StaticBearer {

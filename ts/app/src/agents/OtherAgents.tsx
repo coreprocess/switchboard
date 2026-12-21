@@ -2,6 +2,7 @@ import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { useQuery } from '@tanstack/react-query';
 import { ModelField } from '../models/ModelField.tsx';
 import { agentsQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { SwitchField } from '../ui/fields.tsx';
@@ -25,7 +26,7 @@ type Props = Parts & {
 export function OtherAgents({ advisor, inlineSubagents, subagents, agentId, onChange }: Props) {
     const styles = useStyles();
     const { row, grow, small, flush } = useLayoutStyles();
-    const agents = useQuery(agentsQuery(true));
+    const agents = useQuery(agentsQuery(useSpace().id, true));
     const choices = (agents.data ?? []).filter(
         ({ id, archived_at }) => !archived_at && id !== agentId && !subagents.some((subagent) => subagent.id === id)
     );

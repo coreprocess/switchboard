@@ -8,6 +8,7 @@ import { CodeBlock } from '../ui/CodeBlock.tsx';
 import { download } from '../ui/download.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { Markdown } from '../ui/Markdown.tsx';
+import { useSessionId } from './SessionContext.ts';
 
 const useStyles = makeStyles({
     image: {
@@ -22,10 +23,10 @@ const useStyles = makeStyles({
     plain: { margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
 });
 
-async function contentOf(source: Source): Promise<Blob> {
+async function contentOf(sessionId: string, source: Source): Promise<Blob> {
     switch (source.type) {
         case 'file':
-            return fileContent(source.file_id);
+            return fileContent(sessionId, source.file_id);
         case 'text':
             return new Blob([source.data], { type: 'text/plain' });
         case 'base64': {
@@ -37,9 +38,10 @@ async function contentOf(source: Source): Promise<Blob> {
 
 function ImageView({ id, source }: { id: string; source: Source }) {
     const styles = useStyles();
+    const sessionId = useSessionId();
     const content = useQuery({
-        queryKey: ['content', id],
-        queryFn: () => contentOf(source),
+        queryKey: ['content', sessionId, id],
+        queryFn: () => contentOf(sessionId, source),
         staleTime: 'static',
     });
     const [url, setUrl] = useState<string>();
@@ -60,8 +62,9 @@ function ImageView({ id, source }: { id: string; source: Source }) {
 
 export function DocumentView({ source, title }: { source: Source; title: string }) {
     const styles = useStyles();
+    const sessionId = useSessionId();
     const saving = useMutation({
-        mutationFn: async () => download(title, await contentOf(source)),
+        mutationFn: async () => download(title, await contentOf(sessionId, source)),
     });
     return (
         <>

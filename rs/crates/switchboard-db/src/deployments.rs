@@ -14,6 +14,7 @@ use crate::{Db, db_error};
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     spec: Json<DeploymentSpec>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -24,6 +25,7 @@ impl From<Row> for Deployment {
     fn from(row: Row) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             spec: row.spec.0,
             created_at: row.created_at.into(),
             updated_at: row.updated_at.into(),
@@ -32,7 +34,7 @@ impl From<Row> for Deployment {
     }
 }
 
-const COLUMNS: &str = "id, spec, created_at, updated_at, archived_at";
+const COLUMNS: &str = "id, space_id, spec, created_at, updated_at, archived_at";
 
 impl Db {
     pub async fn deployments(&self, with_archived: bool) -> Result<Vec<Deployment>> {
@@ -57,15 +59,21 @@ impl Db {
         Ok(row.map(Deployment::from))
     }
 
-    pub async fn create_deployment(&self, spec: &DeploymentSpec) -> Result<Deployment> {
-        self.check_deployment(spec).await?;
+    pub async fn create_deployment(
+        &self,
+        space_id: &str,
+        spec: &DeploymentSpec,
+    ) -> Result<Deployment> {
+        self.space_for(space_id).await?;
+        self.check_deployment(space_id, spec).await?;
         let id = new_id(Kind::Deployment);
         let query = format!(
-            "insert into deployments (id, name, agent_id, environment_id, spec) values ($1, $2, $3, $4, $5)
-             returning {COLUMNS}"
+            "insert into deployments (id, space_id, name, agent_id, environment_id, spec)
+             values ($1, $2, $3, $4, $5, $6) returning {COLUMNS}"
         );
         let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
+            .bind(space_id)
             .bind(&spec.name)
             .bind(&spec.agent.id)
             .bind(&spec.environment_id)
@@ -83,7 +91,10 @@ impl Db {
         expected: Option<Timestamp>,
         spec: &DeploymentSpec,
     ) -> Result<Deployment> {
-        self.check_deployment(spec).await?;
+        let Some(current) = self.deployment(id).await? else {
+            return Err(Error::not_found("the deployment"));
+        };
+        self.check_deployment(&current.space_id, spec).await?;
         let query = format!(
             "update deployments set name = $2, agent_id = $3, environment_id = $4, spec = $5, updated_at = now()
              where id = $1 and archived_at is null and ($6::timestamptz is null or updated_at = $6)
@@ -111,16 +122,18 @@ impl Db {
         self.archive("deployments", id, "the deployment").await
     }
 
-    /// Everything the deployment names must exist, so that a mistake shows when it is saved, not when a session
-    /// starts at night.
-    async fn check_deployment(&self, spec: &DeploymentSpec) -> Result<()> {
+    /// Everything the deployment names must exist in its workspace, so that a mistake shows when it is saved, not
+    /// when a session starts at night. What belongs to another workspace does not exist for it.
+    async fn check_deployment(&self, space_id: &str, spec: &DeploymentSpec) -> Result<()> {
         spec.validate()?;
         let agent = self.agent(&spec.agent.id, spec.agent.version).await?;
-        if agent.is_none_or(|agent| agent.archived_at.is_some()) {
+        if agent.is_none_or(|agent| agent.archived_at.is_some() || agent.space_id != space_id) {
             return Err(Error::invalid("agent: there is no such agent (or version)"));
         }
         let environment = self.environment(&spec.environment_id).await?;
-        if environment.is_none_or(|environment| environment.archived_at.is_some()) {
+        if environment.is_none_or(|environment| {
+            environment.archived_at.is_some() || environment.space_id != space_id
+        }) {
             return Err(Error::invalid(
                 "environment_id: there is no such environment",
             ));
@@ -129,26 +142,26 @@ impl Db {
             if self
                 .vault(id)
                 .await?
-                .is_none_or(|vault| vault.archived_at.is_some())
+                .is_none_or(|vault| vault.archived_at.is_some() || vault.space_id != space_id)
             {
                 return Err(Error::invalid(format!("vault_ids: there is no vault {id}")));
             }
         }
-        self.check_resources(&spec.resources).await
+        self.check_resources(space_id, &spec.resources).await
     }
 
-    pub async fn check_resources(&self, resources: &[Resource]) -> Result<()> {
+    /// Memory stores must be the workspace's own. Files belong to no workspace; who may name which is decided where
+    /// the person is known.
+    pub async fn check_resources(&self, space_id: &str, resources: &[Resource]) -> Result<()> {
         for resource in resources {
             match resource {
                 Resource::MemoryStore {
                     memory_store_id: id,
                     ..
                 } => {
-                    if self
-                        .memory_store(id)
-                        .await?
-                        .is_none_or(|store| store.archived_at.is_some())
-                    {
+                    if self.memory_store(id).await?.is_none_or(|store| {
+                        store.archived_at.is_some() || store.space_id != space_id
+                    }) {
                         return Err(Error::invalid(format!(
                             "resources: there is no memory store {id}"
                         )));

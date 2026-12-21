@@ -28,6 +28,9 @@ use super::agent::Turn;
 
 type Script = Arc<dyn Fn(Turn) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// The workspace of everything here.
+const SPACE: &str = "space_00000001";
+
 pub struct Stored {
     pub session: Session,
     pub events: Vec<SessionEvent>,
@@ -108,6 +111,7 @@ impl FakeSessions {
         let versions = state.agents.entry(id.to_owned()).or_default();
         let agent = json!({
             "id": id,
+            "space_id": SPACE,
             "version": versions.len() + 1,
             "name": name,
             "model": { "id": "test-model" },
@@ -127,6 +131,7 @@ impl FakeSessions {
             .collect();
         let deployment = json!({
             "id": id,
+            "space_id": SPACE,
             "name": name,
             "agent": { "id": agent_id },
             "environment_id": "env_00000001",
@@ -235,6 +240,7 @@ impl FakeSessions {
             session_thread_id: None,
             created_at: Timestamp::now(),
             processed_at: processed.then(Timestamp::now),
+            sent_by: None,
             body,
         };
         stored.events.push(event.clone());

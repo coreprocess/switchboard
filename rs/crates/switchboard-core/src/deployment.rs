@@ -36,12 +36,30 @@ pub struct DeploymentSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Deployment {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     #[serde(flatten)]
     pub spec: DeploymentSpec,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
+}
+
+impl Deployment {
+    /// What people see who may not configure the workspace: enough to choose it and to start a session.
+    #[must_use]
+    pub fn summary(self) -> Self {
+        Self {
+            spec: DeploymentSpec {
+                vault_ids: Vec::new(),
+                resources: Vec::new(),
+                metadata: BTreeMap::new(),
+                ..self.spec
+            },
+            ..self
+        }
+    }
 }
 
 impl DeploymentSpec {

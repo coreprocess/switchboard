@@ -481,6 +481,7 @@ mod tests {
                 session_thread_id: None,
                 created_at: Timestamp::now(),
                 processed_at: None,
+                sent_by: None,
                 body,
             })
             .collect()

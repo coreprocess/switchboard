@@ -5,7 +5,8 @@ import type { Environment } from '@this/switchboard-api/types.ts';
 import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { environmentQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
@@ -22,13 +23,14 @@ const parent = { label: 'Environments', to: '/environments' };
 export function NewEnvironmentPage() {
     const navigate = useNavigate();
     const notify = useNotify();
+    const space = useSpace();
     return (
         <Page title="New environment" parent={parent}>
             <DefinitionEditor
                 current={NEW_ENVIRONMENT}
                 names={ENVIRONMENT_NAMES}
-                canEdit={useIsAdmin()}
-                save={(form) => answer(api.POST('/v1/environments', { body: toSpec(form) }))}
+                canEdit={useCan('configure')}
+                save={(form) => answer(api.POST('/v1/environments', { body: { ...toSpec(form), space_id: space.id } }))}
                 onSaved={({ id, name }) => {
                     notify(`Created ${name}`);
                     navigate(`/environments/${id}`);
@@ -44,7 +46,7 @@ function EnvironmentView({ environment }: { environment: Environment }) {
     const navigate = useNavigate();
     const notify = useNotify();
     const queries = useQueryClient();
-    const canEdit = useIsAdmin() && !environment.archived_at;
+    const canEdit = useCan('configure') && !environment.archived_at;
     const params = { path: { id: environment.id } };
     return (
         <Page
@@ -94,7 +96,11 @@ export function EnvironmentPage() {
     const { id = '' } = useParams();
     return (
         <Loaded query={useQuery(environmentQuery(id))}>
-            {(environment) => <EnvironmentView key={environment.id} environment={environment} />}
+            {(environment) => (
+                <OfSpace spaceId={environment.space_id}>
+                    <EnvironmentView key={environment.id} environment={environment} />
+                </OfSpace>
+            )}
         </Loaded>
     );
 }

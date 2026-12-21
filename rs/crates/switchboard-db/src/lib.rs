@@ -13,6 +13,7 @@ pub mod run;
 pub mod sandboxes;
 pub mod sessions;
 pub mod skills;
+pub mod spaces;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod vaults;

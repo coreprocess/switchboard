@@ -7,7 +7,8 @@ import { useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
 import { skillFilesQuery, skillQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { CodeBlock } from '../ui/CodeBlock.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
@@ -56,7 +57,7 @@ function SkillView({ skill }: { skill: Skill }) {
     const styles = useStyles();
     const navigate = useNavigate();
     const notify = useNotify();
-    const isAdmin = useIsAdmin();
+    const canConfigure = useCan('configure');
     const [params, setParams] = useSearchParams();
     const [isUploading, setIsUploading] = useState(false);
     const latest = skill.latest_version;
@@ -75,7 +76,7 @@ function SkillView({ skill }: { skill: Skill }) {
                 </>
             }
             actions={
-                isAdmin && (
+                canConfigure && (
                     <>
                         <Button appearance="primary" icon={<ArrowUploadRegular />} onClick={() => setIsUploading(true)}>
                             Upload new version
@@ -140,5 +141,13 @@ function SkillView({ skill }: { skill: Skill }) {
 
 export function SkillPage() {
     const { id = '' } = useParams();
-    return <Loaded query={useQuery(skillQuery(id))}>{(skill) => <SkillView key={skill.id} skill={skill} />}</Loaded>;
+    return (
+        <Loaded query={useQuery(skillQuery(id))}>
+            {(skill) => (
+                <OfSpace spaceId={skill.space_id}>
+                    <SkillView key={skill.id} skill={skill} />
+                </OfSpace>
+            )}
+        </Loaded>
+    );
 }

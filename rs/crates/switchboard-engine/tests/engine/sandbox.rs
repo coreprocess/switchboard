@@ -74,6 +74,7 @@ async fn the_tools_work_on_files_skills_and_uploads() {
     let stage = Stage::new(obedient).await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
     let skill = [
         SkillFile {
             path: "SKILL.md".into(),
@@ -84,7 +85,7 @@ async fn the_tools_work_on_files_skills_and_uploads() {
             content: b"#!/bin/bash\necho \"hi $1\"".to_vec(),
         },
     ];
-    let skill = db.create_skill(&skill).await.expect("a skill");
+    let skill = db.create_skill(&space, &skill).await.expect("a skill");
     let file = stage
         .engine
         .put_file("data.csv", "text/csv", b"a,b\n1,2\n".to_vec())
@@ -211,12 +212,13 @@ async fn memory_is_shared_between_sessions() {
     let stage = Stage::new(obedient).await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
     let notes = db
-        .create_memory_store("notes", Some("What we know"))
+        .create_memory_store(&space, "notes", Some("What we know"))
         .await
         .expect("a store");
     let rules = db
-        .create_memory_store("rules", None)
+        .create_memory_store(&space, "rules", None)
         .await
         .expect("a store");
     for (store, path, content) in [
@@ -235,7 +237,7 @@ async fn memory_is_shared_between_sessions() {
         .expect("written");
     }
     let empty = db
-        .create_memory_store("empty", None)
+        .create_memory_store(&space, "empty", None)
         .await
         .expect("a store");
     let resources = json!({"resources": [
@@ -436,8 +438,9 @@ async fn parallel_tool_calls_leave_the_memory_alone() {
     .await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
     let notes = db
-        .create_memory_store("notes", None)
+        .create_memory_store(&space, "notes", None)
         .await
         .expect("a store");
     for number in 0..40 {
@@ -482,8 +485,9 @@ async fn the_agent_learns_that_a_memory_store_has_moved() {
     let stage = Stage::new(obedient).await;
     stage.start();
     let db = &stage.test_db.db;
+    let space = stage.test_db.space().await;
     let notes = db
-        .create_memory_store("notes", None)
+        .create_memory_store(&space, "notes", None)
         .await
         .expect("a store");
     db.write_memory(

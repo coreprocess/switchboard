@@ -222,15 +222,36 @@ impl Server {
     }
 
     pub async fn deploy_agent(&self, agent: Value) -> String {
-        let agent = self.ok("POST", "/v1/agents", Some(agent)).await;
+        let space = self.space().await;
+        self.deploy_in(&space, agent).await
+    }
+
+    /// The same in a workspace of one's choice.
+    pub async fn deploy_in(&self, space: &str, agent: Value) -> String {
+        let create = |path: &'static str, mut body: Value| async move {
+            body["space_id"] = json!(space);
+            self.ok("POST", path, Some(body)).await
+        };
+        let agent = create("/v1/agents", agent).await;
         let environment =
             json!({"name": agent["name"], "config": {"networking": {"type": "unrestricted"}}});
-        let environment = self.ok("POST", "/v1/environments", Some(environment)).await;
+        let environment = create("/v1/environments", environment).await;
         let deployment = json!({
             "name": agent["name"], "agent": {"id": agent["id"]}, "environment_id": environment["id"],
         });
-        let deployment = self.ok("POST", "/v1/deployments", Some(deployment)).await;
+        let deployment = create("/v1/deployments", deployment).await;
         deployment["id"].as_str().expect("an ID").to_owned()
+    }
+
+    /// The workspace every database starts with.
+    pub async fn space(&self) -> String {
+        self.test_db.space().await
+    }
+
+    /// Creates something in the first workspace.
+    pub async fn create(&self, path: &str, mut body: Value) -> Value {
+        body["space_id"] = json!(self.space().await);
+        self.ok("POST", path, Some(body)).await
     }
 }
 

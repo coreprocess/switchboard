@@ -2,6 +2,7 @@ import { Button, MessageBar, MessageBarBody, Tag, TagGroup } from '@fluentui/rea
 import { useQuery } from '@tanstack/react-query';
 import { VersionField } from '../agents/VersionField.tsx';
 import { agentsQuery, environmentsQuery, vaultsQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
 import { useIsEditing } from '../ui/Editing.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
@@ -27,7 +28,7 @@ function choicesOf(things: Named[] | undefined, chosen: string) {
 function Vaults({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
     const isEditing = useIsEditing();
     const { quiet } = useLayoutStyles();
-    const vaults = useQuery(vaultsQuery(true));
+    const vaults = useQuery(vaultsQuery(useSpace().id, true));
     const nameOf = (id: string) => vaults.data?.find((vault) => vault.id === id)?.display_name ?? id;
     const free = (vaults.data ?? []).filter(({ id, archived_at }) => !archived_at && !value.includes(id));
     return (
@@ -68,8 +69,9 @@ function Vaults({ value, onChange }: { value: string[]; onChange: (value: string
 export function DeploymentFields({ form, onChange }: Props) {
     const { row, grow, rowCentered } = useLayoutStyles();
     const isEditing = useIsEditing();
-    const agents = useQuery(agentsQuery(true));
-    const environments = useQuery(environmentsQuery(true));
+    const space = useSpace();
+    const agents = useQuery(agentsQuery(space.id, true));
+    const environments = useQuery(environmentsQuery(space.id, true));
     const problems = useModelProblems(form);
     const agent = agents.data?.find(({ id }) => id === form.agent.id);
     return (

@@ -143,6 +143,7 @@ impl Switchboard {
                 extra_resources: new.resources,
                 first_message: new.first_message,
                 uploads: Vec::new(),
+                sender: None,
             })
             .await;
         let session = match created {

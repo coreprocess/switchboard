@@ -12,6 +12,7 @@ use crate::{
     deployment::Deployment,
     event::{IncomingEvent, SessionEvent},
     session::{Resource, Session},
+    space::Person,
 };
 
 /// A session to start from a deployment.
@@ -33,6 +34,8 @@ pub struct NewSession {
     pub first_message: Vec<ContentBlock>,
     /// Uploads for the session's sandbox; the message should say where they are.
     pub uploads: Vec<String>,
+    /// The person who starts it and sends the first message, when it is one.
+    pub sender: Option<Person>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -4,7 +4,7 @@ How channels, threads, cards and jobs behave. [README.md](../README.md) covers s
 
 | Term | Meaning |
 |---|---|
-| **Admin** | Someone listed in `SWITCHBOARD_ADMINS` (tenant ID and Entra object ID). Only admins change bindings and jobs. This is separate from the web app's roles. |
+| **Admin** | Someone listed in `SWITCHBOARD_ADMINS` (tenant ID and Entra object ID). Only admins change bindings and jobs. This is separate from the web app's roles and from the rights in workspaces. |
 | **Binding** | The link between one Teams channel and its **conversation deployment**. A channel has at most one. |
 | **Conversation** | A thread in a bound channel. Its `conversation_id` is the ID of the thread's opening post. Every thread is one, whether Switchboard has seen it or not; Switchboard augments it with an entry the first time it matters (owning session, description, briefing). |
 | **Owning session** | The one session attached to a conversation. A session owns at most one conversation. |
@@ -27,7 +27,7 @@ Commands are messages that @mention Switchboard and consist only of the command 
 
 When someone who is not an admin tries an admin action, Switchboard answers "Only Switchboard admins can change this." and changes nothing.
 
-**The settings card** has the conversation deployment, and for the job: its deployment, on/off, a cron expression and the time zone (default `DEFAULT_TIMEZONE`). The dropdowns offer the deployments that are not archived, with their ID, the agent version they use and a hint when the agent has a newer version. **Save** checks both deployments and stores the binding and job; **Disconnect** removes the binding.
+**The settings card** has the conversation deployment, and for the job: its deployment, on/off, a cron expression and the time zone (default `DEFAULT_TIMEZONE`). The dropdowns offer the deployments of all workspaces that are not archived, with their ID, the agent version they use and a hint when the agent has a newer version. **Save** checks both deployments and stores the binding and job; **Disconnect** removes the binding.
 
 Checks on Save, each with a clear message:
 
@@ -68,7 +68,7 @@ Every session starts from a deployment: agent (in the version the deployment pin
 3. **Title:** `<channel> · conversation · <time of the thread's opening post>` (continuations add ` · #2`, ` · #3`, …) or `<channel> · job · <run start>`, in `DEFAULT_TIMEZONE`.
 4. **First message:** for a conversation the deployment's text, then Switchboard's part with its header line and the images; for a job the deployment's first message unchanged.
 
-If creating a conversation session fails, the thread gets a short note with the reason and the next message tries again. Sessions started in the web app or over the API have no thread and no channel tools.
+If creating a conversation session fails, the thread gets a short note with the reason and the next message tries again. Sessions started in the web app or over the API have no thread and no channel tools. A session from Teams belongs to the workspace of its deployment; in the web app, those who may read everything there see it, and those who may continue everything can write to it.
 
 ## Message formats
 

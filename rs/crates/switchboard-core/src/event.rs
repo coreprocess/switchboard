@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::{Timestamp, content::ContentBlock, session::Usage};
+use crate::{Timestamp, content::ContentBlock, session::Usage, space::Person};
 
 /// Why a session (or one of its threads) stopped working.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -187,6 +187,9 @@ pub struct SessionEvent {
     /// When the session took the event in; `user.*` events wait for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processed_at: Option<Timestamp>,
+    /// Who sent a `user.*` event through the API; absent for what Switchboard and integrations send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<Person>,
     #[serde(flatten)]
     pub body: EventBody,
 }
@@ -257,6 +260,7 @@ mod tests {
             session_thread_id: None,
             created_at: Timestamp::now(),
             processed_at: None,
+            sent_by: None,
             body: EventBody::StatusIdle {
                 stop_reason: StopReason::RequiresAction {
                     event_ids: vec!["sevt_0".into()],
