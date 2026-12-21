@@ -1,7 +1,8 @@
 //! Switchboard as an MCP server: a person's local agent starts Switchboard's agents and talks to them.
 //!
 //! Every request stands for itself, so any pod answers it. People sign in through `oauth`; what their agent may do
-//! is what the API lets its users do, except that it cannot decide about tool calls that wait for a person.
+//! is what the API lets them do as members of workspaces, except that it cannot decide about tool calls that wait
+//! for a person. An admin's agent is no admin: it works in the workspaces the admin is a member of.
 
 mod conversation;
 mod oauth;
@@ -91,7 +92,7 @@ async fn identify(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<Ide
     Ok(person.map(|person| Identity {
         id: person.id,
         name: person.name,
-        // also for admins: a local agent needs no more
+        // also for admins: a local agent needs no more than a member's rights
         role: Role::User,
     }))
 }

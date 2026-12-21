@@ -19,6 +19,7 @@ pub enum Kind {
     Session,
     Thread,
     Event,
+    Space,
 }
 
 impl Kind {
@@ -37,6 +38,7 @@ impl Kind {
             Self::Session => "sesn_",
             Self::Thread => "sthr_",
             Self::Event => "sevt_",
+            Self::Space => "space_",
         }
     }
 }

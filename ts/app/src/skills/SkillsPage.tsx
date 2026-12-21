@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api } from '../api.ts';
 import { skillsQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
 import { Moment } from '../ui/Moment.tsx';
@@ -22,7 +22,8 @@ const columns: Column<Skill>[] = [
 
 export function SkillsPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
     const [isUploading, setIsUploading] = useState(false);
     return (
         <>
@@ -30,13 +31,13 @@ export function SkillsPage() {
                 title="Skills"
                 about="Folders with instructions and scripts that an agent reads when a task calls for them."
                 actions={
-                    isAdmin && (
+                    canConfigure && (
                         <Button appearance="primary" icon={<ArrowUploadRegular />} onClick={() => setIsUploading(true)}>
                             Upload skill
                         </Button>
                     )
                 }
-                query={useQuery(skillsQuery)}
+                query={useQuery(skillsQuery(space.id))}
                 columns={columns}
                 rowKey={({ id }) => id}
                 rowLink={({ id }) => `/skills/${id}`}
@@ -47,7 +48,7 @@ export function SkillsPage() {
                 <UploadDialog
                     title="Upload a skill"
                     submitLabel="Upload"
-                    submit={(files) => answer(api.POST('/v1/skills', { body: { files } }))}
+                    submit={(files) => answer(api.POST('/v1/skills', { body: { space_id: space.id, files } }))}
                     onDone={({ id }) => navigate(`/skills/${id}`)}
                     onClose={() => setIsUploading(false)}
                 />

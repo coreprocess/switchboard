@@ -101,6 +101,7 @@ export const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
         case 'user':
             return (
                 <div className={styles.bubble} title={formatMoment(entry.at)}>
+                    {entry.sentBy !== undefined && <span className={small}>{entry.sentBy}</span>}
                     <ContentView id={entry.id} content={entry.content} textAs="plain" />
                 </div>
             );

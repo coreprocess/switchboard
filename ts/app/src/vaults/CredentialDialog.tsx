@@ -3,13 +3,14 @@ import { answer } from '@this/switchboard-api/client.ts';
 import type { Credential, CredentialAuth } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
 import { api } from '../api.ts';
+import { useIsAdmin } from '../signin/SignInContext.ts';
 import { errorText } from '../ui/ErrorMessage.tsx';
 import { FormDialog } from '../ui/FormDialog.tsx';
 import { cleanLines, LinesField, TextField } from '../ui/fields.tsx';
 import { hostProblem } from '../ui/hosts.ts';
 import { GithubAppFields, githubAppAuth, githubAppForm } from './GithubAppFields.tsx';
 import { storeSecret } from './storeSecret.ts';
-import { KINDS } from './words.ts';
+import { KINDS, worksWithoutSecret } from './words.ts';
 
 type Kind = CredentialAuth['type'];
 
@@ -35,6 +36,8 @@ type Props = {
 
 export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props) {
     const auth = credential?.auth;
+    const isAdmin = useIsAdmin();
+    const kinds = ALL_KINDS.filter((type) => isAdmin || !worksWithoutSecret({ type }));
     const [kind, setKind] = useState<Kind>(auth?.type ?? 'static_bearer');
     const [name, setName] = useState(credential?.display_name ?? '');
     const [server, setServer] = useState((auth && 'mcp_server_url' in auth && auth.mcp_server_url) || '');
@@ -87,7 +90,7 @@ export function CredentialDialog({ vaultId, credential, onDone, onClose }: Props
                         value={kind}
                         onChange={(_, data) => setKind(ALL_KINDS.find((one) => one === data.value) ?? kind)}
                     >
-                        {ALL_KINDS.map((one) => (
+                        {kinds.map((one) => (
                             <Radio key={one} value={one} label={KINDS[one]} />
                         ))}
                     </RadioGroup>

@@ -21,6 +21,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -82,7 +91,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentSpec"
+                "$ref": "#/components/schemas/AgentCreate"
               }
             }
           },
@@ -757,6 +766,7 @@
         "tags": [
           "deployments"
         ],
+        "summary": "The deployments of the person's workspaces. Vaults, resources and metadata are left out for people who may not\nconfigure the workspace.",
         "operationId": "list_deployments",
         "parameters": [
           {
@@ -766,6 +776,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -828,7 +847,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeploymentSpec"
+                "$ref": "#/components/schemas/DeploymentCreate"
               }
             }
           },
@@ -1102,6 +1121,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1158,12 +1186,13 @@
         "tags": [
           "environments"
         ],
+        "summary": "Only admins save an environment whose network is unrestricted.",
         "operationId": "create_environment",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnvironmentSpec"
+                "$ref": "#/components/schemas/EnvironmentCreate"
               }
             }
           },
@@ -1290,7 +1319,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Replaces everything that can be configured. Sessions that exist keep what they started with.",
+        "summary": "Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save\nan environment whose network is unrestricted.",
         "operationId": "update_environment",
         "parameters": [
           {
@@ -1427,7 +1456,7 @@
         "tags": [
           "files"
         ],
-        "summary": "Stores the request's body; its `Content-Type` is the file's.",
+        "summary": "Stores the request's body; its `Content-Type` is the file's. For people who may start sessions or configure a\nworkspace: nobody else has a use for a file.",
         "operationId": "create_file",
         "parameters": [
           {
@@ -1505,84 +1534,12 @@
         }
       }
     },
-    "/v1/files/{id}/content": {
-      "get": {
-        "tags": [
-          "files"
-        ],
-        "operationId": "get_file_content",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "The request was refused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "The body of every answer that is not a success.",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "$ref": "#/components/schemas/ErrorDetail"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "The request failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "The body of every answer that is not a success.",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "$ref": "#/components/schemas/ErrorDetail"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/me": {
       "get": {
         "tags": [
           "setup"
         ],
-        "summary": "Who is signed in.",
+        "summary": "Who is signed in. Whoever asks is known from then on: admins can make them a member of a workspace.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -1650,6 +1607,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1711,7 +1677,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MemoryStoreSpec"
+                "$ref": "#/components/schemas/MemoryStoreCreate"
               }
             }
           },
@@ -2408,14 +2374,81 @@
         }
       }
     },
+    "/v1/people": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Everyone who signed in at least once, sorted by name.",
+        "operationId": "list_people",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List_Person"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions": {
       "get": {
         "tags": [
           "sessions"
         ],
-        "summary": "Sessions, newest first.",
+        "summary": "The sessions the person may read, newest first: all of the workspaces they have `read_all` in, and their own\nwhere they have `run`.",
         "operationId": "list_sessions",
         "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the sessions of this workspace.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "agent_id",
             "in": "query",
@@ -2523,6 +2556,7 @@
         "tags": [
           "sessions"
         ],
+        "summary": "Starts a session from a deployment; needs `run` in its workspace.",
         "operationId": "create_session",
         "requestBody": {
           "content": {
@@ -2590,6 +2624,7 @@
         "tags": [
           "sessions"
         ],
+        "summary": "A session. The agent's instructions and tools, the vaults and the resources are left out for people who may not\nconfigure the workspace.",
         "operationId": "get_session",
         "parameters": [
           {
@@ -2655,7 +2690,7 @@
         "tags": [
           "sessions"
         ],
-        "summary": "Deletes a session with its log.",
+        "summary": "Deletes a session with its log; needs `configure` in its workspace.",
         "operationId": "delete_session",
         "parameters": [
           {
@@ -2715,7 +2750,7 @@
         "tags": [
           "sessions"
         ],
-        "summary": "Ends a session for good; its log stays readable.",
+        "summary": "Ends a session for good; its log stays readable. For who may write to the session.",
         "operationId": "archive_session",
         "parameters": [
           {
@@ -2888,7 +2923,7 @@
         "tags": [
           "sessions"
         ],
-        "summary": "Sends messages, interrupts and answers to a session. Results of custom tools are for admins: they come from the\nintegration that added the tools.",
+        "summary": "Sends messages, interrupts and answers to a session: one's own, or any session of a workspace one has\n`continue_all` in. Results of custom tools are for admins: they come from the integration that added the tools.",
         "operationId": "send_events",
         "parameters": [
           {
@@ -3039,6 +3074,87 @@
         }
       }
     },
+    "/v1/sessions/{id}/files/{file_id}/content": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "A file of a session: one that was attached or uploaded to it, that its agent shared, or that is one of its\nresources.",
+        "operationId": "get_file_content",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sign_in_config": {
       "get": {
         "tags": [
@@ -3068,6 +3184,17 @@
           "skills"
         ],
         "operationId": "list_skills",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3127,7 +3254,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SkillFiles"
+                "$ref": "#/components/schemas/SkillCreate"
               }
             }
           },
@@ -3461,6 +3588,477 @@
         }
       }
     },
+    "/v1/spaces": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "The workspaces the person has a right in; all of them for admins.",
+        "operationId": "list_spaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List_SpaceView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "operationId": "create_space",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}": {
+      "put": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Changes the name and the MCP servers the workspace allows. An agent that names a server which is not allowed\nany more starts no new session.",
+        "operationId": "update_space",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Deletes a workspace that holds no sessions, no skills and nothing that is not archived.",
+        "operationId": "delete_space",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}/members": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "The members of a workspace, sorted by name. Admins are not listed: they need no membership.",
+        "operationId": "list_space_members",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List_Member"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}/members/{person_id}": {
+      "put": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Makes someone who signed in before a member, or changes what a member may do.",
+        "operationId": "set_space_member",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rights"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Takes all rights in the workspace from a person.",
+        "operationId": "remove_space_member",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/vaults": {
       "get": {
         "tags": [
@@ -3475,6 +4073,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Only the entries of this workspace; those of all workspaces the person can see when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -3537,7 +4144,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VaultSpec"
+                "$ref": "#/components/schemas/VaultCreate"
               }
             }
           },
@@ -3741,7 +4348,7 @@
         "tags": [
           "vaults"
         ],
-        "summary": "Archives the vault and deletes its credentials for good.",
+        "summary": "Archives the vault and deletes its credentials for good. A vault with a credential only admins change is\narchived by an admin.",
         "operationId": "archive_vault",
         "parameters": [
           {
@@ -3866,7 +4473,7 @@
         "tags": [
           "vaults"
         ],
-        "summary": "Creates a credential without its secret.",
+        "summary": "Creates a credential without its secret. Only admins create one that uses Switchboard's own identity or a GitHub\nApp.",
         "operationId": "create_credential",
         "parameters": [
           {
@@ -3951,6 +4558,7 @@
             "type": "object",
             "required": [
               "id",
+              "space_id",
               "version",
               "created_at",
               "updated_at"
@@ -3958,6 +4566,10 @@
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "space_id": {
+                "type": "string",
+                "description": "The workspace it belongs to."
               },
               "version": {
                 "type": "integer",
@@ -3979,6 +4591,25 @@
                     "type": "null"
                   }
                 ]
+              }
+            }
+          }
+        ]
+      },
+      "AgentCreate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AgentSpec"
+          },
+          {
+            "type": "object",
+            "required": [
+              "space_id"
+            ],
+            "properties": {
+              "space_id": {
+                "type": "string",
+                "description": "The workspace the agent belongs to."
               }
             }
           }
@@ -4360,12 +4991,17 @@
             "type": "object",
             "required": [
               "id",
+              "space_id",
               "created_at",
               "updated_at"
             ],
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "space_id": {
+                "type": "string",
+                "description": "The workspace it belongs to."
               },
               "created_at": {
                 "$ref": "#/components/schemas/Timestamp"
@@ -4382,6 +5018,25 @@
                     "type": "null"
                   }
                 ]
+              }
+            }
+          }
+        ]
+      },
+      "DeploymentCreate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DeploymentSpec"
+          },
+          {
+            "type": "object",
+            "required": [
+              "space_id"
+            ],
+            "properties": {
+              "space_id": {
+                "type": "string",
+                "description": "The workspace the deployment belongs to; everything it names must be there, too."
               }
             }
           }
@@ -4511,12 +5166,17 @@
             "type": "object",
             "required": [
               "id",
+              "space_id",
               "created_at",
               "updated_at"
             ],
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "space_id": {
+                "type": "string",
+                "description": "The workspace it belongs to."
               },
               "created_at": {
                 "$ref": "#/components/schemas/Timestamp"
@@ -4551,6 +5211,25 @@
             "$ref": "#/components/schemas/Networking"
           }
         }
+      },
+      "EnvironmentCreate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnvironmentSpec"
+          },
+          {
+            "type": "object",
+            "required": [
+              "space_id"
+            ],
+            "properties": {
+              "space_id": {
+                "type": "string",
+                "description": "The workspace the environment belongs to."
+              }
+            }
+          }
+        ]
       },
       "EnvironmentSpec": {
         "type": "object",
@@ -5266,6 +5945,7 @@
                   "type": "object",
                   "required": [
                     "id",
+                    "space_id",
                     "version",
                     "created_at",
                     "updated_at"
@@ -5273,6 +5953,10 @@
                   "properties": {
                     "id": {
                       "type": "string"
+                    },
+                    "space_id": {
+                      "type": "string",
+                      "description": "The workspace it belongs to."
                     },
                     "version": {
                       "type": "integer",
@@ -5385,12 +6069,17 @@
                   "type": "object",
                   "required": [
                     "id",
+                    "space_id",
                     "created_at",
                     "updated_at"
                   ],
                   "properties": {
                     "id": {
                       "type": "string"
+                    },
+                    "space_id": {
+                      "type": "string",
+                      "description": "The workspace it belongs to."
                     },
                     "created_at": {
                       "$ref": "#/components/schemas/Timestamp"
@@ -5433,12 +6122,17 @@
                   "type": "object",
                   "required": [
                     "id",
+                    "space_id",
                     "created_at",
                     "updated_at"
                   ],
                   "properties": {
                     "id": {
                       "type": "string"
+                    },
+                    "space_id": {
+                      "type": "string",
+                      "description": "The workspace it belongs to."
                     },
                     "created_at": {
                       "$ref": "#/components/schemas/Timestamp"
@@ -5459,6 +6153,29 @@
                   }
                 }
               ]
+            }
+          }
+        }
+      },
+      "List_Member": {
+        "type": "object",
+        "description": "A list without pages.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Person"
+                },
+                {
+                  "$ref": "#/components/schemas/Rights"
+                }
+              ],
+              "description": "A person with rights in a workspace."
             }
           }
         }
@@ -5529,6 +6246,7 @@
               "type": "object",
               "required": [
                 "id",
+                "space_id",
                 "name",
                 "created_at",
                 "updated_at"
@@ -5536,6 +6254,10 @@
               "properties": {
                 "id": {
                   "type": "string"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The workspace it belongs to."
                 },
                 "name": {
                   "type": "string",
@@ -5695,6 +6417,35 @@
           }
         }
       },
+      "List_Person": {
+        "type": "object",
+        "description": "A list without pages.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Someone who signed in.",
+              "required": [
+                "id",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The Entra object ID."
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
       "List_SessionEvent": {
         "type": "object",
         "description": "A list without pages.",
@@ -5745,6 +6496,17 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "sent_by": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Person",
+                          "description": "Who sent a `user.*` event through the API; absent for what Switchboard and integrations send."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   }
                 }
@@ -5767,6 +6529,7 @@
               "type": "object",
               "required": [
                 "id",
+                "space_id",
                 "name",
                 "description",
                 "latest_version",
@@ -5776,6 +6539,10 @@
               "properties": {
                 "id": {
                   "type": "string"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The workspace it belongs to."
                 },
                 "name": {
                   "type": "string",
@@ -5799,6 +6566,37 @@
           }
         }
       },
+      "List_SpaceView": {
+        "type": "object",
+        "description": "A list without pages.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Space"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "rights"
+                  ],
+                  "properties": {
+                    "rights": {
+                      "$ref": "#/components/schemas/Rights"
+                    }
+                  }
+                }
+              ],
+              "description": "A workspace and what the person who asks may do in it. Its MCP servers are part of how it is configured: the\nlist is empty for who may not configure it."
+            }
+          }
+        }
+      },
       "List_Vault": {
         "type": "object",
         "description": "A list without pages.",
@@ -5812,6 +6610,7 @@
               "type": "object",
               "required": [
                 "id",
+                "space_id",
                 "display_name",
                 "created_at",
                 "updated_at"
@@ -5819,6 +6618,10 @@
               "properties": {
                 "id": {
                   "type": "string"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The workspace it belongs to."
                 },
                 "display_name": {
                   "type": "string"
@@ -5867,6 +6670,17 @@
             "type": "string"
           }
         }
+      },
+      "Member": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Person"
+          },
+          {
+            "$ref": "#/components/schemas/Rights"
+          }
+        ],
+        "description": "A person with rights in a workspace."
       },
       "Memory": {
         "type": "object",
@@ -6000,6 +6814,7 @@
         "type": "object",
         "required": [
           "id",
+          "space_id",
           "name",
           "created_at",
           "updated_at"
@@ -6007,6 +6822,10 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The workspace it belongs to."
           },
           "name": {
             "type": "string",
@@ -6044,6 +6863,25 @@
             ]
           }
         }
+      },
+      "MemoryStoreCreate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MemoryStoreSpec"
+          },
+          {
+            "type": "object",
+            "required": [
+              "space_id"
+            ],
+            "properties": {
+              "space_id": {
+                "type": "string",
+                "description": "The workspace the store belongs to."
+              }
+            }
+          }
+        ]
       },
       "MemoryStoreSpec": {
         "type": "object",
@@ -6310,6 +7148,23 @@
           }
         ]
       },
+      "Person": {
+        "type": "object",
+        "description": "Someone who signed in.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The Entra object ID."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "Price": {
         "type": "object",
         "description": "List prices in US dollars per million tokens.",
@@ -6469,6 +7324,28 @@
         ],
         "description": "Something a session finds in its sandbox."
       },
+      "Rights": {
+        "type": "object",
+        "description": "What a person may do in a workspace.",
+        "properties": {
+          "run": {
+            "type": "boolean",
+            "description": "Start sessions; read, continue and archive one's own."
+          },
+          "read_all": {
+            "type": "boolean",
+            "description": "Read every session and the memory stores."
+          },
+          "continue_all": {
+            "type": "boolean",
+            "description": "Write to sessions of others, interrupt and archive them; needs `read_all`."
+          },
+          "configure": {
+            "type": "boolean",
+            "description": "Change agents, environments, vaults, skills, memory stores and deployments; delete sessions."
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "enum": [
@@ -6507,6 +7384,7 @@
         "type": "object",
         "required": [
           "id",
+          "space_id",
           "status",
           "agent",
           "environment_id",
@@ -6521,6 +7399,10 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The workspace it belongs to."
           },
           "title": {
             "type": [
@@ -6763,6 +7645,17 @@
                     "type": "null"
                   }
                 ]
+              },
+              "sent_by": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person",
+                    "description": "Who sent a `user.*` event through the API; absent for what Switchboard and integrations send."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           }
@@ -6852,6 +7745,7 @@
         "description": "A session in a list.",
         "required": [
           "id",
+          "space_id",
           "status",
           "agent_name",
           "model",
@@ -6862,6 +7756,9 @@
         ],
         "properties": {
           "id": {
+            "type": "string"
+          },
+          "space_id": {
             "type": "string"
           },
           "title": {
@@ -6990,6 +7887,7 @@
         "type": "object",
         "required": [
           "id",
+          "space_id",
           "name",
           "description",
           "latest_version",
@@ -6999,6 +7897,10 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The workspace it belongs to."
           },
           "name": {
             "type": "string",
@@ -7018,6 +7920,25 @@
             "$ref": "#/components/schemas/Timestamp"
           }
         }
+      },
+      "SkillCreate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SkillFiles"
+          },
+          {
+            "type": "object",
+            "required": [
+              "space_id"
+            ],
+            "properties": {
+              "space_id": {
+                "type": "string",
+                "description": "The workspace the skill belongs to."
+              }
+            }
+          }
+        ]
       },
       "SkillFiles": {
         "type": "object",
@@ -7117,6 +8038,71 @@
           }
         ],
         "description": "Where the bytes of an image or a document come from."
+      },
+      "Space": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SpaceSpec"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "created_at",
+              "updated_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              }
+            }
+          }
+        ]
+      },
+      "SpaceSpec": {
+        "type": "object",
+        "description": "What an admin configures.",
+        "required": [
+          "name",
+          "mcp_servers"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The MCP servers the workspace's agents and credentials may name. Switchboard calls them itself, from inside\nits network. It has no default: a change that leaves the list out would take every server away."
+          }
+        }
+      },
+      "SpaceView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Space"
+          },
+          {
+            "type": "object",
+            "required": [
+              "rights"
+            ],
+            "properties": {
+              "rights": {
+                "$ref": "#/components/schemas/Rights"
+              }
+            }
+          }
+        ],
+        "description": "A workspace and what the person who asks may do in it. Its MCP servers are part of how it is configured: the\nlist is empty for who may not configure it."
       },
       "StopReason": {
         "oneOf": [
@@ -7405,6 +8391,7 @@
         "type": "object",
         "required": [
           "id",
+          "space_id",
           "display_name",
           "created_at",
           "updated_at"
@@ -7412,6 +8399,10 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The workspace it belongs to."
           },
           "display_name": {
             "type": "string"
@@ -7440,6 +8431,22 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "VaultCreate": {
+        "type": "object",
+        "required": [
+          "space_id",
+          "display_name"
+        ],
+        "properties": {
+          "space_id": {
+            "type": "string",
+            "description": "The workspace the vault belongs to."
+          },
+          "display_name": {
+            "type": "string"
           }
         }
       },

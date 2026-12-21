@@ -5,6 +5,7 @@ import type { SessionStatus, SessionSummary } from '@this/switchboard-api/types.
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { agentsQuery, deploymentsQuery, type SessionFilter, sessionsQuery } from '../queries.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { type Column, DataTable } from '../ui/DataTable.tsx';
 import { EmptyNote } from '../ui/EmptyNote.tsx';
 import type { Choice } from '../ui/fields.tsx';
@@ -62,7 +63,11 @@ export function SessionsPage() {
     const { rowCentered, small } = useLayoutStyles();
     const [params, setParams] = useSearchParams();
     const [isStarting, setIsStarting] = useState(false);
+    const space = useSpace();
+    const canConfigure = useCan('configure');
+    const canRun = useCan('run');
     const filter: SessionFilter = {
+        space_id: space.id,
         status: STATUSES.find(({ value }) => value === params.get('status'))?.value,
         agent_id: params.get('agent') || undefined,
         deployment_id: params.get('deployment') || undefined,
@@ -70,8 +75,9 @@ export function SessionsPage() {
     };
     const isFiltered = [filter.status, filter.agent_id, filter.deployment_id].some((value) => value !== undefined);
     const sessions = useInfiniteQuery({ ...sessionsQuery(filter), placeholderData: keepPreviousData });
-    const agents = useQuery(agentsQuery(true)).data ?? [];
-    const deployments = useQuery(deploymentsQuery(true)).data ?? [];
+    // the agents are listed for who may configure the workspace
+    const agents = useQuery({ ...agentsQuery(space.id, true), enabled: canConfigure }).data ?? [];
+    const deployments = useQuery(deploymentsQuery(space.id, true)).data ?? [];
 
     const change = (name: string, value: string) =>
         setParams(
@@ -131,9 +137,11 @@ export function SessionsPage() {
             title="Sessions"
             about="Every run of an agent: follow it, write to it, or stop it."
             actions={
-                <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsStarting(true)}>
-                    Start session
-                </Button>
+                canRun && (
+                    <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsStarting(true)}>
+                        Start session
+                    </Button>
+                )
             }
         >
             <div className={rowCentered}>
@@ -143,12 +151,14 @@ export function SessionsPage() {
                     choices={STATUSES}
                     onChange={(value) => change('status', value)}
                 />
-                <FilterChoice
-                    label="agent"
-                    value={filter.agent_id ?? ''}
-                    choices={agents.map(toChoice)}
-                    onChange={(value) => change('agent', value)}
-                />
+                {canConfigure && (
+                    <FilterChoice
+                        label="agent"
+                        value={filter.agent_id ?? ''}
+                        choices={agents.map(toChoice)}
+                        onChange={(value) => change('agent', value)}
+                    />
+                )}
                 <FilterChoice
                     label="deployment"
                     value={filter.deployment_id ?? ''}

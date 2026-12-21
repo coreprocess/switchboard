@@ -129,6 +129,8 @@ pub struct Credential {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Vault {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     pub display_name: String,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,

@@ -69,6 +69,8 @@ pub struct EnvironmentSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Environment {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     #[serde(flatten)]
     pub spec: EnvironmentSpec,
     pub created_at: Timestamp,

@@ -13,6 +13,7 @@ use crate::{Db, db_error};
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     spec: Json<EnvironmentSpec>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -23,6 +24,7 @@ impl From<Row> for Environment {
     fn from(row: Row) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             spec: row.spec.0,
             created_at: row.created_at.into(),
             updated_at: row.updated_at.into(),
@@ -52,13 +54,19 @@ impl Db {
         Ok(row.map(Environment::from))
     }
 
-    pub async fn create_environment(&self, spec: &EnvironmentSpec) -> Result<Environment> {
+    pub async fn create_environment(
+        &self,
+        space_id: &str,
+        spec: &EnvironmentSpec,
+    ) -> Result<Environment> {
         spec.validate()?;
+        self.space_for(space_id).await?;
         let id = new_id(Kind::Environment);
         let row: Row = sqlx::query_as(
-            "insert into environments (id, name, spec) values ($1, $2, $3) returning *",
+            "insert into environments (id, space_id, name, spec) values ($1, $2, $3, $4) returning *",
         )
         .bind(id)
+        .bind(space_id)
         .bind(&spec.name)
         .bind(Json(spec))
         .fetch_one(&self.pool)

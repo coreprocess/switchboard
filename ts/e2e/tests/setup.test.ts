@@ -36,7 +36,7 @@ test('from an environment to a session, which waits for its first message', asyn
         await expect(field(page, 'Description')).toHaveValue('My text');
         await expect(page.getByRole('textbox', { name: /What the agent is for/ })).toHaveValue('Their instructions');
         await button(page, 'Save as new version').click();
-        await expect(page.getByText('Saved as version 3')).toBeVisible();
+        await expect(page.getByText('Saved as version 3').first()).toBeVisible();
     });
 
     await page.goto('/deployments/new');

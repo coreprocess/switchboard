@@ -2,7 +2,8 @@
 //!
 //! Every handler of the API carries a `#[utoipa::path]` description and is registered through `utoipa_axum`, so a
 //! route cannot exist without its entry in `spec/openapi.json`. Routes are registered either for users or for
-//! admins; the check sits on the router, not in the handlers.
+//! admins, and the router checks that role. What a user may do depends on the workspace: every handler for users
+//! asks `access::Access` before it reads or changes something.
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use utoipa::{
 };
 use utoipa_axum::router::OpenApiRouter;
 
+pub mod access;
 pub mod config;
 pub mod error;
 pub mod identity;

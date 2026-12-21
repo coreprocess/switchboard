@@ -14,7 +14,7 @@ export function usePerson(): Person {
     return person;
 }
 
-/** Only administrators change definitions; everyone works with sessions. */
+/** Administrators may do everything in every workspace, and a few things only they may do. */
 export function useIsAdmin(): boolean {
     return usePerson().identity.role === 'admin';
 }

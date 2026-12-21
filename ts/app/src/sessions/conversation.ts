@@ -17,7 +17,8 @@ import type {
 /** The key of the session's own thread; subagents' threads have IDs. */
 export const MAIN = 'main';
 
-export type UserEntry = { kind: 'user'; id: string; at: string; content: ContentBlock[] };
+/** A message of a person, or of the integration that speaks for people; `sentBy` names who wrote it here. */
+export type UserEntry = { kind: 'user'; id: string; at: string; content: ContentBlock[]; sentBy?: string };
 
 export type Entry =
     | UserEntry
@@ -163,7 +164,10 @@ class Draft {
         switch (event.type) {
             case 'user.message':
                 // it becomes part of the conversation when a turn takes it
-                this.next.queued = [...this.next.queued, { kind: 'user', id, at, content: event.content }];
+                this.next.queued = [
+                    ...this.next.queued,
+                    { kind: 'user', id, at, content: event.content, sentBy: event.sent_by?.name },
+                ];
                 return;
             case 'user.interrupt':
                 this.next.turn = { ...this.next.turn, isInterrupted: true };

@@ -74,17 +74,37 @@ pub(crate) async fn put_shared(
 }
 
 impl Db {
-    pub async fn put_file(&self, name: &str, media_type: &str, content: &[u8]) -> Result<String> {
+    /// Stores a file. `uploaded_by` is the person who sent it over the API; files Switchboard makes have none.
+    pub async fn put_file(
+        &self,
+        name: &str,
+        media_type: &str,
+        content: &[u8],
+        uploaded_by: Option<&str>,
+    ) -> Result<String> {
         let id = new_id(Kind::File);
-        sqlx::query("insert into files (id, name, media_type, content) values ($1, $2, $3, $4)")
-            .bind(&id)
-            .bind(name)
-            .bind(media_type)
-            .bind(content)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::internal)?;
+        sqlx::query(
+            "insert into files (id, name, media_type, content, uploaded_by) values ($1, $2, $3, $4, $5)",
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(media_type)
+        .bind(content)
+        .bind(uploaded_by)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
         Ok(id)
+    }
+
+    /// Whether this person uploaded the file.
+    pub async fn is_upload_of(&self, person_id: &str, file_id: &str) -> Result<bool> {
+        sqlx::query_scalar("select exists (select 1 from files where id = $2 and uploaded_by = $1)")
+            .bind(person_id)
+            .bind(file_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Error::internal)
     }
 
     pub async fn file_info(&self, id: &str) -> Result<Option<FileInfo>> {
@@ -172,6 +192,25 @@ impl Db {
             .fetch_optional(&self.pool)
             .await
             .map_err(Error::internal)
+    }
+
+    /// Whether the session has the file: as an upload or a file its agent shared, as a resource, or in something
+    /// that was sent to it. Whoever may read the session may read these files, and no others. What the model
+    /// writes does not count: an ID in a tool's input opens nothing.
+    pub async fn session_has_file(&self, session_id: &str, file_id: &str) -> Result<bool> {
+        sqlx::query_scalar(
+            "select exists (select 1 from files where id = $2 and session_id = $1)
+                 or exists (select 1 from sessions where id = $1
+                            and resources @> jsonb_build_array(jsonb_build_object('file_id', $2::text)))
+                 or exists (select 1 from events where session_id = $1 and type like 'user.%'
+                            and jsonb_path_exists(body, '$.**.file_id ? (@ == $id)',
+                                                  jsonb_build_object('id', $2::text)))",
+        )
+        .bind(session_id)
+        .bind(file_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(Error::internal)
     }
 
     /// Deletes the file; a file that is gone already counts as deleted.

@@ -2,6 +2,7 @@ import { makeStyles, ProgressBar } from '@fluentui/react-components';
 import { useQuery } from '@tanstack/react-query';
 import type { Resource, Session } from '@this/switchboard-api/types.ts';
 import { deploymentsQuery, environmentsQuery, memoryStoresQuery, vaultsQuery } from '../queries.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { CopyableId } from '../ui/CopyableId.tsx';
 import { Facts } from '../ui/Facts.tsx';
 import { formatCompact, formatCount, formatMoment, formatUsd, inputTokens } from '../ui/format.ts';
@@ -72,10 +73,17 @@ function ResourceView({ resource, stores }: { resource: Resource; stores: Named[
 /** What the session runs with, and what it has used so far. */
 export function SessionDetails({ session }: { session: Session }) {
     const styles = useStyles();
-    const deployments = useQuery(deploymentsQuery(true)).data;
-    const environments = useQuery(environmentsQuery(true)).data;
-    const vaults = useQuery(vaultsQuery(true)).data?.map(({ id, display_name: name }) => ({ id, name }));
-    const stores = useQuery(memoryStoresQuery(true)).data;
+    const space = useSpace();
+    // how the session is set up is shown to who may configure the workspace; the server leaves it out for others
+    const canConfigure = useCan('configure');
+    const setUp = { enabled: canConfigure };
+    const deployments = useQuery(deploymentsQuery(space.id, true)).data;
+    const environments = useQuery({ ...environmentsQuery(space.id, true), ...setUp }).data;
+    const vaults = useQuery({ ...vaultsQuery(space.id, true), ...setUp }).data?.map(({ id, display_name: name }) => ({
+        id,
+        name,
+    }));
+    const stores = useQuery({ ...memoryStoresQuery(space.id, true), ...setUp }).data;
     const { agent, deployment_id: deploymentId, metadata } = session;
     const effort = agent.model.effort;
     return (
@@ -85,7 +93,11 @@ export function SessionDetails({ session }: { session: Session }) {
                     label: 'Agent',
                     value: (
                         <>
-                            {agent.id ? <TextLink to={`/agents/${agent.id}`}>{agent.name}</TextLink> : agent.name}
+                            {agent.id && canConfigure ? (
+                                <TextLink to={`/agents/${agent.id}`}>{agent.name}</TextLink>
+                            ) : (
+                                agent.name
+                            )}
                             {agent.version && `, version ${agent.version}`}
                         </>
                     ),
@@ -103,7 +115,7 @@ export function SessionDetails({ session }: { session: Session }) {
                           ),
                       }
                     : undefined,
-                {
+                canConfigure && {
                     label: 'Environment',
                     value: (
                         <TextLink to={`/environments/${session.environment_id}`}>
@@ -111,7 +123,7 @@ export function SessionDetails({ session }: { session: Session }) {
                         </TextLink>
                     ),
                 },
-                {
+                canConfigure && {
                     label: 'Vaults',
                     value:
                         session.vault_ids.length === 0 ? (
@@ -126,7 +138,7 @@ export function SessionDetails({ session }: { session: Session }) {
                             </div>
                         ),
                 },
-                {
+                canConfigure && {
                     label: 'Memory and files',
                     value:
                         session.resources.length === 0 ? (

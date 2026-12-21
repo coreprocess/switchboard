@@ -14,7 +14,7 @@ use crate::common::Server;
 async fn an_agent_is_changed_on_the_version_one_has_seen() {
     let server = Server::open().await;
     let spec = json!({"name": "ops", "model": {"id": "echo"}});
-    let agent = server.ok("POST", "/v1/agents", Some(spec)).await;
+    let agent = server.create("/v1/agents", spec).await;
     let path = format!("/v1/agents/{}", agent["id"].as_str().expect("an ID"));
 
     let change =
@@ -82,8 +82,13 @@ async fn deployments_and_environments_are_changed_on_the_state_one_has_seen() {
 #[tokio::test]
 async fn mistakes_are_explained() {
     let server = Server::open().await;
+    let space = server.space().await;
     let (status, body) = server
-        .call("POST", "/v1/agents", Some(json!({"name": "ops"})))
+        .call(
+            "POST",
+            "/v1/agents",
+            Some(json!({"space_id": space, "name": "ops"})),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["type"], "invalid_request_error");
@@ -101,7 +106,7 @@ async fn mistakes_are_explained() {
 async fn secrets_go_in_and_never_come_out() {
     let server = Server::open().await;
     let vault = server
-        .ok("POST", "/v1/vaults", Some(json!({"display_name": "main"})))
+        .create("/v1/vaults", json!({"display_name": "main"}))
         .await;
     let path = format!(
         "/v1/vaults/{}/credentials",
@@ -128,6 +133,8 @@ async fn secrets_go_in_and_never_come_out() {
     assert_eq!(listed["data"][0]["status"], "active");
     assert!(!listed.to_string().contains("very-secret"));
 
+    let allowed = ["https://logs.example.com/mcp"];
+    server.test_db.allow_servers(&allowed).await;
     let sign_in = json!({
         "display_name": "Logs", "auth": {"type": "mcp_oauth", "mcp_server_url": "https://logs.example.com/mcp"},
     });
@@ -162,7 +169,7 @@ async fn a_failed_sign_in_comes_back_to_the_web_app() {
 async fn memories_are_not_overwritten_by_accident() {
     let server = Server::open().await;
     let store = server
-        .ok("POST", "/v1/memory_stores", Some(json!({"name": "notes"})))
+        .create("/v1/memory_stores", json!({"name": "notes"}))
         .await;
     let store = format!("/v1/memory_stores/{}", store["id"].as_str().expect("an ID"));
     let file = format!("{store}/memory?path=a%2Fb.md");
@@ -199,7 +206,7 @@ async fn skills_are_versioned_folders() {
     // "---\nname: ops\ndescription: Looks at logs\n---\n"
     let main = "LS0tCm5hbWU6IG9wcwpkZXNjcmlwdGlvbjogTG9va3MgYXQgbG9ncwotLS0K";
     let files = json!({"files": [{"path": "SKILL.md", "content": main}]});
-    let skill = server.ok("POST", "/v1/skills", Some(files.clone())).await;
+    let skill = server.create("/v1/skills", files.clone()).await;
     assert_eq!(skill["name"], "ops");
     let path = format!("/v1/skills/{}", skill["id"].as_str().expect("an ID"));
     let same = server.ok("PUT", &path, Some(files.clone())).await;
@@ -212,8 +219,9 @@ async fn skills_are_versioned_folders() {
 }
 
 #[tokio::test]
-async fn files_come_back_as_downloads() {
+async fn files_come_back_as_downloads_of_the_session_that_knows_them() {
     let server = Server::open().await;
+    let deployment = server.deploy().await;
     let upload = Request::post("/v1/files?name=page.html")
         .header(header::CONTENT_TYPE, "text/html")
         .body(Body::from("<script>alert(1)</script>"))
@@ -224,11 +232,22 @@ async fn files_come_back_as_downloads() {
         .await
         .expect("a body");
     let stored: serde_json::Value = serde_json::from_slice(&body).expect("json");
-    let path = format!(
-        "/v1/files/{}/content",
-        stored["id"].as_str().expect("an ID")
-    );
-    let response = server.send("GET", &path, None).await;
+    let file = stored["id"].as_str().expect("an ID");
+    let attached = json!([{"type": "document", "source": {"type": "file", "file_id": file}}]);
+    let mut sessions = Vec::new();
+    for content in [attached, json!([])] {
+        let start = json!({"deployment_id": deployment, "content": content});
+        let session = server.ok("POST", "/v1/sessions", Some(start)).await;
+        let id = session["id"].as_str().expect("an ID");
+        sessions.push(format!("/v1/sessions/{id}/files/{file}/content"));
+    }
+    let (status, _) = server.call("GET", &sessions[1], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another session's file");
+    let old = format!("/v1/files/{file}/content");
+    let (status, _) = server.call("GET", &old, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a file alone is not read");
+    let response = server.send("GET", &sessions[0], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_DISPOSITION],
         "attachment"
@@ -247,8 +266,10 @@ async fn files_come_back_as_downloads() {
 #[tokio::test]
 async fn a_github_app_needs_no_secret() {
     let server = Server::open().await;
+    let allowed = ["https://mcp.example.com", "https://mcp.example.com/v2"];
+    server.test_db.allow_servers(&allowed).await;
     let vault = server
-        .ok("POST", "/v1/vaults", Some(json!({"display_name": "main"})))
+        .create("/v1/vaults", json!({"display_name": "main"}))
         .await;
     let path = format!(
         "/v1/vaults/{}/credentials",
@@ -301,8 +322,14 @@ async fn the_own_identity_signs_in_to_configured_servers_only() {
         Authenticator::new(sign_in).expect("set up")
     })
     .await;
+    // the workspace allows both servers: what is refused below is refused by the configuration
+    let allowed = [
+        "https://mcp.example.com/mcp",
+        "https://other.example.com/mcp",
+    ];
+    server.test_db.allow_servers(&allowed).await;
     let vault = server
-        .ok("POST", "/v1/vaults", Some(json!({"display_name": "main"})))
+        .create("/v1/vaults", json!({"display_name": "main"}))
         .await;
     let path = format!(
         "/v1/vaults/{}/credentials",

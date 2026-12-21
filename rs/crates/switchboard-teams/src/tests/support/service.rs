@@ -66,6 +66,7 @@ impl SessionService for FakeSessions {
                 .ok_or_else(|| Error::not_found("the agent"))?;
             let session: Session = serde_json::from_value(json!({
                 "id": id,
+                "space_id": deployment.space_id,
                 "title": new.title,
                 "status": "idle",
                 "agent": { "id": agent.id, "name": agent.spec.name, "model": agent.spec.model },

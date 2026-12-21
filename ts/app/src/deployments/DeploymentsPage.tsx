@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { agentsQuery, deploymentsQuery, environmentsQuery } from '../queries.ts';
 import { StartSessionDialog } from '../sessions/StartSessionDialog.tsx';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { formatUsd } from '../ui/format.ts';
@@ -16,23 +16,16 @@ import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 
 export function DeploymentsPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
+    const canRun = useCan('run');
     const { small } = useLayoutStyles();
     const [showsArchived, setShowsArchived] = useState(false);
     const [starting, setStarting] = useState<string>();
-    const agents = useQuery(agentsQuery(true)).data;
-    const environments = useQuery(environmentsQuery(true)).data;
+    const agents = useQuery(agentsQuery(space.id, true)).data;
+    const environments = useQuery(environmentsQuery(space.id, true)).data;
 
-    const columns: Column<Deployment>[] = [
-        { label: 'Name', render: ({ name }) => name },
-        {
-            label: 'Description',
-            render: ({ description, archived_at }) => (
-                <>
-                    <ArchivedBadge archivedAt={archived_at} /> {description}
-                </>
-            ),
-        },
+    const setUp: Column<Deployment>[] = [
         {
             label: 'Agent',
             render: ({ agent }) => (
@@ -47,27 +40,41 @@ export function DeploymentsPage() {
             render: ({ environment_id }) =>
                 environments?.find(({ id }) => id === environment_id)?.name ?? environment_id,
         },
+    ];
+    const actions: Column<Deployment> = {
+        label: 'Actions',
+        hasControls: true,
+        render: ({ id, name, archived_at }) =>
+            !archived_at && (
+                <Button
+                    size="small"
+                    icon={<PlayRegular />}
+                    aria-label={`Start a session of ${name}`}
+                    onClick={() => setStarting(id)}
+                >
+                    Start
+                </Button>
+            ),
+    };
+    const columns: Column<Deployment>[] = [
+        { label: 'Name', render: ({ name }) => name },
+        {
+            label: 'Description',
+            render: ({ description, archived_at }) => (
+                <>
+                    <ArchivedBadge archivedAt={archived_at} /> {description}
+                </>
+            ),
+        },
+        // how a deployment is put together says something to who may see its parts
+        ...(canConfigure ? setUp : []),
         {
             label: 'Budget',
             isNumber: true,
             render: ({ budget }) => (budget ? formatUsd(budget.max_list_cost_usd) : 'None'),
         },
         { label: 'Saved', render: ({ updated_at }) => <Moment time={updated_at} /> },
-        {
-            label: 'Actions',
-            hasControls: true,
-            render: ({ id, name, archived_at }) =>
-                !archived_at && (
-                    <Button
-                        size="small"
-                        icon={<PlayRegular />}
-                        aria-label={`Start a session of ${name}`}
-                        onClick={() => setStarting(id)}
-                    >
-                        Start
-                    </Button>
-                ),
-        },
+        ...(canRun ? [actions] : []),
     ];
 
     return (
@@ -76,13 +83,13 @@ export function DeploymentsPage() {
                 title="Deployments"
                 about="An agent with everything a session needs: environment, credentials, memory and budget."
                 actions={
-                    isAdmin && (
+                    canConfigure && (
                         <Button appearance="primary" icon={<AddRegular />} onClick={() => navigate('/deployments/new')}>
                             New deployment
                         </Button>
                     )
                 }
-                query={useQuery(deploymentsQuery(showsArchived))}
+                query={useQuery(deploymentsQuery(space.id, showsArchived))}
                 columns={columns}
                 rowKey={({ id }) => id}
                 rowLink={({ id }) => `/deployments/${id}`}

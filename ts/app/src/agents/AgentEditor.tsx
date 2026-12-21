@@ -2,7 +2,7 @@ import { Button, MessageBar, MessageBarActions, MessageBarBody } from '@fluentui
 import { useMutation } from '@tanstack/react-query';
 import type { Agent, AgentSpec } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
 import { EditingContext } from '../ui/Editing.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { LeaveGuard } from '../ui/LeaveGuard.tsx';
@@ -27,8 +27,7 @@ type Props = {
 /** Edits an agent. When someone else saves meanwhile, both changes come together here. */
 export function AgentEditor({ agent, start, save, onSaved }: Props) {
     const { column } = useLayoutStyles();
-    const isAdmin = useIsAdmin();
-    const canEdit = isAdmin && !agent?.archived_at;
+    const canEdit = useCan('configure') && !agent?.archived_at;
     const [base, setBase] = useState({ version: agent?.version ?? 0, spec: agent ?? start });
     const [form, setForm] = useState(() => toForm(base.spec));
     const [clashes, setClashes] = useState<ReturnType<typeof mergeSpecs>['clashes']>([]);

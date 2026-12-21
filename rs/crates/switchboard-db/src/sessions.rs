@@ -11,6 +11,7 @@ use switchboard_core::{
     id::{Kind, new_id},
     money::Usd,
     session::{Budget, Resource, Session, SessionAgent, SessionStatus, Usage},
+    space::Person,
 };
 use time::OffsetDateTime;
 
@@ -20,6 +21,8 @@ use crate::{Db, events::EventLog, files::give_uploads};
 pub struct SessionRecord {
     /// A new one when absent.
     pub id: Option<String>,
+    /// The workspace of the deployment it starts from.
+    pub space_id: String,
     pub title: Option<String>,
     pub agent: SessionAgent,
     pub deployment_id: Option<String>,
@@ -33,11 +36,24 @@ pub struct SessionRecord {
     pub first_message: Vec<ContentBlock>,
     /// Uploads for its sandbox.
     pub uploads: Vec<String>,
+    /// Who sends the first message, when it is a person.
+    pub sender: Option<Person>,
+}
+
+/// The sessions a person may see: all of the workspaces they read, and their own where they run agents.
+#[derive(Debug, Clone, Default)]
+pub struct Visible {
+    pub person_id: String,
+    pub read_all: Vec<String>,
+    pub run: Vec<String>,
 }
 
 /// Which sessions a list shows.
 #[derive(Debug, Clone, Default)]
 pub struct SessionFilter {
+    pub space_id: Option<String>,
+    /// Everything when absent.
+    pub visible: Option<Visible>,
     pub agent_id: Option<String>,
     pub deployment_id: Option<String>,
     pub status: Option<SessionStatus>,
@@ -52,6 +68,7 @@ pub struct SessionFilter {
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     title: Option<String>,
     status: String,
     stop_reason: Option<Json<StopReason>>,
@@ -82,6 +99,7 @@ impl TryFrom<Row> for Session {
                 Error::internal(format!("unknown session status '{}'", row.status))
             })?,
             id: row.id,
+            space_id: row.space_id,
             title: row.title,
             stop_reason: row.stop_reason.map(|reason| reason.0),
             agent: row.agent.0,
@@ -133,12 +151,16 @@ impl Db {
             .as_ref()
             .map(|(time, id)| (OffsetDateTime::from(*time), id.as_str()))
             .unzip();
+        let visible = filter.visible.as_ref();
         let rows: Vec<Row> = sqlx::query_as(
             "select * from sessions
              where ($1::text is null or agent_id = $1) and ($2::text is null or deployment_id = $2)
                and ($3::text is null or status = $3) and ($4 or archived_at is null)
                and ($5::timestamptz is null or (created_at, id) < ($5, $6))
                and ($7::text is null or metadata ->> 'created_by_id' = $7)
+               and ($9::text is null or space_id = $9)
+               and ($10::text is null or space_id = any($11)
+                    or (space_id = any($12) and metadata ->> 'created_by_id' = $10))
              order by created_at desc, id desc limit $8",
         )
         .bind(&filter.agent_id)
@@ -149,6 +171,10 @@ impl Db {
         .bind(before_id)
         .bind(&filter.created_by_id)
         .bind(filter.limit.clamp(1, 200))
+        .bind(&filter.space_id)
+        .bind(visible.map(|visible| &visible.person_id))
+        .bind(visible.map(|visible| &visible.read_all))
+        .bind(visible.map(|visible| &visible.run))
         .fetch_all(&self.pool)
         .await
         .map_err(Error::internal)?;
@@ -161,8 +187,8 @@ impl Db {
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query(
             "insert into sessions (id, title, status, agent_id, agent, deployment_id, environment_id, environment,
-                                   vault_ids, resources, budget_micros, metadata)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                                   vault_ids, resources, budget_micros, metadata, space_id)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&id)
         .bind(&record.title)
@@ -176,6 +202,7 @@ impl Db {
         .bind(Json(&record.resources))
         .bind(record.budget.as_ref().map(|budget| budget.max_list_cost_usd.micros()))
         .bind(Json(&record.metadata))
+        .bind(&record.space_id)
         .execute(&mut *tx)
         .await
         .map_err(Error::internal)?;
@@ -194,7 +221,8 @@ impl Db {
             let message = EventBody::UserMessage {
                 content: record.first_message.clone(),
             };
-            log.append(&mut tx, &new_id(Kind::Event), None, &message, false)
+            let sender = record.sender.as_ref();
+            log.append_from(&mut tx, &new_id(Kind::Event), None, &message, false, sender)
                 .await?;
             log.append(
                 &mut tx,
@@ -214,13 +242,14 @@ impl Db {
 
     /// See `SessionService::send`.
     pub async fn send(&self, session_id: &str, events: Vec<IncomingEvent>) -> Result<Vec<String>> {
-        self.send_with_uploads(session_id, events, &[]).await
+        self.send_from(session_id, None, events, &[]).await
     }
 
-    /// The same, with uploads for the session's sandbox.
-    pub async fn send_with_uploads(
+    /// The same for events a person sends, with uploads for the session's sandbox.
+    pub async fn send_from(
         &self,
         session_id: &str,
+        sender: Option<&Person>,
         events: Vec<IncomingEvent>,
         uploads: &[String],
     ) -> Result<Vec<String>> {
@@ -273,7 +302,7 @@ impl Db {
                     false
                 }
             };
-            log.append(&mut tx, &id, None, &event.into(), !waits)
+            log.append_from(&mut tx, &id, None, &event.into(), !waits, sender)
                 .await?;
             ids.push(id);
         }

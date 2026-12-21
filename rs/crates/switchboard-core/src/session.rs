@@ -13,6 +13,10 @@ use crate::{
     money::Usd,
 };
 
+/// The metadata of a session that name the person who started it.
+pub const CREATED_BY: &str = "created_by";
+pub const CREATED_BY_ID: &str = "created_by_id";
+
 /// The most a session may cost at list prices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Budget {
@@ -125,6 +129,27 @@ pub struct SessionAgent {
     pub subagents: Vec<SessionAgent>,
 }
 
+impl SessionAgent {
+    /// What people see who may not configure the workspace: which agent it is, not how it is instructed.
+    #[must_use]
+    pub fn summary(self) -> Self {
+        Self {
+            id: self.id,
+            version: self.version,
+            name: self.name,
+            description: self.description,
+            model: self.model,
+            system: None,
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            advisor: None,
+            inline_subagents: false,
+            subagents: Vec::new(),
+        }
+    }
+}
+
 /// Tokens and what they cost at list prices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 pub struct Usage {
@@ -160,6 +185,8 @@ impl std::ops::AddAssign for Usage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Session {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     pub title: Option<String>,
     pub status: SessionStatus,
     /// Why the session is idle; absent before its first turn ended and while it runs.
@@ -180,4 +207,22 @@ pub struct Session {
     pub updated_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
+}
+
+impl Session {
+    /// The person who started it through the API or the MCP server (`metadata.created_by_id`).
+    pub fn created_by_id(&self) -> Option<&str> {
+        self.metadata.get(CREATED_BY_ID).map(String::as_str)
+    }
+
+    /// What people see who may not configure the workspace: the conversation and its cost, not the configuration.
+    #[must_use]
+    pub fn summary(self) -> Self {
+        Self {
+            agent: self.agent.summary(),
+            vault_ids: Vec::new(),
+            resources: Vec::new(),
+            ..self
+        }
+    }
 }

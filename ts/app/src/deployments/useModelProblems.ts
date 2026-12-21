@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { agentsQuery, agentVersionsQuery, modelsQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import type { DeploymentForm } from './deploymentForm.ts';
 
 /** Why sessions of the deployment would be refused because of a model the agent uses, or brings in. */
 export function useModelProblems({ agent: reference, budget }: DeploymentForm): string[] {
     const models = useQuery(modelsQuery).data;
-    const agents = useQuery(agentsQuery(true)).data ?? [];
+    const agents = useQuery(agentsQuery(useSpace().id, true)).data ?? [];
     const versions = useQuery({ ...agentVersionsQuery(reference.id), enabled: reference.id !== '' }).data ?? [];
     const agent = reference.version ? versions.find(({ version }) => version === reference.version) : versions[0];
     if (models === undefined || agent === undefined) {

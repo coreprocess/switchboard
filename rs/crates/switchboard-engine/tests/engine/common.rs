@@ -164,9 +164,10 @@ impl Stage {
             json!({"name": "plain", "config": {"networking": {"type": "unrestricted"}}}),
         )
         .expect("an environment");
+        let space = test_db.space().await;
         let environment = test_db
             .db
-            .create_environment(&environment)
+            .create_environment(&space, &environment)
             .await
             .expect("stored");
         let engine = engine(&test_db, models.clone());
@@ -209,7 +210,20 @@ impl Stage {
     /// Stores an agent with a deployment of the same name; returns the deployment's ID.
     pub async fn deploy(&self, agent: Value, extra: Value) -> String {
         let agent: AgentSpec = serde_json::from_value(agent).expect("an agent");
-        let agent = self.test_db.db.create_agent(&agent).await.expect("stored");
+        let space = self.test_db.space().await;
+        // the workspace allows whatever the tests' agents name
+        let servers: Vec<&str> = agent
+            .mcp_servers
+            .iter()
+            .map(|server| server.url.as_str())
+            .collect();
+        self.test_db.allow_servers(&servers).await;
+        let agent = self
+            .test_db
+            .db
+            .create_agent(&space, &agent)
+            .await
+            .expect("stored");
         let mut spec = json!({
             "name": agent.spec.name,
             "agent": {"id": agent.id},
@@ -221,7 +235,7 @@ impl Stage {
         let spec: DeploymentSpec = serde_json::from_value(spec).expect("a deployment");
         self.test_db
             .db
-            .create_deployment(&spec)
+            .create_deployment(&space, &spec)
             .await
             .expect("stored")
             .id

@@ -5,21 +5,22 @@ use std::{collections::BTreeMap, sync::Arc};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use switchboard_core::{
-    Error, Timestamp,
+    Timestamp,
     content::{ContentBlock, Source},
     event::{IncomingEvent, SessionEvent, StopReason},
     service::{EventQuery, NewSession, Order, SessionService},
-    session::{Session, SessionStatus, Usage},
+    session::{CREATED_BY, CREATED_BY_ID, Session, SessionStatus, Usage},
+    space::Right,
     text::neutralise,
 };
 use switchboard_db::sessions::SessionFilter;
 use utoipa::{IntoParams, ToSchema};
 
-use super::{DONE, List};
+use super::{DONE, List, files::check_named};
 use crate::{
     AppState,
-    error::{ApiError, ApiResult, Body, ErrorKind, Failures, Ids, Params},
-    identity::{Identity, Role},
+    access::{Access, CONFIGURE},
+    error::{ApiError, ApiResult, Body, Failures, Ids, Params},
 };
 
 const PAGE: i64 = 50;
@@ -28,6 +29,8 @@ const MAX_PAGE: i64 = 200;
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SessionQuery {
+    /// Only the sessions of this workspace.
+    pub space_id: Option<String>,
     pub agent_id: Option<String>,
     pub deployment_id: Option<String>,
     pub status: Option<SessionStatus>,
@@ -44,6 +47,7 @@ pub struct SessionQuery {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SessionSummary {
     pub id: String,
+    pub space_id: String,
     pub title: Option<String>,
     pub status: SessionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,6 +69,7 @@ impl From<Session> for SessionSummary {
     fn from(session: Session) -> Self {
         Self {
             id: session.id,
+            space_id: session.space_id,
             title: session.title,
             status: session.status,
             stop_reason: session.stop_reason,
@@ -124,15 +129,19 @@ pub struct SentEvents {
     pub event_ids: Vec<String>,
 }
 
-/// Sessions, newest first.
+/// The sessions the person may read, newest first: all of the workspaces they have `read_all` in, and their own
+/// where they have `run`.
 #[utoipa::path(get, path = "/v1/sessions", tag = "sessions", operation_id = "list_sessions", params(SessionQuery),
     responses((status = 200, body = SessionPage), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Params(query): Params<SessionQuery>,
 ) -> ApiResult<Json<SessionPage>> {
     let limit = query.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     let filter = SessionFilter {
+        space_id: query.space_id,
+        visible: access.visible_sessions(),
         agent_id: query.agent_id,
         deployment_id: query.deployment_id,
         status: query.status,
@@ -160,15 +169,24 @@ fn read_page(page: &str) -> ApiResult<(Timestamp, String)> {
         .ok_or_else(|| ApiError::invalid("page: not from an earlier answer"))
 }
 
+/// Starts a session from a deployment; needs `run` in its workspace.
 #[utoipa::path(post, path = "/v1/sessions", tag = "sessions", operation_id = "create_session",
     request_body = SessionStart, responses((status = 201, body = Session), Failures))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
-    identity: Identity,
+    access: Access,
     Body(start_from): Body<SessionStart>,
 ) -> ApiResult<(StatusCode, Json<Session>)> {
-    let session = start(&state, identity, start_from, Uploads::default()).await?;
-    Ok((StatusCode::CREATED, Json(session)))
+    let session = start(&state, &access, start_from, Uploads::default()).await?;
+    Ok((StatusCode::CREATED, Json(shown_to(&access, session))))
+}
+
+/// How a session is configured (instructions, tools, vaults, resources) is for those who configure its workspace.
+fn shown_to(access: &Access, session: Session) -> Session {
+    if access.has(&session.space_id, Right::Configure) {
+        return session;
+    }
+    session.summary()
 }
 
 /// Files a person gives to a session together with a message.
@@ -179,16 +197,26 @@ pub struct Uploads {
     pub notice: Option<ContentBlock>,
 }
 
-/// Starts a session for a person. The metadata say who it was.
+/// Starts a session for a person who may run agents in the deployment's workspace. The metadata say who it was.
 pub async fn start(
     state: &AppState,
-    identity: Identity,
+    access: &Access,
     start: SessionStart,
     uploads: Uploads,
 ) -> ApiResult<Session> {
+    let deployment = state.db.deployment(&start.deployment_id).await?;
+    access.check(
+        deployment,
+        &[Right::Run],
+        "the deployment",
+        "starting sessions",
+    )?;
+    let named = start.content.iter().filter_map(ContentBlock::file_id);
+    check_named(state, access, named, &[], None).await?;
+    let person = access.person();
     let created_by = [
-        ("created_by", identity.name),
-        ("created_by_id", identity.id),
+        (CREATED_BY, person.name.clone()),
+        (CREATED_BY_ID, person.id.clone()),
     ];
     let mut first_message = from_person(start.content);
     first_message.extend(uploads.notice);
@@ -202,22 +230,24 @@ pub async fn start(
                 .into(),
             first_message,
             uploads: uploads.ids,
+            sender: Some(person),
             ..NewSession::default()
         })
         .await?;
     Ok(session)
 }
 
+/// A session. The agent's instructions and tools, the vaults and the resources are left out for people who may not
+/// configure the workspace.
 #[utoipa::path(get, path = "/v1/sessions/{id}", tag = "sessions", operation_id = "get_session",
     params(("id" = String, Path)), responses((status = 200, body = Session), Failures))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<Json<Session>> {
-    let session = state.db.session(&id).await?;
-    Ok(Json(
-        session.ok_or_else(|| Error::not_found("the session"))?,
-    ))
+    let session = access.readable(state.db.session(&id).await?)?;
+    Ok(Json(shown_to(&access, session)))
 }
 
 /// The log of a session.
@@ -225,9 +255,11 @@ pub async fn get(
     params(("id" = String, Path), EventParams), responses((status = 200, body = List<SessionEvent>), Failures))]
 pub async fn events(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Params(params): Params<EventParams>,
 ) -> ApiResult<Json<List<SessionEvent>>> {
+    access.readable(state.db.session(&id).await?)?;
     let query = EventQuery {
         after_seq: params.after_seq,
         before_seq: params.before_seq,
@@ -249,17 +281,18 @@ pub async fn events(
     Ok(Json(List { data }))
 }
 
-/// Sends messages, interrupts and answers to a session. Results of custom tools are for admins: they come from the
-/// integration that added the tools.
+/// Sends messages, interrupts and answers to a session: one's own, or any session of a workspace one has
+/// `continue_all` in. Results of custom tools are for admins: they come from the integration that added the tools.
 #[utoipa::path(post, path = "/v1/sessions/{id}/events", tag = "sessions", operation_id = "send_events",
     params(("id" = String, Path)), request_body = EventInput,
     responses((status = 200, body = SentEvents), Failures))]
 pub async fn send(
     State(state): State<Arc<AppState>>,
-    identity: Identity,
+    access: Access,
     Ids(id): Ids<String>,
     Body(input): Body<EventInput>,
 ) -> ApiResult<Json<SentEvents>> {
+    access.continuable(state.db.session(&id).await?)?;
     if input.events.is_empty() {
         return Err(ApiError::invalid("events: at least one"));
     }
@@ -267,37 +300,52 @@ pub async fn send(
         .events
         .iter()
         .any(|event| matches!(event, IncomingEvent::CustomToolResult { .. }));
-    if has_results && identity.role < Role::Admin {
-        return Err(ApiError::new(
-            ErrorKind::PermissionError,
-            "Only administrators can answer for a custom tool.",
-        ));
+    if has_results {
+        access.require_admin("answer for a custom tool")?;
     }
+    let named: Vec<&str> = input.events.iter().flat_map(files_of).collect();
+    check_named(&state, &access, named, &[], Some(&id)).await?;
     let events = input.events.into_iter().map(event_from_person).collect();
-    let event_ids = state.engine.send(&id, events).await?;
+    let sender = access.person();
+    let event_ids = state.db.send_from(&id, Some(&sender), events, &[]).await?;
     Ok(Json(SentEvents { event_ids }))
 }
 
-/// Ends a session for good; its log stays readable.
+/// Ends a session for good; its log stays readable. For who may write to the session.
 #[utoipa::path(post, path = "/v1/sessions/{id}/archive", tag = "sessions", operation_id = "archive_session",
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn archive(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
+    access.continuable(state.db.session(&id).await?)?;
     state.engine.archive_session(&id).await?;
     Ok(DONE)
 }
 
-/// Deletes a session with its log.
+/// Deletes a session with its log; needs `configure` in its workspace.
 #[utoipa::path(delete, path = "/v1/sessions/{id}", tag = "sessions", operation_id = "delete_session",
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn delete(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
+    let session = state.db.session(&id).await?;
+    access.check(session, CONFIGURE, "the session", "deleting sessions")?;
     state.engine.delete_session(&id).await?;
     Ok(DONE)
+}
+
+/// The stored files an event shows.
+fn files_of(event: &IncomingEvent) -> Vec<&str> {
+    match event {
+        IncomingEvent::Message { content } | IncomingEvent::CustomToolResult { content, .. } => {
+            content.iter().filter_map(ContentBlock::file_id).collect()
+        }
+        IncomingEvent::ToolConfirmation { .. } | IncomingEvent::Interrupt {} => Vec::new(),
+    }
 }
 
 pub fn event_from_person(event: IncomingEvent) -> IncomingEvent {

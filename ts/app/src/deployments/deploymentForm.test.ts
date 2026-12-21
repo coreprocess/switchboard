@@ -25,7 +25,7 @@ test('a deployment survives the way through the form', () => {
         budget: { max_list_cost_usd: 2.5 },
         metadata: { team: 'ops' },
     };
-    const deployment: Deployment = { ...spec, id: 'depl_1', created_at: '', updated_at: '' };
+    const deployment: Deployment = { ...spec, id: 'depl_1', space_id: 'space_1', created_at: '', updated_at: '' };
     expect(toSpec(toForm(deployment))).toEqual(spec);
 });
 

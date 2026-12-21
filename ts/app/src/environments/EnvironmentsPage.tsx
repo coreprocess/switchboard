@@ -5,7 +5,7 @@ import type { Environment } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { environmentsQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
@@ -46,20 +46,21 @@ const columns: Column<Environment>[] = [
 
 export function EnvironmentsPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
     const [showsArchived, setShowsArchived] = useState(false);
     return (
         <ListPage
             title="Environments"
             about="What a session’s sandbox has installed, and which hosts it reaches."
             actions={
-                isAdmin && (
+                canConfigure && (
                     <Button appearance="primary" icon={<AddRegular />} onClick={() => navigate('/environments/new')}>
                         New environment
                     </Button>
                 )
             }
-            query={useQuery(environmentsQuery(showsArchived))}
+            query={useQuery(environmentsQuery(space.id, showsArchived))}
             columns={columns}
             rowKey={({ id }) => id}
             rowLink={({ id }) => `/environments/${id}`}

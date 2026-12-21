@@ -2,6 +2,7 @@ import { makeStyles, tokens } from '@fluentui/react-components';
 import { useQuery } from '@tanstack/react-query';
 import type { SkillRef } from '@this/switchboard-api/types.ts';
 import { skillsQuery } from '../queries.ts';
+import { useSpace } from '../spaces/SpaceContext.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { ItemCard } from '../ui/ItemCard.tsx';
@@ -17,7 +18,7 @@ type Props = { value: SkillRef[]; onChange: (value: SkillRef[]) => void };
 export function AgentSkills({ value, onChange }: Props) {
     const styles = useStyles();
     const { row, grow, small } = useLayoutStyles();
-    const skills = useQuery(skillsQuery);
+    const skills = useQuery(skillsQuery(useSpace().id));
     const unused = (skills.data ?? []).filter(({ id }) => !value.some(({ skill_id }) => skill_id === id));
     return (
         <Section title="Skills" about="Folders with instructions the agent reads when a task calls for them.">

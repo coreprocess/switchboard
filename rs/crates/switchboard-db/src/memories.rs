@@ -18,6 +18,7 @@ use crate::{Db, db_error};
 #[derive(FromRow)]
 struct StoreRow {
     id: String,
+    space_id: String,
     name: String,
     description: Option<String>,
     metadata: Json<BTreeMap<String, String>>,
@@ -30,6 +31,7 @@ impl From<StoreRow> for MemoryStore {
     fn from(row: StoreRow) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             name: row.name,
             description: row.description,
             metadata: row.metadata.0,
@@ -119,15 +121,18 @@ impl Db {
 
     pub async fn create_memory_store(
         &self,
+        space_id: &str,
         name: &str,
         description: Option<&str>,
     ) -> Result<MemoryStore> {
         validate_store_name(name)?;
+        self.space_for(space_id).await?;
         let id = new_id(Kind::MemoryStore);
         let row: StoreRow = sqlx::query_as(
-            "insert into memory_stores (id, name, description) values ($1, $2, $3) returning *",
+            "insert into memory_stores (id, space_id, name, description) values ($1, $2, $3, $4) returning *",
         )
         .bind(id)
+        .bind(space_id)
         .bind(name)
         .bind(description)
         .fetch_one(&self.pool)

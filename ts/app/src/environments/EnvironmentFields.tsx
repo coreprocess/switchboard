@@ -1,4 +1,5 @@
 import { Field, MessageBar, MessageBarBody, Radio, RadioGroup } from '@fluentui/react-components';
+import { useIsAdmin } from '../signin/SignInContext.ts';
 import { useIsEditing } from '../ui/Editing.ts';
 import { LinesField, SwitchField, TextField } from '../ui/fields.tsx';
 import { hostProblem } from '../ui/hosts.ts';
@@ -18,6 +19,7 @@ type Props = { form: EnvironmentForm; onChange: (change: Partial<EnvironmentForm
 export function EnvironmentFields({ form, onChange }: Props) {
     const { row, grow } = useLayoutStyles();
     const isEditing = useIsEditing();
+    const isAdmin = useIsAdmin();
     return (
         <>
             <Section title="Environment">
@@ -44,14 +46,21 @@ export function EnvironmentFields({ form, onChange }: Props) {
                 </div>
             </Section>
             <Section title="Network">
-                <Field label="What the sandbox reaches">
+                <Field
+                    label="What the sandbox reaches"
+                    hint={
+                        isEditing && !isAdmin
+                            ? 'Only administrators of Switchboard open the whole internet.'
+                            : undefined
+                    }
+                >
                     <RadioGroup
                         disabled={!isEditing}
                         value={form.isLimited ? 'limited' : 'unrestricted'}
                         onChange={(_, data) => onChange({ isLimited: data.value === 'limited' })}
                     >
                         <Radio value="limited" label="Only the hosts named here" />
-                        <Radio value="unrestricted" label="The whole internet" />
+                        <Radio value="unrestricted" label="The whole internet" disabled={!isAdmin} />
                     </RadioGroup>
                 </Field>
                 {form.isLimited && (

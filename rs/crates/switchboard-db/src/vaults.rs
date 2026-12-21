@@ -15,6 +15,7 @@ use crate::{Db, db_error};
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     display_name: String,
     metadata: Json<BTreeMap<String, String>>,
     created_at: OffsetDateTime,
@@ -26,6 +27,7 @@ impl From<Row> for Vault {
     fn from(row: Row) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             display_name: row.display_name,
             metadata: row.metadata.0,
             created_at: row.created_at.into(),
@@ -58,17 +60,20 @@ impl Db {
 
     pub async fn create_vault(
         &self,
+        space_id: &str,
         display_name: &str,
         metadata: &BTreeMap<String, String>,
     ) -> Result<Vault> {
         if display_name.trim().is_empty() {
             return Err(Error::invalid("display_name: it is empty"));
         }
+        self.space_for(space_id).await?;
         let id = new_id(Kind::Vault);
         let row: Row = sqlx::query_as(
-            "insert into vaults (id, display_name, metadata) values ($1, $2, $3) returning *",
+            "insert into vaults (id, space_id, display_name, metadata) values ($1, $2, $3, $4) returning *",
         )
         .bind(id)
+        .bind(space_id)
         .bind(display_name.trim())
         .bind(Json(metadata))
         .fetch_one(&self.pool)

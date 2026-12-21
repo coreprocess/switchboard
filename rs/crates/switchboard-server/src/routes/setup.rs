@@ -6,7 +6,13 @@ use axum::{Json, extract::State};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::{AppState, config::SignIn, error::Failures, identity::Identity};
+use crate::{
+    AppState,
+    access::Access,
+    config::SignIn,
+    error::{ApiResult, Failures},
+    identity::Identity,
+};
 
 /// How to sign in.
 #[derive(Debug, Serialize, ToSchema)]
@@ -39,8 +45,9 @@ pub async fn sign_in_config(State(state): State<Arc<AppState>>) -> Json<SignInCo
     })
 }
 
-/// Who is signed in.
+/// Who is signed in. Whoever asks is known from then on: admins can make them a member of a workspace.
 #[utoipa::path(get, path = "/v1/me", tag = "setup", responses((status = 200, body = Identity), Failures))]
-pub async fn me(identity: Identity) -> Json<Identity> {
-    Json(identity)
+pub async fn me(State(state): State<Arc<AppState>>, access: Access) -> ApiResult<Json<Identity>> {
+    state.db.see_person(&access.person()).await?;
+    Ok(Json(access.identity))
 }

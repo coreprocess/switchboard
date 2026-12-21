@@ -20,7 +20,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { sessionQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useCanContinue } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { Loaded } from '../ui/Loaded.tsx';
@@ -29,6 +30,7 @@ import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { Composer } from './Composer.tsx';
 import { MAIN } from './conversation.ts';
 import { EntryList } from './EntryList.tsx';
+import { SessionIdContext } from './SessionContext.ts';
 import { SessionDetails } from './SessionDetails.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 import { type LiveConversation, useConversation } from './useConversation.ts';
@@ -76,11 +78,13 @@ const useStyles = makeStyles({
 
 function SessionActions({ session, isWorking }: { session: Session; isWorking: boolean }) {
     const navigate = useNavigate();
+    const canContinue = useCanContinue(session);
+    const canConfigure = useCan('configure');
     const params = { path: { id: session.id } };
     const name = session.title ?? session.agent.name;
     return (
         <>
-            {!session.archived_at && (
+            {canContinue && !session.archived_at && (
                 <ConfirmButton
                     label="End session"
                     icon={<ArchiveRegular />}
@@ -90,14 +94,16 @@ function SessionActions({ session, isWorking }: { session: Session; isWorking: b
                     action={() => answer(api.POST('/v1/sessions/{id}/archive', { params }))}
                 />
             )}
-            <ConfirmButton
-                label="Delete"
-                icon={<DeleteRegular />}
-                question={`Delete the session “${name}”?`}
-                consequence="The session and its whole conversation are removed for good."
-                action={() => answer(api.DELETE('/v1/sessions/{id}', { params }))}
-                onDone={() => navigate('/sessions')}
-            />
+            {canConfigure && (
+                <ConfirmButton
+                    label="Delete"
+                    icon={<DeleteRegular />}
+                    question={`Delete the session “${name}”?`}
+                    consequence="The session and its whole conversation are removed for good."
+                    action={() => answer(api.DELETE('/v1/sessions/{id}', { params }))}
+                    onDone={() => navigate('/sessions')}
+                />
+            )}
         </>
     );
 }
@@ -106,6 +112,7 @@ function Talk({ session, live }: { session: Session; live: LiveConversation }) {
     const styles = useStyles();
     const { small } = useLayoutStyles();
     const { conversation, isLoaded, connection, error } = live;
+    const canContinue = useCanContinue(session);
     const { element, onScroll, isAtEnd, scrollToEnd } = useStickToEnd<HTMLDivElement>(conversation);
     const main = conversation.threads.get(MAIN);
     const isOver = conversation.status === 'terminated' || Boolean(session.archived_at);
@@ -147,9 +154,13 @@ function Talk({ session, live }: { session: Session; live: LiveConversation }) {
                             <MessageBarBody>The connection is lost; trying again.</MessageBarBody>
                         </MessageBar>
                     )}
-                    {isOver ? (
-                        <p className={small}>This session has ended. You can read it, but not go on with it.</p>
-                    ) : (
+                    {isOver && <p className={small}>This session has ended. You can read it, but not go on with it.</p>}
+                    {!isOver && !canContinue && (
+                        <p className={small}>
+                            Somebody else started this session. You can read it, but not write to it.
+                        </p>
+                    )}
+                    {!isOver && canContinue && (
                         <>
                             <WaitingCalls
                                 sessionId={session.id}
@@ -167,7 +178,6 @@ function Talk({ session, live }: { session: Session; live: LiveConversation }) {
 
 function SessionView({ session }: { session: Session }) {
     const styles = useStyles();
-    const isAdmin = useIsAdmin();
     const queryClient = useQueryClient();
     const live = useConversation(session.id);
     const [isShowingDetails, setIsShowingDetails] = useState(false);
@@ -199,7 +209,7 @@ function SessionView({ session }: { session: Session }) {
                 >
                     Details
                 </Button>
-                {isAdmin && <SessionActions session={session} isWorking={status === 'running'} />}
+                <SessionActions session={session} isWorking={status === 'running'} />
             </header>
             <Talk session={session} live={live} />
             <aside className={styles.details} aria-label="Details">
@@ -235,5 +245,15 @@ function SessionView({ session }: { session: Session }) {
 export function SessionPage() {
     const { id = '' } = useParams();
     const query = useQuery(sessionQuery(id));
-    return <Loaded query={query}>{(session) => <SessionView key={session.id} session={session} />}</Loaded>;
+    return (
+        <Loaded query={query}>
+            {(session) => (
+                <OfSpace spaceId={session.space_id}>
+                    <SessionIdContext value={session.id}>
+                        <SessionView key={session.id} session={session} />
+                    </SessionIdContext>
+                </OfSpace>
+            )}
+        </Loaded>
+    );
 }

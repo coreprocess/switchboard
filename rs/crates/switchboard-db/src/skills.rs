@@ -13,6 +13,7 @@ use crate::{Db, agents::AGENTS_IN_USE, db_error};
 #[derive(FromRow)]
 struct Row {
     id: String,
+    space_id: String,
     name: String,
     description: String,
     latest_version: i32,
@@ -24,6 +25,7 @@ impl From<Row> for Skill {
     fn from(row: Row) -> Self {
         Self {
             id: row.id,
+            space_id: row.space_id,
             name: row.name,
             description: row.description,
             latest_version: row.latest_version,
@@ -34,7 +36,7 @@ impl From<Row> for Skill {
 }
 
 const SELECT: &str =
-    "select s.id, v.name, v.description, s.latest_version, s.created_at, v.created_at as updated_at
+    "select s.id, s.space_id, v.name, v.description, s.latest_version, s.created_at, v.created_at as updated_at
     from skills s join skill_versions v on v.skill_id = s.id and v.version = s.latest_version";
 
 impl Db {
@@ -84,17 +86,21 @@ impl Db {
             .collect())
     }
 
-    /// Creates a skill.
-    pub async fn create_skill(&self, files: &[SkillFile]) -> Result<Skill> {
+    /// Creates a skill in a workspace.
+    pub async fn create_skill(&self, space_id: &str, files: &[SkillFile]) -> Result<Skill> {
         let id = new_id(Kind::Skill);
         let header = read_skill(files)?;
+        self.space_for(space_id).await?;
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        sqlx::query("insert into skills (id, name, latest_version) values ($1, $2, 0)")
-            .bind(&id)
-            .bind(&header.name)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error("a skill"))?;
+        sqlx::query(
+            "insert into skills (id, space_id, name, latest_version) values ($1, $2, $3, 0)",
+        )
+        .bind(&id)
+        .bind(space_id)
+        .bind(&header.name)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error("a skill"))?;
         add_version(&mut tx, &id, files).await?;
         tx.commit().await.map_err(Error::internal)?;
         self.skill(&id)

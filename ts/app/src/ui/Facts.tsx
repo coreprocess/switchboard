@@ -10,13 +10,13 @@ const useStyles = makeStyles({
 type Fact = { label: string; value: ReactNode };
 
 /** Names and values, one below the other. */
-export function Facts({ facts }: { facts: (Fact | undefined)[] }) {
+export function Facts({ facts }: { facts: (Fact | false | undefined)[] }) {
     const styles = useStyles();
     return (
         <dl className={styles.list}>
             {facts.map(
                 (fact) =>
-                    fact !== undefined && (
+                    fact && (
                         <div key={fact.label}>
                             <dt className={styles.term}>{fact.label}</dt>
                             <dd className={styles.detail}>{fact.value}</dd>

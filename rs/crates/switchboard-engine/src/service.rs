@@ -63,7 +63,7 @@ impl SessionService for Engine {
     }
 
     async fn put_file(&self, name: &str, media_type: &str, content: Vec<u8>) -> Result<String> {
-        self.db.put_file(name, media_type, &content).await
+        self.db.put_file(name, media_type, &content, None).await
     }
 
     async fn delete_file(&self, id: &str) -> Result<()> {

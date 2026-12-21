@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api } from '../api.ts';
 import { memoryStoresQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
@@ -29,7 +29,8 @@ const columns: Column<MemoryStore>[] = [
 
 export function MemoryStoresPage() {
     const navigate = useNavigate();
-    const isAdmin = useIsAdmin();
+    const space = useSpace();
+    const canConfigure = useCan('configure');
     const [showsArchived, setShowsArchived] = useState(false);
     const [isCreating, setIsCreating] = useState(false);
     return (
@@ -38,13 +39,13 @@ export function MemoryStoresPage() {
                 title="Memory"
                 about="Text files that outlive sessions and are shared between them."
                 actions={
-                    isAdmin && (
+                    canConfigure && (
                         <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsCreating(true)}>
                             New memory store
                         </Button>
                     )
                 }
-                query={useQuery(memoryStoresQuery(showsArchived))}
+                query={useQuery(memoryStoresQuery(space.id, showsArchived))}
                 columns={columns}
                 rowKey={({ id }) => id}
                 rowLink={({ id }) => `/memory/${id}`}
@@ -56,7 +57,7 @@ export function MemoryStoresPage() {
                 <StoreDialog
                     title="New memory store"
                     submitLabel="Create"
-                    submit={(body) => answer(api.POST('/v1/memory_stores', { body }))}
+                    submit={(body) => answer(api.POST('/v1/memory_stores', { body: { ...body, space_id: space.id } }))}
                     onDone={({ id }) => navigate(`/memory/${id}`)}
                     onClose={() => setIsCreating(false)}
                 />

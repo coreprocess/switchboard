@@ -6,10 +6,10 @@ web interface, and to people's local agents through MCP. Models come from the de
 
 The HTTP API follows the resource shapes and field names of Claude Managed Agents (agents, environments, vaults,
 memory stores, skills, deployments, sessions, events), so a setup written for that platform can be imported. It is a
-subset; section 11 lists what is left out. [README.md](../README.md) covers setup and configuration,
+subset; section 12 lists what is left out. [README.md](../README.md) covers setup and configuration,
 [teams.md](teams.md) the behaviour in Teams.
 
-## 1. Workspaces
+## 1. Code
 
 | Path | Holds |
 |---|---|
@@ -52,12 +52,56 @@ One binary, several identical pods, PostgreSQL as the only shared state. Every p
   Changes to deployments and environments can name the `updated_at` they are based on, changes to memory files the hash.
   When someone else saved since, the answer is `409`.
 - Definitions are archived, not deleted, so sessions keep what they were made from.
-- The role check sits on groups of routes (everyone, users, admins, services), not in the handlers.
+- The role check sits on groups of routes (everyone, users, admins, services), not in the handlers. The handlers of
+  the users' routes ask for the right in the workspace (section 4).
+- Lists take the workspace as `space_id`; whatever is created names its workspace in `space_id`, and never changes it.
 - `spec/openapi.json` is generated from the code; a test fails when it is out of date. The web app's types come from it.
 - The event stream sends stored events with their `seq`, and previews of text that is still being written. A client
   that lost the connection continues after the last `seq` it saw.
 
-## 4. Sessions, events, transcripts
+## 4. Workspaces and rights
+
+A workspace (`space`) holds agents, environments, vaults with their credentials, skills, memory stores, deployments
+and sessions; every one of them has a `space_id`. Bindings and jobs of Teams belong to a workspace through their
+deployment. Models and the list of people are shared by all.
+
+- **Kept apart.** What a definition names (an agent's skills and subagents, a deployment's agent, environment, vaults
+  and memory stores) has to be of the same workspace; this is checked when it is saved. A session gets the workspace
+  of its deployment. Names are unique within a workspace.
+- **People.** `people` records who signed in (ID of the token, name), at `/v1/me` and at the sign-in of an MCP client.
+  `space_members` holds a person's rights in a workspace: `run`, `read_all`, `continue_all`, `configure`. At least
+  one is set, and `continue_all` comes with `read_all`. Only admins write to it.
+- **Check.** `Access` (`switchboard-server/src/access.rs`) is what a handler of a workspace's routes takes in place of
+  the bare identity: the person and their rights in every workspace, read from the database for each request. Admins
+  have every right everywhere. A handler asks it for the right its action needs. Without any right in the workspace
+  the answer is `404`, as if the thing did not exist; with other rights it is `403`. Lists hold only what the caller
+  may see; the list of sessions is filtered in SQL (all of the workspaces with `read_all`, one's own elsewhere).
+- **Sessions.** Starting one needs `run` in the deployment's workspace. A session is read by who started it (with
+  `run`) and by `read_all`; written to, interrupted and archived by who started it and by `continue_all`; deleted
+  with `configure`. A custom tool's result comes from an admin. Every `user.*` event records its sender (`sent_by`).
+  Without `configure`, the views of deployments and sessions leave out how they are configured (instructions, tools,
+  vaults, resources).
+- **Files** belong to no workspace. They are read through a session that has them
+  (`/v1/sessions/{id}/files/{file_id}/content`), by who may read that session: its uploads, what its agent shared,
+  its resources, and what was sent to it (`user.*` events), not what the model wrote. Uploading needs `run` or
+  `configure` in some workspace and records the uploader (`files.uploaded_by`). In a message, at a session's start
+  and in a deployment, people name only their own uploads and what the session or the deployment has already; any
+  other ID is a file that does not exist. Admins name any.
+- **Kept for admins,** also where someone may configure: the workspace's list of MCP servers (`mcp_servers`), which
+  its agents and credentials may name (checked when an agent or a credential is saved and when a session starts);
+  credentials of the kinds `azure_identity` and `github_app`, and archiving a vault that holds one; environments
+  with the network `unrestricted`. The list of servers is shown only to who may configure the workspace.
+- **Local agents and Teams.** The MCP server for local agents uses the same `Access`, with the role
+  `Switchboard.User`: it lists the deployments of the workspaces where the person has `run`. Teams does not ask for
+  rights: a bound channel's deployment decides, and sessions from Teams have no person as their starter, so in the
+  web app they are sessions of others.
+- **Deleting.** A workspace goes when it has no sessions, no skills and nothing that is not archived; its archived
+  definitions go with it, in one transaction that holds the workspace's row.
+- **Migration.** `0005_spaces.sql` creates the workspace `Default` and puts everything that exists into it. `Default`
+  allows the MCP servers that credentials and agents which are not archived name. The new columns have no default,
+  so pods of the version before cannot store definitions and sessions any more.
+
+## 5. Sessions, events, transcripts
 
 - `events` is the append-only log people and integrations see, numbered by `seq` per session without gaps in the order
   of commits. Incoming events (`user.*`) have `processed_at = null` until the session takes them.
@@ -75,7 +119,7 @@ the session (`session.status_idle` with `requires_action`); their results resume
 
 Status: `running`, `idle`, `terminated`. A model error is retried within the turn; `session.error` says so.
 
-## 5. Models
+## 6. Models
 
 Terraform deploys models and names the AI resources in `MODEL_RESOURCES` (Azure resource IDs). Switchboard lists each
 resource's deployments through Azure Resource Manager (cached five minutes) and offers them by deployment name. The
@@ -87,7 +131,7 @@ built-in table does not know. A budget needs a price: a session with a budget on
 Calls use the pod's Entra identity; role "Cognitive Services User" covers listing and calling. Claude goes through
 the Messages API, OpenAI models through the Responses API with `store: false`.
 
-## 6. Sandboxes
+## 7. Sandboxes
 
 The image needs `bash`, `rg` and `tar`; `sandbox/Dockerfile` has what agents usually want.
 
@@ -115,14 +159,15 @@ request's path or search, else the credential's first one; a script chooses anot
 `<placeholder>.<account>`, which GraphQL requests need. Calls of GitHub's MCP server choose by their `owner`, `org` or
 `query`.
 
-## 7. MCP servers of agents
+## 8. MCP servers of agents
 
 Switchboard calls MCP servers itself (Streamable HTTP), never the sandbox. Credentials come from the session's
 vaults, matched by server URL: `static_bearer`, `mcp_oauth` with refresh, `github_app`, or `azure_identity`. The last
 one has no secret: Switchboard gets a token of its own identity for the server's app registration, and only for servers
 that `MCP_IDENTITY_SERVERS` names, checked when a credential is stored and at every use. A refresh is serialised
-through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Admins connect an
-OAuth credential in the web interface (discovery, dynamic client registration, PKCE).
+through a row lock, since refresh tokens rotate, and finishes also when its caller is cancelled. Who may configure a
+workspace connects an OAuth credential in the web interface (discovery, dynamic client registration, PKCE). A server's
+address has to be in the workspace's list (section 4).
 
 **Files.** Servers hand out links for what does not fit into a tool's result: results to download, places to upload
 to. A sandbox often cannot reach the server, so Switchboard carries such files too. The built-in tools `mcp_download`
@@ -134,7 +179,7 @@ link carries what its server asks for, and a redirect is not followed. Only an a
 an upload's answer does not come, the agent is told that the outcome is unknown. A file is held in memory on its way
 and has at most 30 MB.
 
-## 8. MCP server for local agents
+## 9. MCP server for local agents
 
 `/mcp` (`switchboard-server/src/mcp`) lets a person's local agent talk to the deployments. It is not part of
 `spec/openapi.json`; the protocol describes itself.
@@ -142,7 +187,8 @@ and has at most 30 MB.
 **Protocol.** Streamable HTTP without sessions or streams: every request stands alone and gets one JSON answer, so any
 pod can serve it. Clients of revision 2026-07-28 and of the handshake revisions since 2025-03-26 are served.
 
-**Conversations.** A conversation is a session, started and continued through the same code as the API. Its metadata
+**Conversations.** A conversation is a session, started and continued through the same code as the API, with the
+person's rights in the session's workspace (section 4). Its metadata
 names the person (`created_by`, `created_by_id`). A tool that waits follows the session's events, woken like the event
 stream, and returns when the agent rests, needs a person, or 50 seconds are over. A result has two parts: facts from
 Switchboard as JSON (state, what to do next, link, cost, and `after`, the last event it covers), and the agent's words,
@@ -169,7 +215,7 @@ signs people in at Entra behind it, as a confidential client whose assertion is 
    URIs are accepted.
 2. `/oauth/mcp/authorize` shows which client asks. Only the person's confirmation, bound to the browser by a cookie,
    leads on to Entra; without it, a foreign page could use an existing Entra session to get a code.
-3. The callback checks the role and gives the client a code (two minutes, once, PKCE).
+3. The callback checks the role, records the person and gives the client a code (two minutes, once, PKCE).
 4. Access tokens last an hour; refresh tokens rotate, and each refresh asks Entra for the role again. A sign-in ends
    after 30 days, when Entra refuses, or when a code or a used refresh token comes back. A refresh token works again
    for a minute, for a client that lost the answer.
@@ -178,7 +224,7 @@ Between these steps the state travels sealed under a key derived from `MASTER_KE
 hold codes and tokens as SHA-256 hashes and Entra's refresh token encrypted; codes and refresh tokens are redeemed with
 conditional writes.
 
-## 9. Memory
+## 10. Memory
 
 A memory store is a set of text files (at most 100 kB each) with version history. A session sees its stores as
 directories. Before each sandbox tool call, changes by other sessions are written into the sandbox; after it, changed
@@ -186,16 +232,19 @@ files are stored with the hash they were based on. Concurrent changes are merged
 version wins, the session's own version is kept in `/tmp/memory-conflicts`, and the tool result says so. Changes in
 `read_only` stores are reverted.
 
-## 10. Security
+## 11. Security
 
-- People sign in with Microsoft Entra ID. App roles: `Switchboard.Admin` (everything), `Switchboard.User` (read,
-  start and continue sessions). The Teams endpoint verifies Bot Framework tokens. `/mcp` takes only tokens that
-  Switchboard issued for it, and always acts with the role `Switchboard.User`.
+- People sign in with Microsoft Entra ID. App roles: `Switchboard.Admin` (everything in every workspace),
+  `Switchboard.User` (what the person's rights in a workspace cover, section 4). The Teams endpoint verifies Bot
+  Framework tokens. `/mcp` takes only tokens that Switchboard issued for it, and always acts with the role
+  `Switchboard.User`.
+- Rights are read from the database for every request. An open event stream ends after 30 minutes at the latest, so
+  a right that was taken away does not outlive it by more.
 - Vault secrets are encrypted with AES-256-GCM under `MASTER_KEY` and never returned by the API.
 - Content from people, tools and memory is data. Only Switchboard writes `[teams]` and `[switchboard:…]` header lines.
 - Logs carry IDs, sizes and outcomes, never secrets or content above `debug`.
 
-## 11. Left out
+## 12. Left out
 
 Workflows, outcomes, the web search tool, schedules on deployments (jobs belong to Teams channels), GitHub repository
-resources, webhooks, workspaces, and Anthropic's own skills (they are not redistributable).
+resources, webhooks, and Anthropic's own skills (they are not redistributable).

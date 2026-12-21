@@ -1,5 +1,5 @@
 // What the pages read from the server. Every change of something invalidates all of it (see App.tsx): the lists are
-// small, and nothing on the screen can be out of date that way.
+// small, and nothing on the screen can be out of date that way. Lists show the things of one workspace.
 
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
@@ -13,16 +13,34 @@ const MODELS_STALE_MS = 60_000;
 
 const path = (id: string) => ({ path: { id } });
 
+/** The workspaces of the person, each with what they may do in it. */
+export const spacesQuery = queryOptions({
+    queryKey: ['spaces'],
+    queryFn: async () => (await answer(api.GET('/v1/spaces'))).data,
+});
+
+export const membersQuery = (spaceId: string) =>
+    queryOptions({
+        queryKey: ['space', spaceId, 'members'],
+        queryFn: async () => (await answer(api.GET('/v1/spaces/{id}/members', { params: path(spaceId) }))).data,
+    });
+
+export const peopleQuery = queryOptions({
+    queryKey: ['people'],
+    queryFn: async () => (await answer(api.GET('/v1/people'))).data,
+});
+
 export const modelsQuery = queryOptions({
     queryKey: ['models'],
     queryFn: async () => (await answer(api.GET('/v1/models'))).data,
     staleTime: MODELS_STALE_MS,
 });
 
-export const agentsQuery = (include_archived = false) =>
+export const agentsQuery = (space_id: string, include_archived = false) =>
     queryOptions({
-        queryKey: ['agents', { include_archived }],
-        queryFn: async () => (await answer(api.GET('/v1/agents', { params: { query: { include_archived } } }))).data,
+        queryKey: ['agents', { space_id, include_archived }],
+        queryFn: async () =>
+            (await answer(api.GET('/v1/agents', { params: { query: { space_id, include_archived } } }))).data,
     });
 
 export const agentQuery = (id: string) =>
@@ -37,11 +55,11 @@ export const agentVersionsQuery = (id: string) =>
         queryFn: async () => (await answer(api.GET('/v1/agents/{id}/versions', { params: path(id) }))).data,
     });
 
-export const deploymentsQuery = (include_archived = false) =>
+export const deploymentsQuery = (space_id: string, include_archived = false) =>
     queryOptions({
-        queryKey: ['deployments', { include_archived }],
+        queryKey: ['deployments', { space_id, include_archived }],
         queryFn: async () =>
-            (await answer(api.GET('/v1/deployments', { params: { query: { include_archived } } }))).data,
+            (await answer(api.GET('/v1/deployments', { params: { query: { space_id, include_archived } } }))).data,
     });
 
 export const deploymentQuery = (id: string) =>
@@ -50,11 +68,11 @@ export const deploymentQuery = (id: string) =>
         queryFn: () => answer(api.GET('/v1/deployments/{id}', { params: path(id) })),
     });
 
-export const environmentsQuery = (include_archived = false) =>
+export const environmentsQuery = (space_id: string, include_archived = false) =>
     queryOptions({
-        queryKey: ['environments', { include_archived }],
+        queryKey: ['environments', { space_id, include_archived }],
         queryFn: async () =>
-            (await answer(api.GET('/v1/environments', { params: { query: { include_archived } } }))).data,
+            (await answer(api.GET('/v1/environments', { params: { query: { space_id, include_archived } } }))).data,
     });
 
 export const environmentQuery = (id: string) =>
@@ -63,10 +81,11 @@ export const environmentQuery = (id: string) =>
         queryFn: () => answer(api.GET('/v1/environments/{id}', { params: path(id) })),
     });
 
-export const vaultsQuery = (include_archived = false) =>
+export const vaultsQuery = (space_id: string, include_archived = false) =>
     queryOptions({
-        queryKey: ['vaults', { include_archived }],
-        queryFn: async () => (await answer(api.GET('/v1/vaults', { params: { query: { include_archived } } }))).data,
+        queryKey: ['vaults', { space_id, include_archived }],
+        queryFn: async () =>
+            (await answer(api.GET('/v1/vaults', { params: { query: { space_id, include_archived } } }))).data,
     });
 
 export const vaultQuery = (id: string) =>
@@ -81,11 +100,11 @@ export const credentialsQuery = (vaultId: string) =>
         queryFn: async () => (await answer(api.GET('/v1/vaults/{id}/credentials', { params: path(vaultId) }))).data,
     });
 
-export const memoryStoresQuery = (include_archived = false) =>
+export const memoryStoresQuery = (space_id: string, include_archived = false) =>
     queryOptions({
-        queryKey: ['memory_stores', { include_archived }],
+        queryKey: ['memory_stores', { space_id, include_archived }],
         queryFn: async () =>
-            (await answer(api.GET('/v1/memory_stores', { params: { query: { include_archived } } }))).data,
+            (await answer(api.GET('/v1/memory_stores', { params: { query: { space_id, include_archived } } }))).data,
     });
 
 export const memoryStoreQuery = (id: string) =>
@@ -116,10 +135,11 @@ export const memoryVersionsQuery = (storeId: string, file: string) =>
                 .data,
     });
 
-export const skillsQuery = queryOptions({
-    queryKey: ['skills'],
-    queryFn: async () => (await answer(api.GET('/v1/skills'))).data,
-});
+export const skillsQuery = (space_id: string) =>
+    queryOptions({
+        queryKey: ['skills', { space_id }],
+        queryFn: async () => (await answer(api.GET('/v1/skills', { params: { query: { space_id } } }))).data,
+    });
 
 export const skillQuery = (id: string) =>
     queryOptions({
@@ -137,6 +157,7 @@ export const skillFilesQuery = (id: string, version: number) =>
     });
 
 export type SessionFilter = {
+    space_id: string;
     status?: SessionStatus;
     agent_id?: string;
     deployment_id?: string;

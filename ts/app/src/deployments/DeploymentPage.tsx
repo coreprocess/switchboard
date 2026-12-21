@@ -8,7 +8,8 @@ import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { deploymentQuery } from '../queries.ts';
 import { StartSessionDialog } from '../sessions/StartSessionDialog.tsx';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan, useSpace } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
@@ -18,6 +19,7 @@ import { Moment } from '../ui/Moment.tsx';
 import { useNotify } from '../ui/notify.tsx';
 import { Page } from '../ui/Page.tsx';
 import { TextLink } from '../ui/TextLink.tsx';
+import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { DeploymentFields } from './DeploymentFields.tsx';
 import { DEPLOYMENT_NAMES, NEW_DEPLOYMENT, toForm, toSpec } from './deploymentForm.ts';
 
@@ -26,13 +28,14 @@ const parent = { label: 'Deployments', to: '/deployments' };
 export function NewDeploymentPage() {
     const navigate = useNavigate();
     const notify = useNotify();
+    const space = useSpace();
     return (
         <Page title="New deployment" parent={parent}>
             <DefinitionEditor
                 current={NEW_DEPLOYMENT}
                 names={DEPLOYMENT_NAMES}
-                canEdit={useIsAdmin()}
-                save={(form) => answer(api.POST('/v1/deployments', { body: toSpec(form) }))}
+                canEdit={useCan('configure')}
+                save={(form) => answer(api.POST('/v1/deployments', { body: { ...toSpec(form), space_id: space.id } }))}
                 onSaved={({ id, name }) => {
                     notify(`Created ${name}`);
                     navigate(`/deployments/${id}`);
@@ -48,9 +51,11 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
     const navigate = useNavigate();
     const notify = useNotify();
     const queries = useQueryClient();
-    const isAdmin = useIsAdmin();
+    const { flush } = useLayoutStyles();
+    const canConfigure = useCan('configure');
+    const canRun = useCan('run');
     const [isStarting, setIsStarting] = useState(false);
-    const canEdit = isAdmin && !deployment.archived_at;
+    const canEdit = canConfigure && !deployment.archived_at;
     const params = { path: { id: deployment.id } };
     return (
         <Page
@@ -65,7 +70,7 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
             }
             actions={
                 <>
-                    {!deployment.archived_at && (
+                    {canRun && !deployment.archived_at && (
                         <Button appearance="primary" icon={<PlayRegular />} onClick={() => setIsStarting(true)}>
                             Start session
                         </Button>
@@ -83,23 +88,27 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
                 </>
             }
         >
-            <DefinitionEditor
-                current={toForm(deployment)}
-                updatedAt={deployment.updated_at}
-                names={DEPLOYMENT_NAMES}
-                canEdit={canEdit}
-                save={(form, basedOn) => {
-                    const body = { ...toSpec(form), expected_updated_at: basedOn };
-                    return answer(api.PUT('/v1/deployments/{id}', { params, body }));
-                }}
-                onSaved={(saved) => {
-                    // until it is read again, the old state would look like someone else's change
-                    queries.setQueryData(deploymentQuery(saved.id).queryKey, saved);
-                    notify(`Saved ${saved.name}`);
-                }}
-            >
-                {(form, change) => <DeploymentFields form={form} onChange={change} />}
-            </DefinitionEditor>
+            {!canConfigure && <p className={flush}>{deployment.description}</p>}
+            {/* who may not configure the workspace gets the deployment without its parts: there is nothing to show */}
+            {canConfigure && (
+                <DefinitionEditor
+                    current={toForm(deployment)}
+                    updatedAt={deployment.updated_at}
+                    names={DEPLOYMENT_NAMES}
+                    canEdit={canEdit}
+                    save={(form, basedOn) => {
+                        const body = { ...toSpec(form), expected_updated_at: basedOn };
+                        return answer(api.PUT('/v1/deployments/{id}', { params, body }));
+                    }}
+                    onSaved={(saved) => {
+                        // until it is read again, the old state would look like someone else's change
+                        queries.setQueryData(deploymentQuery(saved.id).queryKey, saved);
+                        notify(`Saved ${saved.name}`);
+                    }}
+                >
+                    {(form, change) => <DeploymentFields form={form} onChange={change} />}
+                </DefinitionEditor>
+            )}
             {isStarting && <StartSessionDialog deploymentId={deployment.id} onClose={() => setIsStarting(false)} />}
         </Page>
     );
@@ -109,7 +118,11 @@ export function DeploymentPage() {
     const { id = '' } = useParams();
     return (
         <Loaded query={useQuery(deploymentQuery(id))}>
-            {(deployment) => <DeploymentView key={deployment.id} deployment={deployment} />}
+            {(deployment) => (
+                <OfSpace spaceId={deployment.space_id}>
+                    <DeploymentView key={deployment.id} deployment={deployment} />
+                </OfSpace>
+            )}
         </Loaded>
     );
 }

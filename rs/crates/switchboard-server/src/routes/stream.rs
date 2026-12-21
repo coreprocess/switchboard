@@ -21,12 +21,13 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     AppState,
+    access::Access,
     error::{ApiResult, Failures, Ids, Params},
 };
 
 /// Finds events whose signal was lost.
 pub const SWEEP: Duration = Duration::from_secs(10);
-/// Ends a stream before the sign-in it was opened with gets old; the browser opens the next one.
+/// Ends a stream before the sign-in and the rights it was opened with get old; the browser opens the next one.
 const MAX_AGE: Duration = Duration::from_secs(30 * 60);
 const BUFFER: usize = 64;
 
@@ -55,12 +56,12 @@ pub struct TextPreview {
     responses((status = 200, body = SessionEvent, content_type = "text/event-stream"), Failures))]
 pub async fn follow(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Params(start): Params<Start>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    if state.db.session(&id).await?.is_none() {
-        return Err(Error::not_found("the session").into());
-    }
+    // the right is checked when the stream opens; a stream ends by itself after `MAX_AGE`
+    access.readable(state.db.session(&id).await?)?;
     let (sender, receiver) = mpsc::channel(BUFFER);
     tokio::spawn(async move {
         if let Err(error) = send_all(&state, &id, start.after_seq, &sender).await {

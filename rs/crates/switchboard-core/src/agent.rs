@@ -225,6 +225,8 @@ pub struct AgentSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Agent {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     pub version: i32,
     #[serde(flatten)]
     pub spec: AgentSpec,

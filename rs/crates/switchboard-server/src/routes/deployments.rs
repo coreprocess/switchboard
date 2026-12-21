@@ -5,16 +5,39 @@ use std::sync::Arc;
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use switchboard_core::{
-    Error, Timestamp,
+    Timestamp,
+    content::ContentBlock,
     deployment::{Deployment, DeploymentSpec},
+    session::Resource,
+    space::Right,
 };
 use utoipa::ToSchema;
 
-use super::{Archived, DONE, List};
+use super::{Archived, DONE, List, files::check_named};
 use crate::{
     AppState,
+    access::{Access, CONFIGURE, MEMBER},
     error::{ApiResult, Body, Failures, Ids, Params},
 };
+
+const WHAT: &str = "the deployment";
+const CHANGING: &str = "changing deployments";
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeploymentCreate {
+    /// The workspace the deployment belongs to; everything it names must be there, too.
+    pub space_id: String,
+    #[serde(flatten)]
+    pub spec: DeploymentSpec,
+}
+
+/// Everyone in a workspace sees its deployments; how they are configured is for those who configure.
+fn shown_to(access: &Access, deployment: Deployment) -> Deployment {
+    if access.has(&deployment.space_id, Right::Configure) {
+        return deployment;
+    }
+    deployment.summary()
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct DeploymentUpdate {
@@ -26,36 +49,60 @@ pub struct DeploymentUpdate {
     pub spec: DeploymentSpec,
 }
 
+/// The deployments of the person's workspaces. Vaults, resources and metadata are left out for people who may not
+/// configure the workspace.
 #[utoipa::path(get, path = "/v1/deployments", tag = "deployments", operation_id = "list_deployments", params(Archived),
     responses((status = 200, body = List<Deployment>), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Params(query): Params<Archived>,
 ) -> ApiResult<Json<List<Deployment>>> {
-    let data = state.db.deployments(query.include_archived).await?;
+    let deployments = state.db.deployments(query.include_archived).await?;
+    let visible = access.only(deployments, MEMBER, query.space_id.as_deref());
+    let data = visible
+        .into_iter()
+        .map(|deployment| shown_to(&access, deployment))
+        .collect();
     Ok(Json(List { data }))
 }
 
-#[utoipa::path(post, path = "/v1/deployments", tag = "deployments", operation_id = "create_deployment", request_body = DeploymentSpec,
+#[utoipa::path(post, path = "/v1/deployments", tag = "deployments", operation_id = "create_deployment", request_body = DeploymentCreate,
     responses((status = 201, body = Deployment), Failures))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
-    Body(spec): Body<DeploymentSpec>,
+    access: Access,
+    Body(new): Body<DeploymentCreate>,
 ) -> ApiResult<(StatusCode, Json<Deployment>)> {
-    let created = state.db.create_deployment(&spec).await?;
+    access.require(&new.space_id, CONFIGURE, "the workspace", CHANGING)?;
+    check_named(&state, &access, files_of(&new.spec), &[], None).await?;
+    let created = state.db.create_deployment(&new.space_id, &new.spec).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// The files a deployment gives to its sessions: its resources, and what its first message shows.
+fn files_of(spec: &DeploymentSpec) -> impl Iterator<Item = &str> {
+    let resources = spec.resources.iter().filter_map(|resource| match resource {
+        Resource::File { file_id, .. } => Some(file_id.as_str()),
+        Resource::MemoryStore { .. } => None,
+    });
+    let shown = spec
+        .initial_message
+        .iter()
+        .filter_map(ContentBlock::file_id);
+    resources.chain(shown)
 }
 
 #[utoipa::path(get, path = "/v1/deployments/{id}", tag = "deployments", operation_id = "get_deployment",
     params(("id" = String, Path)), responses((status = 200, body = Deployment), Failures))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<Json<Deployment>> {
     let found = state.db.deployment(&id).await?;
-    Ok(Json(
-        found.ok_or_else(|| Error::not_found("the deployment"))?,
-    ))
+    let deployment = access.check(found, MEMBER, WHAT, "reading deployments")?;
+    Ok(Json(shown_to(&access, deployment)))
 }
 
 /// Replaces everything that can be configured. Sessions that exist keep what they started with.
@@ -64,9 +111,13 @@ pub async fn get(
     responses((status = 200, body = Deployment), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
     Body(update): Body<DeploymentUpdate>,
 ) -> ApiResult<Json<Deployment>> {
+    let current = access.check(state.db.deployment(&id).await?, CONFIGURE, WHAT, CHANGING)?;
+    let kept: Vec<&str> = files_of(&current.spec).collect();
+    check_named(&state, &access, files_of(&update.spec), &kept, None).await?;
     let saved = state
         .db
         .update_deployment(&id, update.expected_updated_at, &update.spec)
@@ -78,8 +129,10 @@ pub async fn update(
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn archive(
     State(state): State<Arc<AppState>>,
+    access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
+    access.check(state.db.deployment(&id).await?, CONFIGURE, WHAT, CHANGING)?;
     state.db.archive_deployment(&id).await?;
     Ok(DONE)
 }

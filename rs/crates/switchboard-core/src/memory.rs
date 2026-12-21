@@ -14,6 +14,8 @@ const MAX_PATH_BYTES: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MemoryStore {
     pub id: String,
+    /// The workspace it belongs to.
+    pub space_id: String,
     /// Also the directory name in the sandbox: `/mnt/memory/<name>`.
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

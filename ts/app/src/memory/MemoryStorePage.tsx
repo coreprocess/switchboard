@@ -7,7 +7,8 @@ import { useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
 import { memoriesQuery, memoryQuery, memoryStoreQuery } from '../queries.ts';
-import { useIsAdmin } from '../signin/SignInContext.ts';
+import { useCan } from '../spaces/SpaceContext.ts';
+import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
@@ -92,7 +93,7 @@ function StoreView({ store }: { store: MemoryStore }) {
     const { quiet } = useLayoutStyles();
     const [params, setParams] = useSearchParams();
     const path = params.get('path') ?? undefined;
-    const canEdit = useIsAdmin() && !store.archived_at;
+    const canEdit = useCan('configure') && !store.archived_at;
     const [dialog, setDialog] = useState<'edit' | 'file'>();
     const files = useQuery(memoriesQuery(store.id));
     const id = { path: { id: store.id } };
@@ -179,6 +180,12 @@ function StoreView({ store }: { store: MemoryStore }) {
 export function MemoryStorePage() {
     const { id = '' } = useParams();
     return (
-        <Loaded query={useQuery(memoryStoreQuery(id))}>{(store) => <StoreView key={store.id} store={store} />}</Loaded>
+        <Loaded query={useQuery(memoryStoreQuery(id))}>
+            {(store) => (
+                <OfSpace spaceId={store.space_id}>
+                    <StoreView key={store.id} store={store} />
+                </OfSpace>
+            )}
+        </Loaded>
     );
 }
