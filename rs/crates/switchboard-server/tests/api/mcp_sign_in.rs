@@ -276,7 +276,7 @@ async fn a_client_finds_its_way_to_a_conversation() {
         claims["oid"] = json!("someone else");
     });
     stage.server.token = Some(admin.clone());
-    let deployment = stage.server.deploy().await;
+    let deployment = stage.server.deploy_open().await;
     let start =
         json!({"deployment_id": deployment, "content": [{"type": "text", "text": "Theirs"}]});
     let theirs = stage.server.ok("POST", "/v1/sessions", Some(start)).await;

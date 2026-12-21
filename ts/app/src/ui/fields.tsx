@@ -143,11 +143,24 @@ export function ChoiceField<T extends string>(props: ChoiceProps<T>) {
     );
 }
 
-type SwitchProps = { label: string; value: boolean; onChange: (value: boolean) => void };
+type SwitchProps = {
+    label: string;
+    value: boolean;
+    onChange: (value: boolean) => void;
+    hint?: string;
+    /** Shown, but not for this person to change. */
+    isDisabled?: boolean;
+};
 
-export function SwitchField({ label, value, onChange }: SwitchProps) {
+export function SwitchField({ label, value, onChange, hint, isDisabled }: SwitchProps) {
     const isEditing = useIsEditing();
-    return (
-        <Switch label={label} disabled={!isEditing} checked={value} onChange={(_, data) => onChange(data.checked)} />
+    const field = (
+        <Switch
+            label={label}
+            disabled={!isEditing || isDisabled}
+            checked={value}
+            onChange={(_, data) => onChange(data.checked)}
+        />
     );
+    return hint === undefined ? field : <Field hint={hint}>{field}</Field>;
 }

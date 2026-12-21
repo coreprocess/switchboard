@@ -13,6 +13,8 @@ export type DeploymentForm = {
     openingFiles: ContentBlock[];
     /** In dollars, as it is typed. */
     budget: string;
+    /** Whether people's local agents may talk to it over the MCP server. */
+    forLocalAgents: boolean;
     metadata: [string, string][];
 };
 
@@ -27,6 +29,7 @@ export const DEPLOYMENT_NAMES: Record<keyof DeploymentForm, string> = {
     opening: 'First message',
     openingFiles: 'Files of the first message',
     budget: 'Budget per session',
+    forLocalAgents: 'Local agents',
     metadata: 'Metadata',
 };
 
@@ -40,6 +43,7 @@ export const NEW_DEPLOYMENT: DeploymentForm = {
     opening: '',
     openingFiles: [],
     budget: '',
+    forLocalAgents: false,
     metadata: [],
 };
 
@@ -55,6 +59,7 @@ export function toForm(deployment: Deployment): DeploymentForm {
         opening: textOf(initial_message),
         openingFiles: initial_message.filter((block) => block.type !== 'text'),
         budget: budget ? String(budget.max_list_cost_usd) : '',
+        forLocalAgents: deployment.for_local_agents ?? false,
         metadata: Object.entries(metadata),
     };
 }
@@ -70,6 +75,7 @@ export function toSpec(form: DeploymentForm): DeploymentSpec {
         resources: form.resources,
         initial_message: [...form.openingFiles, ...opening],
         budget: form.budget.trim() === '' ? null : { max_list_cost_usd: Number(form.budget) },
+        for_local_agents: form.forLocalAgents,
         metadata: Object.fromEntries(form.metadata.filter(([name]) => name.trim() !== '')),
     };
 }

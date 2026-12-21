@@ -341,7 +341,8 @@ enum Use {
     Write,
 }
 
-/// The conversation, for who may use it this way: the rules are those of the API's sessions.
+/// The conversation, for who may use it this way: the rules are those of the API's sessions, and its deployment
+/// has to be one that local agents reach, also when the session was started elsewhere.
 async fn conversation(
     state: &AppState,
     access: &Access,
@@ -353,10 +354,24 @@ async fn conversation(
         Use::Read => access.readable(found),
         Use::Write => access.continuable(found),
     };
-    checked.map_err(|error| match error.kind() {
+    let session = checked.map_err(|error| match error.kind() {
         ErrorKind::NotFoundError => Error::not_found("the conversation").into(),
         _ => error,
-    })
+    })?;
+    let deployment = match &session.deployment_id {
+        Some(deployment_id) => state.db.deployment(deployment_id).await?,
+        None => None,
+    };
+    if deployment.is_some_and(|deployment| deployment.spec.for_local_agents) {
+        return Ok(session);
+    }
+    Err(ApiError::new(
+        ErrorKind::PermissionError,
+        format!(
+            "This conversation's agent is not open to local agents. Its person can go on in the web app: {}",
+            page_of(state, &session.id)
+        ),
+    ))
 }
 
 fn read<T: DeserializeOwned>(arguments: Value) -> ApiResult<T> {
@@ -404,9 +419,11 @@ pub fn pretty(value: &Value) -> String {
     format!("{:#}", neutralise_json(value))
 }
 
-/// The deployments the person may start sessions from, sorted by name.
+/// The deployments the person's local agent may start sessions from, sorted by name: those that are open to local
+/// agents, in the workspaces where the person may run agents.
 async fn startable(state: &AppState, access: &Access) -> ApiResult<Vec<Deployment>> {
-    let deployments = state.engine.deployments().await?;
+    let mut deployments = state.engine.deployments().await?;
+    deployments.retain(|deployment| deployment.spec.for_local_agents);
     Ok(access.only(deployments, &[Right::Run], None))
 }
 
@@ -480,11 +497,14 @@ async fn find_agent(state: &AppState, access: &Access, wanted: &str) -> ApiResul
     })?)
 }
 
-/// The person's own conversations, where they may still run agents.
+/// The person's own conversations, where they may still run agents, with agents that are open to local agents.
 async fn conversations(state: &AppState, access: &Access, limit: i64) -> ApiResult<Value> {
+    let open = state.db.deployments(true).await?.into_iter();
+    let open = open.filter(|deployment| deployment.spec.for_local_agents);
     let filter = SessionFilter {
         visible: access.visible_sessions(),
         created_by_id: Some(access.identity.id.clone()),
+        deployment_ids: Some(open.map(|deployment| deployment.id).collect()),
         limit,
         ..SessionFilter::default()
     };

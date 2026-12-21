@@ -144,6 +144,7 @@ pub async fn list(
         visible: access.visible_sessions(),
         agent_id: query.agent_id,
         deployment_id: query.deployment_id,
+        deployment_ids: None,
         status: query.status,
         with_archived: query.include_archived,
         created_by_id: None,

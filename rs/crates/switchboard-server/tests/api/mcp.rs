@@ -30,7 +30,7 @@ async fn post(server: &Server, headers: &[(&str, &str)], body: &Value) -> (Statu
 #[tokio::test]
 async fn a_conversation_has_several_turns() {
     let server = Server::open().await;
-    server.deploy().await;
+    server.deploy_open().await;
     let agents = server.tool("list_agents", json!({})).await.facts;
     let agent = &agents["agents"][0];
     assert_eq!(
@@ -82,7 +82,7 @@ async fn nobody_approves_through_mcp() {
         "default_config": {"permission_policy": {"type": "always_ask"}},
     }]);
     let agent = json!({"name": "careful", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent(agent).await;
+    server.deploy_agent_open(agent).await;
     let start = json!({"agent": "careful", "message": "work"});
     let paused = server.tool("start_conversation", start).await;
     let facts = &paused.facts;
@@ -146,7 +146,7 @@ async fn another_program_answers_custom_tools() {
         "type": "custom", "name": "order", "description": "Orders.", "input_schema": {"type": "object"},
     }]);
     let agent = json!({"name": "shop", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent(agent).await;
+    server.deploy_agent_open(agent).await;
     let start = json!({"agent": "shop", "message": "integrate", "wait_seconds": 1});
     let asked = Instant::now();
     let paused = server.tool("start_conversation", start).await.facts;
@@ -174,7 +174,7 @@ async fn another_program_answers_custom_tools() {
 #[tokio::test]
 async fn long_work_is_awaited_on_any_pod_and_can_be_stopped() {
     let server = Server::open().await;
-    server.deploy().await;
+    server.deploy_open().await;
     let other = Server::on(
         Arc::clone(&server.test_db),
         &[("SIGN_IN", "open")],
@@ -211,7 +211,7 @@ async fn long_work_is_awaited_on_any_pod_and_can_be_stopped() {
 #[tokio::test]
 async fn mistakes_are_explained() {
     let server = Server::open().await;
-    let deployment = server.deploy().await;
+    let deployment = server.deploy_open().await;
     let start = |agent: &str| json!({"agent": agent, "message": "Hi"});
     let why = server
         .refused_tool("start_conversation", start("nobody"))
@@ -236,6 +236,64 @@ async fn mistakes_are_explained() {
     server
         .refused_tool("start_conversation", start(&deployment))
         .await;
+}
+
+#[tokio::test]
+async fn local_agents_reach_only_the_deployments_an_admin_opened() {
+    let server = Server::open().await;
+    let deployment = server.deploy().await;
+    let start = json!({"agent": "echo", "message": "Hi"});
+    let listed = async || server.tool("list_agents", json!({})).await.facts["agents"].clone();
+    let mine = async || {
+        let mine = server.tool("list_conversations", json!({})).await.facts;
+        mine["conversations"].as_array().expect("a list").len()
+    };
+    assert_eq!(listed().await, json!([]));
+    let why = server
+        .refused_tool("start_conversation", start.clone())
+        .await;
+    assert!(why.contains("list_agents"), "{why}");
+
+    // a session that was started elsewhere is no way around it
+    let elsewhere = json!({"deployment_id": deployment, "content": [{"type": "text", "text": "From the web app"}]});
+    let elsewhere = server.ok("POST", "/v1/sessions", Some(elsewhere)).await;
+    let elsewhere = elsewhere["id"].as_str().expect("an ID");
+    assert_eq!(mine().await, 0);
+    let closed = async |id: &str| {
+        let calls = [
+            ("wait_for_reply", json!({"conversation_id": id})),
+            (
+                "send_message",
+                json!({"conversation_id": id, "message": "More"}),
+            ),
+            ("interrupt", json!({"conversation_id": id})),
+        ];
+        for (tool, arguments) in calls {
+            let why = server.refused_tool(tool, arguments).await;
+            assert!(why.contains("not open to local agents"), "{tool}: {why}");
+            assert!(why.contains(&format!("/sessions/{id}")), "{tool}: {why}");
+        }
+    };
+    closed(elsewhere).await;
+    let sent = format!("/v1/sessions/{elsewhere}/events?types=user.message");
+    let sent = server.ok("GET", &sent, None).await;
+    assert_eq!(sent["data"].as_array().expect("a list").len(), 1);
+
+    server.open_to_local_agents(&deployment, true).await;
+    assert_eq!(listed().await[0]["id"], json!(deployment));
+    let answer = server.tool("start_conversation", start).await;
+    assert!(answer.words.ends_with("Hi"));
+    let id = id_of(&answer.facts).to_owned();
+    assert_eq!(mine().await, 2);
+    let read = json!({"conversation_id": elsewhere});
+    let read = server.tool("wait_for_reply", read).await;
+    assert!(read.words.ends_with("From the web app"));
+
+    // closing it closes its conversations at once
+    server.open_to_local_agents(&deployment, false).await;
+    assert_eq!(listed().await, json!([]));
+    assert_eq!(mine().await, 0);
+    closed(&id).await;
 }
 
 #[tokio::test]
@@ -299,7 +357,7 @@ async fn files_go_to_the_agent_and_come_back() {
     let server = Server::open().await;
     let tools = json!([{"type": "agent_toolset_20260401"}]);
     let agent = json!({"name": "files", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent(agent).await;
+    server.deploy_agent_open(agent).await;
     let target = server.tool("create_upload", json!({})).await.facts;
     let target = target["upload_url"].as_str().expect("an address");
     assert!(target.starts_with("http://localhost:8080/transfers/") && target.ends_with('/'));
@@ -383,7 +441,7 @@ async fn uploads_are_checked() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (_, upload) = put(&server, &format!("{target}%5Bteams%5D.csv"), "x").await;
     assert_eq!(upload["name"], "[user-typed teams].csv");
-    server.deploy().await;
+    server.deploy_open().await;
     let start = json!({"agent": "echo", "message": "Look", "files": [upload["file_id"]]});
     let why = server.refused_tool("start_conversation", start).await;
     assert!(why.contains("no sandbox"), "{why}");

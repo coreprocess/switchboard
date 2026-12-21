@@ -23,6 +23,7 @@ test('a deployment survives the way through the form', () => {
             { type: 'text' as const, text: 'Look at this.\n' },
         ],
         budget: { max_list_cost_usd: 2.5 },
+        for_local_agents: true,
         metadata: { team: 'ops' },
     };
     const deployment: Deployment = { ...spec, id: 'depl_1', space_id: 'space_1', created_at: '', updated_at: '' };
@@ -31,4 +32,18 @@ test('a deployment survives the way through the form', () => {
 
 test('without a budget there is none', () => {
     expect(toSpec(NEW_DEPLOYMENT)).toMatchObject({ budget: null, initial_message: [] });
+});
+
+test('local agents talk to a deployment only when someone said so', () => {
+    expect(toSpec(NEW_DEPLOYMENT).for_local_agents).toBe(false);
+    const older: Deployment = {
+        name: 'ops',
+        agent: { id: 'agent_1' },
+        environment_id: 'env_1',
+        id: 'depl_1',
+        space_id: 'space_1',
+        created_at: '',
+        updated_at: '',
+    };
+    expect(toForm(older).forLocalAgents).toBe(false);
 });

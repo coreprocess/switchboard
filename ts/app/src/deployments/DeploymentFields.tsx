@@ -2,11 +2,12 @@ import { Button, MessageBar, MessageBarBody, Tag, TagGroup } from '@fluentui/rea
 import { useQuery } from '@tanstack/react-query';
 import { VersionField } from '../agents/VersionField.tsx';
 import { agentsQuery, environmentsQuery, vaultsQuery } from '../queries.ts';
+import { useIsAdmin } from '../signin/SignInContext.ts';
 import { useSpace } from '../spaces/SpaceContext.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
 import { useIsEditing } from '../ui/Editing.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
-import { AreaField, ChoiceField, TextField } from '../ui/fields.tsx';
+import { AreaField, ChoiceField, SwitchField, TextField } from '../ui/fields.tsx';
 import { MetadataField } from '../ui/MetadataField.tsx';
 import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
@@ -69,6 +70,7 @@ function Vaults({ value, onChange }: { value: string[]; onChange: (value: string
 export function DeploymentFields({ form, onChange }: Props) {
     const { row, grow, rowCentered } = useLayoutStyles();
     const isEditing = useIsEditing();
+    const isAdmin = useIsAdmin();
     const space = useSpace();
     const agents = useQuery(agentsQuery(space.id, true));
     const environments = useQuery(environmentsQuery(space.id, true));
@@ -149,6 +151,22 @@ export function DeploymentFields({ form, onChange }: Props) {
             </Section>
             <Vaults value={form.vaultIds} onChange={(vaultIds) => onChange({ vaultIds })} />
             <DeploymentResources value={form.resources} onChange={(resources) => onChange({ resources })} />
+            <Section
+                title="Local agents"
+                about="People's local agents, such as Claude Code, talk to deployments over Switchboard's MCP server. What an agent answers there goes on to the local agent's model, outside Switchboard."
+            >
+                <SwitchField
+                    label="Local agents can talk to this deployment"
+                    hint={
+                        isAdmin
+                            ? 'A local agent also needs its person’s right to run agents in this workspace. Once this is on, only administrators change the deployment.'
+                            : 'Only administrators of Switchboard decide this.'
+                    }
+                    isDisabled={!isAdmin}
+                    value={form.forLocalAgents}
+                    onChange={(forLocalAgents) => onChange({ forLocalAgents })}
+                />
+            </Section>
             <Section title="Metadata" about="Names and values of your own. Agents do not see them.">
                 <MetadataField value={form.metadata} onChange={(metadata) => onChange({ metadata })} />
             </Section>

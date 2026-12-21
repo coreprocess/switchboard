@@ -151,6 +151,7 @@ export interface paths {
          */
         get: operations["list_deployments"];
         put?: never;
+        /** Only admins save a deployment that local agents can reach (`for_local_agents`). */
         post: operations["create_deployment"];
         delete?: never;
         options?: never;
@@ -166,7 +167,10 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_deployment"];
-        /** Replaces everything that can be configured. Sessions that exist keep what they started with. */
+        /**
+         * Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save
+         *     a deployment that local agents can reach (`for_local_agents`).
+         */
         put: operations["update_deployment"];
         post?: never;
         delete?: never;
@@ -876,6 +880,11 @@ export interface components {
             /** @description What every session is told first; may be empty. */
             initial_message?: components["schemas"]["ContentBlock"][];
             budget?: components["schemas"]["Budget"] | null;
+            /**
+             * @description Whether people's local agents may talk to its sessions over Switchboard's MCP server. What an agent answers
+             *     there reaches the local agent's model, so the answer is no unless an admin says otherwise.
+             */
+            for_local_agents?: boolean;
             metadata?: {
                 [key: string]: string;
             };

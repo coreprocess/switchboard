@@ -67,6 +67,7 @@ pub async fn list(
     Ok(Json(List { data }))
 }
 
+/// Only admins save a deployment that local agents can reach (`for_local_agents`).
 #[utoipa::path(post, path = "/v1/deployments", tag = "deployments", operation_id = "create_deployment", request_body = DeploymentCreate,
     responses((status = 201, body = Deployment), Failures))]
 pub async fn create(
@@ -75,9 +76,19 @@ pub async fn create(
     Body(new): Body<DeploymentCreate>,
 ) -> ApiResult<(StatusCode, Json<Deployment>)> {
     access.require(&new.space_id, CONFIGURE, "the workspace", CHANGING)?;
+    check_reach(&access, &new.spec)?;
     check_named(&state, &access, files_of(&new.spec), &[], None).await?;
     let created = state.db.create_deployment(&new.space_id, &new.spec).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// A deployment that local agents reach sends what its agent says to models outside Switchboard. Only admins
+/// decide which deployments do, and only they change one that does: what it reaches is what leaves.
+fn check_reach(access: &Access, spec: &DeploymentSpec) -> ApiResult<()> {
+    if spec.for_local_agents {
+        return access.require_admin("save a deployment that local agents can reach");
+    }
+    Ok(())
 }
 
 /// The files a deployment gives to its sessions: its resources, and what its first message shows.
@@ -105,7 +116,8 @@ pub async fn get(
     Ok(Json(shown_to(&access, deployment)))
 }
 
-/// Replaces everything that can be configured. Sessions that exist keep what they started with.
+/// Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save
+/// a deployment that local agents can reach (`for_local_agents`).
 #[utoipa::path(put, path = "/v1/deployments/{id}", tag = "deployments", operation_id = "update_deployment",
     params(("id" = String, Path)), request_body = DeploymentUpdate,
     responses((status = 200, body = Deployment), Failures))]
@@ -116,6 +128,7 @@ pub async fn update(
     Body(update): Body<DeploymentUpdate>,
 ) -> ApiResult<Json<Deployment>> {
     let current = access.check(state.db.deployment(&id).await?, CONFIGURE, WHAT, CHANGING)?;
+    check_reach(&access, &update.spec)?;
     let kept: Vec<&str> = files_of(&current.spec).collect();
     check_named(&state, &access, files_of(&update.spec), &kept, None).await?;
     let saved = state

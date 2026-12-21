@@ -762,6 +762,38 @@ async fn some_changes_stay_with_admins() {
     let environment = format!("/v1/environments/{}", stage.id("environments"));
     stage.refused("PUT", &environment, Some(open.clone())).await;
 
+    // a deployment that local agents reach: what its agent says leaves Switchboard
+    let mut reachable = stage.deployed.clone();
+    reachable["space_id"] = json!(space);
+    reachable["name"] = json!("reachable");
+    reachable["for_local_agents"] = json!(true);
+    let refused = stage
+        .refused("POST", "/v1/deployments", Some(reachable.clone()))
+        .await;
+    assert!(refused.contains("Only administrators"), "{refused}");
+    let deployment = format!("/v1/deployments/{}", stage.id("deployments"));
+    let closed = stage.server.ok("GET", &deployment, None).await;
+    assert_eq!(
+        closed["for_local_agents"], false,
+        "closed unless an admin opens it"
+    );
+    let mut opened = closed.clone();
+    opened["for_local_agents"] = json!(true);
+    stage
+        .refused("PUT", &deployment, Some(opened.clone()))
+        .await;
+    stage.be("root");
+    stage
+        .server
+        .ok("PUT", &deployment, Some(opened.clone()))
+        .await;
+    stage.be(ADA);
+    // nor do others change one that is open, but they may close it
+    opened["description"] = json!("With more reach");
+    stage.refused("PUT", &deployment, Some(opened)).await;
+    let closed = stage.server.ok("PUT", &deployment, Some(closed)).await;
+    assert_eq!(closed["for_local_agents"], false);
+
     // credentials that lend Switchboard's own standing
     let vault = stage.id("vaults").to_owned();
     let credentials = format!("/v1/vaults/{vault}/credentials");

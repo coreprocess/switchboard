@@ -842,6 +842,7 @@
         "tags": [
           "deployments"
         ],
+        "summary": "Only admins save a deployment that local agents can reach (`for_local_agents`).",
         "operationId": "create_deployment",
         "requestBody": {
           "content": {
@@ -974,7 +975,7 @@
         "tags": [
           "deployments"
         ],
-        "summary": "Replaces everything that can be configured. Sessions that exist keep what they started with.",
+        "summary": "Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save\na deployment that local agents can reach (`for_local_agents`).",
         "operationId": "update_deployment",
         "parameters": [
           {
@@ -5094,6 +5095,10 @@
                 "type": "null"
               }
             ]
+          },
+          "for_local_agents": {
+            "type": "boolean",
+            "description": "Whether people's local agents may talk to its sessions over Switchboard's MCP server. What an agent answers\nthere reaches the local agent's model, so the answer is no unless an admin says otherwise."
           },
           "metadata": {
             "type": "object",
