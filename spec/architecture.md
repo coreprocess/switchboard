@@ -89,10 +89,12 @@ deployment. Models and the list of people are shared by all.
   other ID is a file that does not exist. Admins name any.
 - **Kept for admins,** also where someone may configure: the workspace's list of MCP servers (`mcp_servers`), which
   its agents and credentials may name (checked when an agent or a credential is saved and when a session starts);
-  credentials of the kinds `azure_identity` and `github_app`, and archiving a vault that holds one; environments
+  credentials of the kinds `azure_identity` and `github_app`, and archiving a vault that holds one; deployments
+  that local agents reach (`for_local_agents`): saving one, with whatever change, needs an admin; environments
   with the network `unrestricted`. The list of servers is shown only to who may configure the workspace.
 - **Local agents and Teams.** The MCP server for local agents uses the same `Access`, with the role
-  `Switchboard.User`: it lists the deployments of the workspaces where the person has `run`. Teams does not ask for
+  `Switchboard.User`: it lists the deployments of the workspaces where the person has `run`, if they are open to
+  local agents (section 9). Teams does not ask for
   rights: a bound channel's deployment decides, and sessions from Teams have no person as their starter, so in the
   web app they are sessions of others.
 - **Deleting.** A workspace goes when it has no sessions, no skills and nothing that is not archived; its archived
@@ -186,6 +188,12 @@ and has at most 30 MB.
 
 **Protocol.** Streamable HTTP without sessions or streams: every request stands alone and gets one JSON answer, so any
 pod can serve it. Clients of revision 2026-07-28 and of the handshake revisions since 2025-03-26 are served.
+
+**Which deployments.** What an agent answers over `/mcp` goes on to the local agent's model, which Switchboard does
+not choose. A deployment is reached only when its `for_local_agents` is set, which is off unless an admin sets it.
+Every tool asks the deployment as it is now: the list of agents and of conversations leaves the others out, and a
+conversation whose deployment is closed, missing or was never open is refused with a link to its page, also when
+its session was started in the web app or the deployment was open then.
 
 **Conversations.** A conversation is a session, started and continued through the same code as the API, with the
 person's rights in the session's workspace (section 4). Its metadata

@@ -68,6 +68,7 @@ export function DeploymentsPage() {
         },
         // how a deployment is put together says something to who may see its parts
         ...(canConfigure ? setUp : []),
+        { label: 'Local agents', render: ({ for_local_agents }) => (for_local_agents ? 'Can talk to it' : 'No') },
         {
             label: 'Budget',
             isNumber: true,

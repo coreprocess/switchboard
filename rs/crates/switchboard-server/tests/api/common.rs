@@ -221,6 +221,18 @@ impl Server {
             .await
     }
 
+    /// The same, for local agents to talk to.
+    pub async fn deploy_open(&self) -> String {
+        self.deploy_agent_open(json!({"name": "echo", "model": {"id": "echo"}}))
+            .await
+    }
+
+    pub async fn deploy_agent_open(&self, agent: Value) -> String {
+        let deployment = self.deploy_agent(agent).await;
+        self.open_to_local_agents(&deployment, true).await;
+        deployment
+    }
+
     pub async fn deploy_agent(&self, agent: Value) -> String {
         let space = self.space().await;
         self.deploy_in(&space, agent).await
@@ -241,6 +253,14 @@ impl Server {
         });
         let deployment = create("/v1/deployments", deployment).await;
         deployment["id"].as_str().expect("an ID").to_owned()
+    }
+
+    /// Lets local agents reach the deployment, which only an admin's request does.
+    pub async fn open_to_local_agents(&self, deployment: &str, is_open: bool) {
+        let path = format!("/v1/deployments/{deployment}");
+        let mut spec = self.ok("GET", &path, None).await;
+        spec["for_local_agents"] = json!(is_open);
+        self.ok("PUT", &path, Some(spec)).await;
     }
 
     /// The workspace every database starts with.

@@ -56,6 +56,8 @@ pub struct SessionFilter {
     pub visible: Option<Visible>,
     pub agent_id: Option<String>,
     pub deployment_id: Option<String>,
+    /// Only sessions of these deployments.
+    pub deployment_ids: Option<Vec<String>>,
     pub status: Option<SessionStatus>,
     pub with_archived: bool,
     /// Only sessions this person started (`metadata.created_by_id`).
@@ -161,6 +163,7 @@ impl Db {
                and ($9::text is null or space_id = $9)
                and ($10::text is null or space_id = any($11)
                     or (space_id = any($12) and metadata ->> 'created_by_id' = $10))
+               and ($13::text[] is null or deployment_id = any($13))
              order by created_at desc, id desc limit $8",
         )
         .bind(&filter.agent_id)
@@ -175,6 +178,7 @@ impl Db {
         .bind(visible.map(|visible| &visible.person_id))
         .bind(visible.map(|visible| &visible.read_all))
         .bind(visible.map(|visible| &visible.run))
+        .bind(&filter.deployment_ids)
         .fetch_all(&self.pool)
         .await
         .map_err(Error::internal)?;

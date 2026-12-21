@@ -1,4 +1,4 @@
-import { Button } from '@fluentui/react-components';
+import { Button, MessageBar, MessageBarBody } from '@fluentui/react-components';
 import { ArchiveRegular, PlayRegular } from '@fluentui/react-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
@@ -8,6 +8,7 @@ import { useNavigate, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { deploymentQuery } from '../queries.ts';
 import { StartSessionDialog } from '../sessions/StartSessionDialog.tsx';
+import { useIsAdmin } from '../signin/SignInContext.ts';
 import { useCan, useSpace } from '../spaces/SpaceContext.ts';
 import { OfSpace } from '../spaces/SpaceProvider.tsx';
 import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
@@ -55,7 +56,11 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
     const canConfigure = useCan('configure');
     const canRun = useCan('run');
     const [isStarting, setIsStarting] = useState(false);
-    const canEdit = canConfigure && !deployment.archived_at;
+    const isAdmin = useIsAdmin();
+    const canArchive = canConfigure && !deployment.archived_at;
+    // what local agents reach leaves Switchboard: only administrators change such a deployment
+    const isForAdmins = deployment.for_local_agents === true && !isAdmin;
+    const canEdit = canArchive && !isForAdmins;
     const params = { path: { id: deployment.id } };
     return (
         <Page
@@ -75,7 +80,7 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
                             Start session
                         </Button>
                     )}
-                    {canEdit && (
+                    {canArchive && (
                         <ConfirmButton
                             label="Archive"
                             icon={<ArchiveRegular />}
@@ -89,6 +94,16 @@ function DeploymentView({ deployment }: { deployment: Deployment }) {
             }
         >
             {!canConfigure && <p className={flush}>{deployment.description}</p>}
+            {!canConfigure && deployment.for_local_agents && (
+                <p className={flush}>Local agents can talk to this deployment.</p>
+            )}
+            {canConfigure && isForAdmins && (
+                <MessageBar>
+                    <MessageBarBody>
+                        Local agents can talk to this deployment, so only administrators of Switchboard change it.
+                    </MessageBarBody>
+                </MessageBar>
+            )}
             {/* who may not configure the workspace gets the deployment without its parts: there is nothing to show */}
             {canConfigure && (
                 <DefinitionEditor

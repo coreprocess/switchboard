@@ -43,9 +43,14 @@ test('from an environment to a session, which waits for its first message', asyn
     await field(page, 'Name').fill(name);
     await page.getByRole('combobox', { name: 'Agent', exact: true }).selectOption({ label: name });
     await page.getByRole('combobox', { name: 'Environment' }).selectOption({ label: name });
+    const forLocalAgents = page.getByRole('switch', { name: 'Local agents can talk to this deployment' });
+    await expect(forLocalAgents).not.toBeChecked();
+    await forLocalAgents.check();
     await button(page, 'Create').click();
     await expect(page).toHaveURL(/\/deployments\/depl_/);
     const deployment = new URL(page.url()).pathname;
+    const stored = await (await page.request.get(`/v1${deployment}`)).json();
+    expect(stored.for_local_agents).toBe(true);
 
     await button(page, 'Start session').click();
     await button(page, 'Start').click();

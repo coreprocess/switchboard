@@ -88,6 +88,9 @@ test('the pages offer what the rights in the workspace cover', async ({ page }) 
         'Skills',
         'Models',
     ]);
+    // what leaves Switchboard through local agents stays with administrators
+    await page.goto('/deployments/new');
+    await expect(page.getByRole('switch', { name: 'Local agents can talk to this deployment' })).toBeDisabled();
 
     rights = undefined;
     await page.goto('/sessions');
