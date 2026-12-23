@@ -16,9 +16,9 @@ use std::{
 
 use serde_json::{Value, json};
 use switchboard_core::{
-    agent::Effort,
     content::{Block, ContentBlock, Message, Role, Source},
     model::{ModelError, ModelRequest, ModelResponse, ModelStop, Models, TextSink, ToolSpec},
+    setup::Effort,
 };
 use switchboard_models::{azure, catalog::config::CatalogConfig, models::AzureModels};
 use tokio_util::sync::CancellationToken;

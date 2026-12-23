@@ -1,284 +1,295 @@
-//! The tools as agents see them. Switchboard adds them to every session it creates.
+//! The tools as models see them, and what agents are told about their place in Teams.
 
 use serde_json::{Value, json};
-use switchboard_core::agent::Tool;
+use switchboard_core::{agent::Agent, model::ToolSpec, text::quoted};
 
-use super::{inputs::ADMIN_MESSAGE_CHARS, waits::MAX_WAIT_MINUTES};
-use crate::store::{sessions::SessionKind, text_enum};
+use crate::{
+    store::{channels::ChannelEntry, text_enum},
+    sweep::FILES_KEPT_FOR_DAYS,
+};
 
 text_enum! {
     ToolName {
-        SendUpdate = "send_update",
-        ShowCard = "show_card",
-        UpdateCard = "update_card",
-        DescribeConversation = "describe_conversation",
-        ListConversations = "list_conversations",
-        ReadConversation = "read_conversation",
-        SendToConversation = "send_to_conversation",
-        StartNewConversation = "start_new_conversation",
-        ConvertToConversation = "convert_to_conversation",
-        Wait = "wait",
-        NotifyAdmins = "notify_admins",
+        Reply = "teams_reply",
+        OpenThread = "teams_open_thread",
+        Register = "teams_register",
+        Release = "teams_release",
+        ListThreads = "teams_list_threads",
+        ReadThread = "teams_read_thread",
+        DescribeThread = "teams_describe_thread",
+        React = "teams_react",
+        PostCard = "teams_post_card",
+        UpdateCard = "teams_update_card",
+        NotifyAdmins = "teams_notify_admins",
     }
 }
 
-const ALL: [ToolName; 11] = [
-    ToolName::SendUpdate,
-    ToolName::ShowCard,
-    ToolName::UpdateCard,
-    ToolName::DescribeConversation,
-    ToolName::ListConversations,
-    ToolName::ReadConversation,
-    ToolName::SendToConversation,
-    ToolName::StartNewConversation,
-    ToolName::ConvertToConversation,
-    ToolName::Wait,
-    ToolName::NotifyAdmins,
-];
-
-impl ToolName {
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::try_from(name.to_owned()).ok()
-    }
+fn object(properties: &Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
 }
 
-/// The tools added to a session of this kind. Job sessions get all of them, as they can become conversations.
-pub fn tools_for(kind: SessionKind) -> Vec<Tool> {
-    ALL.into_iter()
-        .filter(|name| kind == SessionKind::Job || *name != ToolName::ConvertToConversation)
-        .map(|name| Tool::Custom {
-            name: name.as_str().to_owned(),
-            description: description(name),
-            input_schema: input_schema(name),
-        })
-        .collect()
+fn thread_id() -> Value {
+    json!({
+        "type": "string",
+        "description": "The thread's ID, as `thread_id` in the header of a message or from teams_list_threads.",
+    })
 }
 
-fn description(name: ToolName) -> String {
-    let text = match name {
-        ToolName::SendUpdate => {
-            "Posts `text` in your own thread immediately, for progress during long work. Your final answer is \
-             posted automatically at the end of the turn, so do not repeat it here. Fails while your session has \
-             no conversation (a job session before `convert_to_conversation`)."
-        }
-        ToolName::ShowCard => {
-            "Shows an Adaptive Card in your thread and returns its `card_id`. Buttons must be `Action.Execute` \
-             (`Action.Submit` is rejected); put what you need to recognise the choice into the action's `verb` \
-             and `data`. A click locks the card at once and you receive a `[switchboard:card]` message with the \
-             verb, the data, the input values and the verified clicker; call `update_card` promptly after it, \
-             which unlocks the card. Cards close for good when your session ends."
-        }
-        ToolName::UpdateCard => {
-            "Replaces one of your cards in place with `card` and unlocks it; the new card may have new buttons or \
-             none (for example to show a decision). Always call it after a `[switchboard:card]` message, also to \
-             just confirm the outcome. Only cards your session showed can be updated, and closed cards cannot."
-        }
-        ToolName::DescribeConversation => {
-            "Sets the title, summary and tags of your own conversation; other sessions find conversations by them \
-             (`list_conversations`). Describe your conversation early and update the description whenever \
-             something important changes: status, cause found, decision taken. Fields you leave out stay as they \
-             are; `tags` replaces the list. Fails while your session has no conversation."
-        }
-        ToolName::ListConversations => {
-            "Lists the threads of your channel, latest activity first, read from Teams: each with its ID, link, \
-             title, summary, tags, the start of its opening post, when it was opened and last active, and whether \
-             a session is active in it. Look here for an existing conversation on a topic (by tags, then titles) \
-             before opening a new one. Pass `cursor` from a result to get the next page."
-        }
-        ToolName::ReadConversation => {
-            "Reads a thread of your channel as people see it in Teams, newest messages first, annotated with \
-             which session posted what, card states and clicks, and session starts and ends. Pass `cursor` from a \
-             result to read older messages."
-        }
-        ToolName::SendToConversation => {
-            "Sends `message` into another conversation of your channel: it appears there as a visible note from \
-             you, and the session of that thread receives it (one is started if the thread has none). Use it to \
-             bring news to where a topic already lives. Fire and forget: nothing comes back to you, not even the \
-             other session's answer; read the thread later with `read_conversation` or `wait` for a message in \
-             it. Not for your own conversation. `delivered: false` means the note is in the thread but its \
-             session could not be reached; do not send it again blindly."
-        }
-        ToolName::StartNewConversation => {
-            "Opens a new thread in your channel with `message` as its opening post, for a topic that should be \
-             followed on its own; check `list_conversations` first whether one exists already. No session starts \
-             yet: when someone replies or a session sends to it, a new session takes over the thread and receives \
-             the opening post, your `briefing` (never shown in Teams) and the new message. Your own session is not \
-             linked to the new thread. Returns its `conversation_id` and link."
-        }
-        ToolName::ConvertToConversation => {
-            "Only for job (background) sessions: opens a new thread in your channel with `message` as its opening \
-             post and makes your session its owner. From then on your final answers are posted there and replies \
-             reach you, as in any conversation; use it when a finding needs discussion with the people in the \
-             channel. Fails if your session already owns a conversation. Returns its `conversation_id` and link."
-        }
-        ToolName::Wait => {
-            return format!(
-                "Pauses your session for `minutes` (at most {MAX_WAIT_MINUTES}; call it again to wait longer). With \
-                 `conversation_id` (another conversation of your channel) it ends as soon as a new message appears \
-                 there. A message for you (a reply in your thread, a card click, a session message) only reaches you \
-                 after your turn has ended: the wait then ends at once with `own_message`; end your turn to receive \
-                 it. Returns `reason`: `timeout`, `conversation_message` (with the message in brief) or `own_message`."
-            );
-        }
-        ToolName::NotifyAdmins => {
-            "Tells the Switchboard admins about something only they can fix (an expired credential, a missing \
-             permission or tool): posts `message` as a new thread in your channel and @mentions them. At most once \
-             per channel and day: a later call that day posts nothing and returns the link to the earlier message. \
-             Returns `posted`, and the `conversation_id` and link of the message."
-        }
-    };
-    text.to_owned()
+fn channel_id() -> Value {
+    json!({
+        "type": "string",
+        "description": "The channel's ID. Not needed when your crew has only one channel.",
+    })
 }
 
-fn markdown(description: &str) -> Value {
-    json!({ "type": "string", "description": format!("{description} (Markdown).") })
+fn text() -> Value {
+    json!({ "type": "string", "description": "The message, in Markdown." })
 }
 
-fn text(description: &str) -> Value {
-    json!({ "type": "string", "description": description })
+fn mentions() -> Value {
+    json!({
+        "type": "array",
+        "description": "People to notify; Teams shows their names at the end of the message.",
+        "items": object(&json!({
+            "person": { "type": "string", "description": "The person's ID, as `person` in headers and messages." },
+            "name": { "type": "string" },
+        }), &["person", "name"]),
+    })
+}
+
+fn files() -> Value {
+    json!({
+        "type": "array",
+        "description": format!(
+            "Paths of files in your sandbox. Pictures show in the message; other files appear as links that work for \
+             {FILES_KEPT_FOR_DAYS} days."
+        ),
+        "items": { "type": "string" },
+    })
+}
+
+fn title() -> Value {
+    json!({ "type": "string", "description": "A short title for the list of threads; only agents see it." })
+}
+
+fn summary() -> Value {
+    json!({
+        "type": "string",
+        "description": "What the thread is about and where it stands, so that nobody has to read all of it.",
+    })
+}
+
+fn tags() -> Value {
+    json!({ "type": "array", "description": "Words to find the thread by.", "items": { "type": "string" } })
 }
 
 fn card() -> Value {
     json!({
         "type": "object",
-        "description": "An Adaptive Card: a JSON object with \"type\": \"AdaptiveCard\" and a \"version\" Teams supports.",
+        "description": "An Adaptive Card (version 1.0 to 1.5, at most 25 kB). Buttons are Action.Execute with a \
+                        `verb` and, if you like, `data`; Action.Submit does not work.",
     })
 }
 
-/// The fields that describe a conversation, after the given ones.
-fn with_description(mut properties: Value) -> Value {
-    properties["title"] = text("A short title (at most 200 characters).");
-    properties["summary"] =
-        text("What the conversation is about and where it stands (at most 2000 characters).");
-    properties["tags"] = json!({
-        "type": "array",
-        "items": { "type": "string" },
-        "description": "Tags other sessions can find the conversation by, such as incident or ticket IDs.",
-    });
-    properties
+fn tool(name: ToolName, description: &str, properties: &Value, required: &[&str]) -> ToolSpec {
+    ToolSpec {
+        name: name.as_str().to_owned(),
+        description: description.to_owned(),
+        input_schema: object(properties, required),
+    }
 }
 
-fn input_schema(name: ToolName) -> Value {
-    let (properties, required) = match name {
-        ToolName::SendUpdate => (json!({ "text": markdown("The update") }), json!(["text"])),
-        ToolName::ShowCard => (json!({ "card": card() }), json!(["card"])),
-        ToolName::UpdateCard => (
-            json!({ "card_id": text("The ID `show_card` returned."), "card": card() }),
-            json!(["card_id", "card"]),
-        ),
-        ToolName::DescribeConversation => (with_description(json!({})), Value::Null),
-        ToolName::ListConversations => (
-            json!({
-                "active_only": {
+pub fn tools() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            ToolName::Reply,
+            "Posts a message in a thread. This is how people in Teams get your answer: nothing else you write reaches \
+             them. If nobody is registered for the thread, this registers you.",
+            &json!({
+                "thread_id": thread_id(),
+                "text": text(),
+                "mentions": mentions(),
+                "files": files(),
+                "more_follows": {
                     "type": "boolean",
-                    "description": "Only conversations with an active session.",
+                    "description": "True for an interim message: the thread still counts as waiting for your answer.",
                 },
-                "activity_since": text("Only conversations active at or after this time (ISO 8601)."),
-                "tags": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Only conversations that have all of these tags.",
+            }),
+            &["thread_id"],
+        ),
+        tool(
+            ToolName::OpenThread,
+            "Starts a new thread in a channel and registers you for it.",
+            &json!({
+                "channel_id": channel_id(),
+                "text": text(),
+                "mentions": mentions(),
+                "files": files(),
+                "title": title(),
+                "summary": summary(),
+                "tags": tags(),
+            }),
+            &[],
+        ),
+        tool(
+            ToolName::Register,
+            "Registers you for a thread, so that you are told what people write there and may write yourself. Answers \
+             with its latest messages. Only one agent can be registered; the first one gets it.",
+            &json!({ "thread_id": thread_id() }),
+            &["thread_id"],
+        ),
+        tool(
+            ToolName::Release,
+            "Ends your registration for a thread. Do this when someone else takes over; a thread that only rests can \
+             stay registered.",
+            &json!({ "thread_id": thread_id() }),
+            &["thread_id"],
+        ),
+        tool(
+            ToolName::ListThreads,
+            "Lists the threads of your crew's channels, latest activity first, 20 per page: title, who is registered, \
+             last activity, and since when a person waits for an answer.",
+            &json!({
+                "channel_id": { "type": "string", "description": "Only this channel; all of them without it." },
+                "waiting": { "type": "boolean", "description": "Only threads in which a person waits for an answer." },
+                "registered": {
+                    "type": "string",
+                    "description": "Only threads registered to: `me`, `anyone`, `nobody`, or an agent by its ID.",
                 },
-                "cursor": text("The `cursor` of the previous result."),
+                "tags": { "type": "array", "description": "Only threads with all of these tags.",
+                          "items": { "type": "string" } },
+                "text": { "type": "string",
+                          "description": "Only threads whose title, summary, tags or first words contain this." },
+                "page": { "type": "integer", "minimum": 1, "description": "Default 1." },
             }),
-            Value::Null,
+            &[],
         ),
-        ToolName::ReadConversation => (
-            json!({
-                "conversation_id": text("The conversation to read."),
-                "cursor": text("The `cursor` of the previous result."),
-            }),
-            json!(["conversation_id"]),
-        ),
-        ToolName::SendToConversation => (
-            json!({
-                "conversation_id": text("The conversation to send to."),
-                "message": markdown("The message"),
-            }),
-            json!(["conversation_id", "message"]),
-        ),
-        ToolName::StartNewConversation => (
-            with_description(json!({
-                "message": markdown("The opening post of the new thread"),
-                "briefing": text(
-                    "Optional context for the session that will take over the thread: what you know, what to check, \
-                     what is open. Not shown in Teams."
-                ),
-            })),
-            json!(["message"]),
-        ),
-        ToolName::ConvertToConversation => (
-            with_description(json!({ "message": markdown("The opening post of the thread") })),
-            json!(["message"]),
-        ),
-        ToolName::Wait => (
-            json!({
-                "minutes": {
-                    "type": "number",
-                    "description": format!("How long to wait, at most {MAX_WAIT_MINUTES}."),
+        tool(
+            ToolName::ReadThread,
+            "Reads a thread: its latest 30 messages, oldest first. You can read threads you are not registered for.",
+            &json!({
+                "thread_id": thread_id(),
+                "before": {
+                    "type": "string",
+                    "description": "The ID of a message: reads the 30 messages before it.",
                 },
-                "conversation_id": text("Optional: end the wait when a message appears in this conversation."),
+                "with_images": {
+                    "type": "boolean",
+                    "description": "Puts the pictures of these messages into your sandbox.",
+                },
             }),
-            json!(["minutes"]),
+            &["thread_id"],
         ),
-        ToolName::NotifyAdmins => (
-            json!({
-                "message": markdown(&format!(
-                    "What is wrong and what you need (at most {ADMIN_MESSAGE_CHARS} characters)"
-                )),
+        tool(
+            ToolName::DescribeThread,
+            "Notes title, summary and tags of a thread for your crew; people do not see them. What you leave out stays \
+             as it is.",
+            &json!({
+                "thread_id": thread_id(),
+                "title": title(),
+                "summary": summary(),
+                "tags": tags(),
+                "no_answer_needed": {
+                    "type": "boolean",
+                    "description": "True when the latest messages of people need no answer: the thread no longer \
+                                    counts as waiting.",
+                },
             }),
-            json!(["message"]),
+            &["thread_id"],
         ),
-    };
-    let mut schema = json!({ "type": "object", "properties": properties });
-    if !required.is_null() {
-        schema["required"] = required;
-    }
-    schema
+        tool(
+            ToolName::React,
+            "Adds a reaction to a message, or takes yours away. People see it at the message, without a new one in the \
+             thread; it can show, for example, that you have read something or are working on it. It is no answer and \
+             does not register you.",
+            &json!({
+                "thread_id": thread_id(),
+                "message_id": {
+                    "type": "string",
+                    "description": "The message, as `message_id` in its header or from teams_read_thread.",
+                },
+                "reaction": {
+                    "type": "string",
+                    "description": "The name Teams has for the emoji: `like` 👍, `heart` ❤️, `1f440_eyes` 👀, `holdon` ⌛, \
+                                    `2705_whiteheavycheckmark` ✅, `274c_crossmark` ❌, `1f389_partypopper` 🎉, or \
+                                    another one from Microsoft's Teams reactions reference.",
+                },
+                "remove": { "type": "boolean", "description": "True to take your reaction away." },
+            }),
+            &["thread_id", "message_id", "reaction"],
+        ),
+        tool(
+            ToolName::PostCard,
+            "Posts a card with fields and buttons in a thread and returns its ID. The first click counts: you get it as \
+             a message with the data of the button and the values of the fields, and the card takes no other click \
+             until you update it. If nobody is registered for the thread, this registers you.",
+            &json!({ "thread_id": thread_id(), "card": card() }),
+            &["thread_id", "card"],
+        ),
+        tool(
+            ToolName::UpdateCard,
+            "Replaces a card in place. Its buttons work again afterwards; leave them out when the matter is settled.",
+            &json!({
+                "card_id": { "type": "string", "description": "As teams_post_card returned it." },
+                "card": card(),
+            }),
+            &["card_id", "card"],
+        ),
+        tool(
+            ToolName::NotifyAdmins,
+            "Opens a thread that mentions Switchboard's admins, for something only they can solve, such as a missing \
+             permission. Works once per channel and day.",
+            &json!({ "channel_id": channel_id(), "text": text() }),
+            &["text"],
+        ),
+    ]
+}
+
+/// What the agent is told about its place.
+pub fn instructions(agent: &Agent, channels: &[ChannelEntry]) -> String {
+    let list: Vec<String> = channels
+        .iter()
+        .map(|channel| {
+            let whose = match channel.agent_id.as_deref() {
+                Some(id) if id == agent.id => "assigned to you".to_owned(),
+                Some(id) => format!("assigned to {id}"),
+                None => "assigned to nobody".to_owned(),
+            };
+            format!("- {} ({}), {whose}", quoted(&channel.place()), channel.id)
+        })
+        .collect();
+    format!(
+        "# Microsoft Teams\n\n\
+         Your crew has these channels:\n{}\n\n\
+         Messages from there begin with a `[teams]` line that names the channel, the thread and the person. People see \
+         only what you do with the teams_ tools, never your plain text, and they do not see that you are working on \
+         something.\n\n\
+         Whoever is registered for a thread is told what people write there, and only that agent can write there. A \
+         registration lasts until it is released. Messages in threads nobody is registered for go to the agent the \
+         channel is assigned to; answering one registers you. A thread belongs to a matter, not to a person: open a new \
+         one for something new.",
+        list.join("\n")
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use switchboard_core::tool::is_tool_name;
+
     use super::*;
 
     #[test]
-    fn only_job_sessions_can_become_conversations() {
-        let names = |kind| -> Vec<String> {
-            tools_for(kind)
-                .into_iter()
-                .filter_map(|tool| match tool {
-                    Tool::Custom { name, .. } => Some(name),
-                    _ => None,
-                })
-                .collect()
-        };
-        let job = names(SessionKind::Job);
-        assert_eq!(job.len(), 11);
-        assert!(job.contains(&"convert_to_conversation".to_owned()));
-        let conversation = names(SessionKind::Conversation);
-        assert_eq!(conversation.len(), 10);
-        assert!(!conversation.contains(&"convert_to_conversation".to_owned()));
-    }
-
-    #[test]
-    fn required_fields_are_described() {
-        for tool in tools_for(SessionKind::Job) {
-            let Tool::Custom {
-                name, input_schema, ..
-            } = tool
-            else {
-                panic!("only tools Switchboard carries out");
-            };
-            let required = input_schema["required"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            for field in required.iter().filter_map(Value::as_str) {
-                assert!(
-                    input_schema["properties"][field].is_object(),
-                    "{name}: {field}"
-                );
-            }
+    fn every_tool_is_defined_once() {
+        let tools = tools();
+        for tool in &tools {
+            assert!(ToolName::try_from(tool.name.clone()).is_ok());
+            assert!(is_tool_name(&tool.name) && !tool.name.contains("__"));
         }
+        assert_eq!(tools.len(), 11);
     }
 }

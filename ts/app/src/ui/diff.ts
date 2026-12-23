@@ -1,7 +1,7 @@
 import { diffLines } from 'diff';
 
 export type DiffLine = { kind: 'same' | 'added' | 'removed'; text: string };
-export type DiffPart = { kind: 'lines'; lines: DiffLine[] } | { kind: 'skipped'; count: number };
+type DiffPart = { kind: 'lines'; lines: DiffLine[] } | { kind: 'skipped'; count: number };
 
 /** Unchanged lines shown around a change. */
 const CONTEXT = 3;

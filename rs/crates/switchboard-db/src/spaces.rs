@@ -10,13 +10,15 @@ use switchboard_core::{
 };
 use time::OffsetDateTime;
 
-use crate::{Db, db_error};
+use crate::{Db, commit, db_error};
 
 #[derive(FromRow)]
 struct Row {
     id: String,
     name: String,
+    retention_days: i32,
     mcp_servers: Vec<String>,
+    revision: i32,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
 }
@@ -27,8 +29,10 @@ impl From<Row> for Space {
             id: row.id,
             spec: SpaceSpec {
                 name: row.name,
+                retention_days: row.retention_days,
                 mcp_servers: row.mcp_servers,
             },
+            revision: row.revision,
             created_at: row.created_at.into(),
             updated_at: row.updated_at.into(),
         }
@@ -105,10 +109,11 @@ impl Db {
     pub async fn create_space(&self, spec: &SpaceSpec) -> Result<Space> {
         spec.validate()?;
         let row: Row = sqlx::query_as(
-            "insert into spaces (id, name, mcp_servers) values ($1, $2, $3) returning *",
+            "insert into spaces (id, name, retention_days, mcp_servers) values ($1, $2, $3, $4) returning *",
         )
         .bind(new_id(Kind::Space))
         .bind(spec.name.trim())
+        .bind(spec.retention_days)
         .bind(&spec.mcp_servers)
         .fetch_one(&self.pool)
         .await
@@ -116,27 +121,34 @@ impl Db {
         Ok(row.into())
     }
 
-    /// Changes name and servers. An agent that names a server the workspace allows no longer starts no new session.
-    pub async fn update_space(&self, id: &str, spec: &SpaceSpec) -> Result<Space> {
+    /// Changes the workspace, if `based_on` is still its revision. Agents lose a server the workspace allows no longer.
+    pub async fn update_space(&self, id: &str, based_on: i32, spec: &SpaceSpec) -> Result<Space> {
         spec.validate()?;
         let row: Option<Row> = sqlx::query_as(
-            "update spaces set name = $2, mcp_servers = $3, updated_at = now() where id = $1 returning *",
+            "update spaces set name = $2, retention_days = $3, mcp_servers = $4, revision = revision + 1,
+                 updated_at = now()
+             where id = $1 and revision = $5 returning *",
         )
         .bind(id)
         .bind(spec.name.trim())
+        .bind(spec.retention_days)
         .bind(&spec.mcp_servers)
+        .bind(based_on)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_error("a workspace"))?;
-        row.map(Space::from).ok_or_else(no_space)
+        if let Some(row) = row {
+            return Ok(row.into());
+        }
+        self.space(id).await?.ok_or_else(no_space)?;
+        Err(Error::conflict("the workspace was changed meanwhile"))
     }
 
-    /// Deletes a workspace that nobody works with any more: one without sessions, skills and definitions that are
-    /// not archived. Its archived definitions go with it; nothing can need them without a session.
+    /// Deletes an empty workspace.
     pub async fn delete_space(&self, id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        let found: Option<(String,)> =
-            sqlx::query_as("select id from spaces where id = $1 for update")
+        let mut tx = self.begin().await?;
+        let found: Option<String> =
+            sqlx::query_scalar("select id from spaces where id = $1 for update")
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -145,13 +157,11 @@ impl Db {
             return Err(no_space());
         }
         let is_in_use: bool = sqlx::query_scalar(
-            "select exists (select 1 from sessions where space_id = $1)
+            "select exists (select 1 from crews where space_id = $1)
+                 or exists (select 1 from professions where space_id = $1)
+                 or exists (select 1 from environments where space_id = $1)
                  or exists (select 1 from skills where space_id = $1)
-                 or exists (select 1 from agents where space_id = $1 and archived_at is null)
-                 or exists (select 1 from environments where space_id = $1 and archived_at is null)
-                 or exists (select 1 from deployments where space_id = $1 and archived_at is null)
-                 or exists (select 1 from vaults where space_id = $1 and archived_at is null)
-                 or exists (select 1 from memory_stores where space_id = $1 and archived_at is null)",
+                 or exists (select 1 from memory_stores where space_id = $1)",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -159,27 +169,16 @@ impl Db {
         .map_err(Error::internal)?;
         if is_in_use {
             return Err(Error::conflict(
-                "the workspace still holds sessions, skills or definitions that are not archived; delete and \
-                 archive them first",
+                "the workspace still holds agents, professions, environments, skills or memory stores; delete them \
+                 first",
             ));
         }
-        // deployments first: they refer to agents and environments
-        let deletions = [
-            "delete from deployments where space_id = $1",
-            "delete from agents where space_id = $1",
-            "delete from environments where space_id = $1",
-            "delete from vaults where space_id = $1",
-            "delete from memory_stores where space_id = $1",
-            "delete from spaces where id = $1",
-        ];
-        for deletion in deletions {
-            sqlx::query(deletion)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(Error::internal)?;
-        }
-        tx.commit().await.map_err(Error::internal)
+        sqlx::query("delete from spaces where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+        commit(tx).await
     }
 
     /// Notes that the person signed in, under the name they have now.
@@ -220,37 +219,58 @@ impl Db {
         Ok(rows.into_iter().map(Member::from).collect())
     }
 
-    /// Makes a person who signed in before a member, or changes what the member may do.
+    /// Makes a person who signed in before a member, or changes what the member may do. `before` are the rights the
+    /// change is based on, none for someone who was no member: when they are others by now, nothing is saved.
     pub async fn set_member(
         &self,
         space_id: &str,
         person_id: &str,
+        before: Option<Rights>,
         rights: Rights,
         changed_by: &str,
     ) -> Result<()> {
         rights.validate()?;
-        sqlx::query(
-            "insert into space_members (space_id, person_id, run, read_all, continue_all, configure, updated_by)
-             values ($1, $2, $3, $4, $5, $6, $7)
-             on conflict (space_id, person_id) do update set run = excluded.run, read_all = excluded.read_all,
-                 continue_all = excluded.continue_all, configure = excluded.configure,
-                 updated_by = excluded.updated_by, updated_at = now()",
-        )
-        .bind(space_id)
-        .bind(person_id)
-        .bind(rights.run)
-        .bind(rights.read_all)
-        .bind(rights.continue_all)
-        .bind(rights.configure)
-        .bind(changed_by)
-        .execute(&self.pool)
-        .await
-        .map_err(|error| match error.as_database_error() {
-            Some(cause) if cause.is_foreign_key_violation() => Error::not_found(
-                "the workspace or the person (people appear once they signed in)",
-            ),
-            _ => Error::internal(error),
-        })?;
+        let query = match before {
+            None => {
+                "insert into space_members (space_id, person_id, run, read_all, continue_all, configure, updated_by)
+                 values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing"
+            }
+            Some(_) => {
+                "update space_members set run = $3, read_all = $4, continue_all = $5, configure = $6, updated_by = $7,
+                     updated_at = now()
+                 where space_id = $1 and person_id = $2 and (run, read_all, continue_all, configure) = ($8, $9, $10, $11)"
+            }
+        };
+        let mut query = sqlx::query(query)
+            .bind(space_id)
+            .bind(person_id)
+            .bind(rights.run)
+            .bind(rights.read_all)
+            .bind(rights.continue_all)
+            .bind(rights.configure)
+            .bind(changed_by);
+        if let Some(before) = before {
+            query = query
+                .bind(before.run)
+                .bind(before.read_all)
+                .bind(before.continue_all)
+                .bind(before.configure);
+        }
+        let saved =
+            query
+                .execute(&self.pool)
+                .await
+                .map_err(|error| match error.as_database_error() {
+                    Some(cause) if cause.is_foreign_key_violation() => Error::not_found(
+                        "the workspace or the person (people appear once they signed in)",
+                    ),
+                    _ => Error::internal(error),
+                })?;
+        if saved.rows_affected() == 0 {
+            return Err(Error::conflict(
+                "somebody else changed what this person may do; load it again",
+            ));
+        }
         Ok(())
     }
 

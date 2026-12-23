@@ -1,18 +1,21 @@
-//! Turns, pauses, interrupts and failures.
+//! What an agent does with messages, and how its work ends.
 
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
 
-use crate::common::{Stage, calls, hangs, latest, says};
 use serde_json::json;
 use switchboard_core::{
-    content::{Block, ContentBlock, Source},
-    event::{Confirmation, EventBody, IncomingEvent, StopReason},
-    model::{ModelError, ModelResponse, ModelStop},
-    service::{NewSession, SessionService},
+    agent::{AgentStatus, BlockKind},
+    content::Block,
+    event::EventBody,
+    message::NewMessage,
+    model::{ModelError, ModelRequest, ModelResponse, ModelStop},
+    service::AgentService,
 };
+
+use crate::common::{Stage, breaks_after, calls, from_person, hangs, latest, latest_raw, says};
 
 #[tokio::test]
 async fn a_message_gets_an_answer_and_the_conversation_goes_on() {
@@ -20,146 +23,114 @@ async fn a_message_gets_an_answer_and_the_conversation_goes_on() {
         Stage::new(|request| says(&format!("{}: {}", request.messages.len(), latest(request))))
             .await;
     stage.start();
-    let deployment = stage
-        .deploy(
-            json!({"name": "echo", "model": {"id": "big"}, "system": "Echo."}),
-            json!({"initial_message": [{"type": "text", "text": "Hello."}]}),
-        )
-        .await;
-    let session = stage.begin(&deployment, "One").await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    stage.say(&session, "Two").await;
-    stage.wait_for(&session, "agent.message").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    assert_eq!(stage.messages(&session).await, ["1: Hello.\nOne", "3: Two"]);
-    let now = stage.session(&session).await;
-    assert_eq!(now.usage.input_tokens, 200);
-    assert_eq!(now.usage.list_cost_usd.micros(), 220);
-    let requests = stage.models.requests.lock().expect("no panic");
-    assert!(requests[0].system.starts_with("Echo."));
-    assert!(requests[0].tools.is_empty());
+    let echo = stage.profession("echo", json!({"system": "Echo."})).await;
+    let agent = stage.begin(&echo, "One").await;
+    assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+    stage.say(&agent, "Two").await;
+    stage.rests(&agent).await;
+    assert_eq!(stage.texts(&agent).await, ["1: One", "3: Two"]);
+    let crew = stage.db.crew(&agent.crew_id).await.expect("read");
+    let usage = crew.expect("the crew").usage;
+    assert_eq!(usage.input_tokens, 200);
+    assert_eq!(usage.list_cost_usd.micros(), 220);
+
+    let requests = stage.models.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].system.starts_with("Echo.\n\n"));
+    assert_eq!(requests[0].system, requests[1].system);
+    assert_eq!(requests[0].tools, requests[1].tools);
+    let read = latest_raw(&requests[0]);
+    assert!(
+        read.starts_with("[switchboard:message] via=web from=\"ADA\" person=ada at="),
+        "{read}"
+    );
+    assert_eq!(
+        stage.types(&agent).await,
+        [
+            "message.received",
+            "state.working",
+            "model.request",
+            "agent.text",
+            "state.sleeping",
+            "message.received",
+            "state.working",
+            "model.request",
+            "agent.text",
+            "state.sleeping",
+        ]
+    );
 }
 
 #[tokio::test]
-async fn a_custom_tool_pauses_the_session_until_its_result_arrives() {
+async fn what_the_model_wrote_comes_back_exactly() {
     let stage = Stage::new(|request| match latest(request).as_str() {
-        "Go" => calls(&[("ask", json!({"b": 1, "a": 2})), ("ask", json!({}))]),
-        results => says(results),
+        "Go" => calls(&[("no_such_tool", json!({"b": 1, "a": 2}))]),
+        text => says(text),
     })
     .await;
     stage.start();
-    let tool = json!({"type": "custom", "name": "ask", "description": "Asks", "input_schema": {"type": "object"}});
-    let deployment = stage
-        .deploy(
-            json!({"name": "a", "model": {"id": "big"}, "tools": [tool]}),
-            json!({}),
-        )
-        .await;
-    let session = stage.begin(&deployment, "Go").await;
-    let StopReason::RequiresAction { event_ids } = stage.idle(&session).await else {
-        panic!("the session should wait");
-    };
-    assert_eq!(event_ids.len(), 2);
-    // a message does not wake it; the results do, once all are there
-    stage.say(&session, "Are you there?").await;
-    for (index, id) in event_ids.iter().enumerate() {
-        let result = IncomingEvent::CustomToolResult {
-            custom_tool_use_id: id.clone(),
-            content: vec![ContentBlock::text(format!("result {index}"))],
-            is_error: false,
-        };
-        stage
-            .engine
-            .send(&session.id, vec![result])
-            .await
-            .expect("sent");
-    }
-    stage.wait_for(&session, "agent.message").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    assert_eq!(
-        stage.messages(&session).await,
-        ["result 0\nresult 1", "Are you there?"]
-    );
-    // the model's own words come back exactly, with keys in their order
-    let requests = stage.models.requests.lock().expect("no panic");
+    let agent = stage.lead("Go").await;
+    stage.rests(&agent).await;
+    let requests = stage.models.requests();
     let Block::ToolUse { input, .. } = &requests[1].messages[1].content[0] else {
         panic!("the call is in the conversation");
     };
     assert_eq!(input.to_string(), r#"{"b":1,"a":2}"#);
+    let texts = stage.texts(&agent).await;
+    assert!(texts[0].contains("no_such_tool"), "{texts:?}");
 }
 
 #[tokio::test]
-async fn an_interrupt_ends_the_turn_and_waiting_messages_begin_the_next_one() {
+async fn messages_are_read_between_two_steps() {
+    let stage = Stage::new(|request| match latest(request).as_str() {
+        "Go" => calls(&[("bash", json!({"command": "sleep 2; echo done"}))]),
+        text => says(text),
+    })
+    .await;
+    stage.start();
+    let agent = stage.lead("Go").await;
+    stage.wait_for(&agent, "call.started").await;
+    stage.say(&agent, "And this").await;
+    stage.say(&agent, "And that").await;
+    stage.crew_rests(&agent).await;
+    let read = stage.models.requests();
+    let second = latest_raw(&read[1]);
+    let position = |words: &str| second.find(words).unwrap_or_else(|| panic!("{second}"));
+    assert!(position("And this") < position("And that"), "{second}");
+    assert_eq!(second.matches("[switchboard:message]").count(), 2);
+    let events = stage.events(&agent).await;
+    let unread = events.iter().filter(|event| {
+        matches!(event.body, EventBody::MessageReceived { .. }) && event.read_at.is_none()
+    });
+    assert_eq!(unread.count(), 0);
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_and_a_message_begins_the_next_one() {
     let stage = Stage::new(|request| match latest(request).as_str() {
         "Work" => hangs(),
         text => says(text),
     })
     .await;
     stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let session = stage.begin(&deployment, "Work").await;
+    let agent = stage.lead("Work").await;
     stage.asked(1).await;
-    let stop = IncomingEvent::Interrupt {};
-    let other = IncomingEvent::Message {
-        content: vec![ContentBlock::text("Something else")],
-    };
-    stage
-        .engine
-        .send(&session.id, vec![stop, other])
-        .await
-        .expect("sent");
-    stage.wait_for(&session, "agent.message").await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    assert_eq!(stage.messages(&session).await, ["Something else"]);
-    // the interrupted request counts with an estimate: one token for "Work"
-    let usage = stage.session(&session).await.usage;
-    assert_eq!((usage.input_tokens, usage.output_tokens), (101, 10));
-    assert_eq!(usage.list_cost_usd.micros(), 111);
+    stage.engine.stop(&agent.id).await.expect("stopped");
+    let now = stage.rests(&agent).await;
+    assert!(now.is_stopped);
+    stage.say(&agent, "Something else").await;
+    let now = stage.rests(&agent).await;
+    assert!(!now.is_stopped);
+    assert_eq!(stage.texts(&agent).await, ["Something else"]);
+    // the interrupted request counts with an estimate
+    let crew = stage.db.crew(&agent.crew_id).await.expect("read");
+    let usage = crew.expect("the crew").usage;
+    assert!(usage.input_tokens > 100, "{usage:?}");
+    assert!(usage.list_cost_usd.micros() > 110, "{usage:?}");
 }
 
 #[tokio::test]
-async fn an_interrupt_while_results_are_missing_gives_the_calls_up() {
-    let stage = Stage::new(|request| match latest(request).as_str() {
-        "Go" => calls(&[("ask", json!({}))]),
-        text => says(text),
-    })
-    .await;
-    stage.start();
-    let tool = json!({"type": "custom", "name": "ask", "description": "", "input_schema": {"type": "object"}});
-    let deployment = stage
-        .deploy(
-            json!({"name": "a", "model": {"id": "big"}, "tools": [tool]}),
-            json!({}),
-        )
-        .await;
-    let session = stage.begin(&deployment, "Go").await;
-    let StopReason::RequiresAction { event_ids } = stage.idle(&session).await else {
-        panic!("the session should wait");
-    };
-    stage
-        .engine
-        .send(&session.id, vec![IncomingEvent::Interrupt {}])
-        .await
-        .expect("sent");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    let late = IncomingEvent::CustomToolResult {
-        custom_tool_use_id: event_ids[0].clone(),
-        content: Vec::new(),
-        is_error: false,
-    };
-    assert!(stage.engine.send(&session.id, vec![late]).await.is_err());
-    stage.say(&session, "Go on").await;
-    stage.wait_for(&session, "agent.message").await;
-    assert_eq!(stage.messages(&session).await, ["Go on"]);
-}
-
-#[tokio::test]
-async fn failures_are_retried_and_final_ones_stop_the_session() {
+async fn failures_are_retried_and_final_ones_block_the_agent() {
     static TRIES: AtomicUsize = AtomicUsize::new(0);
     let stage = Stage::new(|request| match latest(request).as_str() {
         "Flaky" if TRIES.fetch_add(1, Ordering::SeqCst) == 0 => Err(ModelError::Overloaded),
@@ -172,356 +143,158 @@ async fn failures_are_retried_and_final_ones_stop_the_session() {
     })
     .await;
     stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let flaky = stage.begin(&deployment, "Flaky").await;
-    let broken = stage.begin(&deployment, "Broken").await;
-    let evil = stage.begin(&deployment, "Evil").await;
-    assert_eq!(stage.idle(&flaky).await, StopReason::EndTurn);
-    assert!(stage.types(&flaky).await.contains(&"session.error"));
-    assert_eq!(stage.idle(&broken).await, StopReason::RetriesExhausted);
-    assert_eq!(
-        stage.idle(&evil).await,
-        StopReason::Refusal { explanation: None }
-    );
-    assert!(stage.messages(&evil).await.is_empty());
-}
-
-#[tokio::test]
-async fn a_budget_stops_the_session_and_needs_a_price() {
-    let stage = Stage::new(|_| calls(&[("nothing", json!({}))])).await;
-    stage.start();
-    let budget = json!({"budget": {"max_list_cost_usd": 0.0005}});
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), budget.clone())
-        .await;
-    let session = stage.begin(&deployment, "Go").await;
-    assert_eq!(stage.idle(&session).await, StopReason::BudgetReached);
-    assert_eq!(
-        stage.session(&session).await.usage.list_cost_usd.micros(),
-        550
-    );
-
-    let free = stage
-        .deploy(json!({"name": "b", "model": {"id": "free"}}), budget)
-        .await;
-    let refused = stage
-        .engine
-        .create_session(switchboard_core::service::NewSession {
-            deployment_id: free,
-            ..Default::default()
-        })
-        .await;
-    assert!(refused.is_err());
-}
-
-#[tokio::test]
-async fn a_long_conversation_is_summarised() {
-    let stage = Stage::new(|request| {
-        let latest = latest(request);
-        if latest.contains("[switchboard:compaction]") {
-            return says("The task is X.");
-        }
-        let mut answer = says(if latest.contains("The task is X.") {
-            "after"
-        } else {
-            "before"
-        })?;
-        answer.usage.input_tokens = if request.messages.len() > 1 { 100 } else { 900 };
-        Ok(answer)
-    })
-    .await;
-    stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "small"}}), json!({}))
-        .await;
-    let session = stage.begin(&deployment, "One").await;
-    stage.idle(&session).await;
-    stage.say(&session, "Two").await;
-    stage
-        .wait_for(&session, "agent.thread_context_compacted")
-        .await;
-    stage.idle(&session).await;
-    assert_eq!(stage.messages(&session).await, ["before", "after"]);
-    let requests = stage.models.requests.lock().expect("no panic");
-    let last = requests.last().expect("a request");
-    assert_eq!(last.messages.len(), 1);
-    assert!(last.messages[0].text().ends_with("Two"));
-}
-
-#[tokio::test]
-async fn another_pod_goes_on_and_repeats_no_call() {
-    let stage = Stage::new(|request| match latest(request).as_str() {
-        "Go" => calls(&[("bash", json!({"command": "sleep 60"}))]),
-        text => says(text),
-    })
-    .await;
-    let deployment = stage
-        .deploy(
-            json!({"name": "a", "model": {"id": "big"}, "tools": [{"type": "agent_toolset_20260401"}]}),
-            json!({}),
-        )
-        .await;
-    let first = stage.start();
-    let session = stage.begin(&deployment, "Go").await;
-    stage.wait_for(&session, "agent.tool_use").await;
-    // the pod dies while the command runs; its lease ends
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    first.abort();
-    sqlx::query("update sessions set lease_until = now() - interval '1 second'")
-        .execute(stage.test_db.db.pool())
-        .await
-        .expect("the lease ends");
-    tokio::spawn(stage.other_engine().run(stage.shutdown.clone()));
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    let messages = stage.messages(&session).await;
-    assert!(
-        messages[0].contains("interrupted by a restart"),
-        "{messages:?}"
-    );
-    stage
-        .engine
-        .delete_session(&session.id)
-        .await
-        .expect("deleted");
-}
-
-#[tokio::test]
-async fn a_person_decides_about_calls_that_need_it() {
-    let stage = Stage::new(|request| match latest(request).as_str() {
-        "Go" => calls(&[
-            ("bash", json!({"command": "echo one"})),
-            ("bash", json!({"command": "echo two"})),
-        ]),
-        text => says(text),
-    })
-    .await;
-    stage.start();
-    let toolset = json!({
-        "type": "agent_toolset_20260401",
-        "default_config": {"permission_policy": {"type": "always_ask"}},
-    });
-    let deployment = stage
-        .deploy(
-            json!({"name": "a", "model": {"id": "big"}, "tools": [toolset]}),
-            json!({}),
-        )
-        .await;
-    let session = stage.begin(&deployment, "Go").await;
-    let StopReason::RequiresAction { event_ids } = stage.idle(&session).await else {
-        panic!("the session should wait");
-    };
-    let decide = |id: &str, result, deny_message: Option<&str>| IncomingEvent::ToolConfirmation {
-        tool_use_id: id.to_owned(),
-        result,
-        deny_message: deny_message.map(str::to_owned),
-    };
-    let decisions = vec![
-        decide(&event_ids[0], Confirmation::Allow, None),
-        decide(&event_ids[1], Confirmation::Deny, Some("not now")),
-    ];
-    stage
-        .engine
-        .send(&session.id, decisions)
-        .await
-        .expect("sent");
-    stage.wait_for(&session, "agent.message").await;
-    stage.idle(&session).await;
-    let messages = stage.messages(&session).await;
-    assert_eq!(messages, ["one\nA person did not allow this call: not now"]);
-    stage
-        .engine
-        .delete_session(&session.id)
-        .await
-        .expect("deleted");
-}
-
-#[tokio::test]
-async fn subagents_work_side_by_side_and_remember() {
-    let stage = Stage::new(|request| {
-        let text = latest(request);
-        if request.system.starts_with("Review.") {
-            return says(&format!("reviewed {text} ({})", request.messages.len()));
-        }
-        match text.as_str() {
-            "Go" => calls(&[
-                (
-                    "start_subagent",
-                    json!({"agent": "reviewer", "prompt": "draft one"}),
-                ),
-                (
-                    "start_subagent",
-                    json!({"agent": "reviewer", "prompt": "draft two"}),
-                ),
-                ("consult_advisor", json!({"question": "Sure?"})),
-            ]),
-            text if text.contains("<conversation>") => says("Yes."),
-            text if text.contains("draft one") && text.contains("draft two") => {
-                let id = text
-                    .split("[subagent ")
-                    .nth(1)
-                    .and_then(|rest| rest.split(']').next());
-                calls(&[(
-                    "message_subagent",
-                    json!({"subagent_id": id, "prompt": "more"}),
-                )])
-            }
-            text => says(text),
-        }
-    })
-    .await;
-    stage.start();
-    let reviewer = json!({"name": "reviewer", "model": {"id": "big"}, "system": "Review."});
-    stage.deploy(reviewer, json!({})).await;
-    let agents = stage.test_db.db.agents(false).await.expect("agents");
-    let lead = json!({
-        "name": "lead", "model": {"id": "big"},
-        "multiagent": {"subagents": [{"id": agents[0].id}], "advisor": {"id": "big"}},
-    });
-    let deployment = stage.deploy(lead, json!({})).await;
-    let session = stage.begin(&deployment, "Go").await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    let messages = stage.messages(&session).await;
-    assert!(messages[0].ends_with("reviewed more (3)"), "{messages:?}");
-    let events = stage.events(&session).await;
-    let threads: std::collections::HashSet<_> = events
-        .iter()
-        .filter_map(|event| event.session_thread_id.clone())
-        .collect();
-    assert_eq!(threads.len(), 2);
-    let advice = events.iter().any(|event| {
-        matches!(&event.body, EventBody::AgentToolResult { content, .. } if content[0].as_text() == Some("Yes."))
-    });
-    assert!(advice);
-}
-
-#[tokio::test]
-async fn a_message_the_model_cannot_take_ends_the_turn() {
-    // the summary itself works, but the long message stays unanswered and as long as it is
-    let stage = Stage::new(|request| match latest(request) {
-        text if text.contains("<conversation>") => says("The user sent something long."),
-        text if text.contains("LONG") => Err(ModelError::ContextTooLong),
-        text => says(&text),
-    })
-    .await;
-    stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let session = stage.begin(&deployment, "Hello").await;
-    stage.wait_for(&session, "agent.message").await;
-    stage.idle(&session).await;
-    stage.say(&session, "LONG").await;
-    let EventBody::Error { error } = stage.wait_for(&session, "session.error").await.body else {
-        panic!("an error");
-    };
-    assert!(error.message.contains("too long"), "{}", error.message);
-    assert_eq!(stage.idle(&session).await, StopReason::RetriesExhausted);
-    let asked = stage.models.requests.lock().expect("no panic").len();
-    assert!(asked <= 5, "{asked} requests");
-    // a later message gets an answer: the long one is summarised with the rest
-    stage.say(&session, "Never mind").await;
-    for _ in 0..100 {
-        if stage.messages(&session).await.len() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    assert!(stage.messages(&session).await[1].ends_with("Never mind"));
-}
-
-#[tokio::test]
-async fn summaries_that_are_of_no_use_count_as_well() {
-    let stage = Stage::new(|request| match latest(request) {
-        text if text.contains("<conversation>") => says("A summary."),
-        // calls a tool instead of writing the summary
-        text if text.contains("[switchboard:compaction]") => calls(&[("bash", json!({}))]),
-        text if text == "TOO MUCH" => Err(ModelError::ContextTooLong),
-        text => says(&text),
-    })
-    .await;
-    stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let session = stage.begin(&deployment, "Hello").await;
-    stage.wait_for(&session, "agent.message").await;
-    stage.idle(&session).await;
-    stage.say(&session, "TOO MUCH").await;
-    stage
-        .wait_for(&session, "agent.thread_context_compacted")
-        .await;
-    stage.idle(&session).await;
-    // the greeting, the useless summary, the real one and the answer
-    assert_eq!(
-        stage.session(&session).await.usage.list_cost_usd.micros(),
-        4 * 110
-    );
+    let echo = stage.profession("echo", json!({})).await;
+    let flaky = stage.begin(&echo, "Flaky").await;
+    let broken = stage.begin(&echo, "Broken").await;
+    let evil = stage.begin(&echo, "Evil").await;
+    assert_eq!(stage.rests(&flaky).await.status, AgentStatus::Sleeping);
+    assert!(stage.types(&flaky).await.contains(&"problem"));
+    assert_eq!(stage.texts(&flaky).await, ["Flaky"]);
+    assert_eq!(stage.is_blocked(&broken).await, BlockKind::ModelFailed);
+    assert_eq!(stage.is_blocked(&evil).await, BlockKind::Refused);
+    assert!(stage.texts(&evil).await.is_empty());
+    // a message lets it try again
+    stage.say(&broken, "Better").await;
+    let now = stage.rests(&broken).await;
+    assert_eq!((now.status, now.blocked), (AgentStatus::Sleeping, None));
+    assert_eq!(stage.texts(&broken).await, ["Better"]);
 }
 
 #[tokio::test]
 async fn a_database_that_fails_for_a_moment_does_not_end_the_turn() {
     let stage = Stage::new(|request| says(&latest(request))).await;
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let session = stage.begin(&deployment, "Hello").await;
+    let agent = stage.lead("Hello").await;
     let rename = async |from: &str, to: &str| {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "alter table {from} rename to {to}"
-        )))
-        .execute(stage.test_db.db.pool())
-        .await
-        .expect("renamed");
+        let statement = format!("alter table {from} rename to {to}");
+        let pool = stage.db.pool();
+        let renamed = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(pool)
+            .await;
+        renamed.expect("renamed");
     };
-    rename("threads", "threads_away").await;
+    rename("transcript", "transcript_away").await;
     stage.start();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    rename("threads_away", "threads").await;
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    assert_eq!(stage.messages(&session).await, ["Hello"]);
+    rename("transcript_away", "transcript").await;
+    assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+    assert_eq!(stage.texts(&agent).await, ["Hello"]);
 }
 
 #[tokio::test]
-async fn an_image_the_provider_refuses_does_not_spoil_the_session() {
+async fn an_image_the_provider_refuses_does_not_spoil_the_conversation() {
     let stage = Stage::new(|request| {
-        let has_image = request
-            .messages
-            .iter()
-            .flat_map(|message| &message.content)
-            .any(|block| matches!(block, Block::Image { .. }));
-        if has_image {
+        let blocks = request.messages.iter().flat_map(|message| &message.content);
+        let mut images = blocks.filter(|block| matches!(block, Block::Image { .. }));
+        if images.next().is_some() {
             return Err(ModelError::Invalid("Could not process image".into()));
         }
         says(&latest(request))
     })
     .await;
     stage.start();
-    let deployment = stage
-        .deploy(json!({"name": "a", "model": {"id": "big"}}), json!({}))
-        .await;
-    let image = ContentBlock::Image {
-        source: Source::Base64 {
-            media_type: "image/png".into(),
-            data: "iVBORw0KGgo=".into(),
-        },
-    };
-    let session = stage
+    let agent = stage.lead("Hello").await;
+    let image = stage
         .engine
-        .create_session(NewSession {
-            deployment_id: deployment,
-            first_message: vec![image, ContentBlock::text("What is this?")],
-            ..NewSession::default()
+        .put_file("a.png", "image/png", b"\x89PNG\r\n\x1a\n");
+    let message = NewMessage {
+        file_ids: vec![image.await.expect("stored").id],
+        ..from_person("What is this?")
+    };
+    stage.engine.send(&agent.id, message).await.expect("sent");
+    let text = stage.hears(&agent, "What is this?").await;
+    assert!(text.contains("the model provider refused"), "{text}");
+    assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+}
+
+#[tokio::test]
+async fn an_answer_that_never_ends_blocks_the_agent() {
+    let stage = Stage::new(|request| {
+        let read = latest(request);
+        let text = match read.as_str() {
+            "Better" => return says("Better"),
+            _ if request.messages[0].text().contains("Silent") => "",
+            _ => "and so on",
+        };
+        let mut answer = says(text)?;
+        answer.stop = ModelStop::MaxTokens;
+        if text.is_empty() {
+            answer.content.clear();
+        }
+        Ok(answer)
+    })
+    .await;
+    stage.start();
+    let echo = stage.profession("echo", json!({})).await;
+    for text in ["Endless", "Silent"] {
+        let before = stage.models.requests().len();
+        let agent = stage.begin(&echo, text).await;
+        assert_eq!(stage.is_blocked(&agent).await, BlockKind::ModelFailed);
+        assert_eq!(stage.models.requests().len() - before, 6, "{text}");
+        stage.say(&agent, "Better").await;
+        stage.hears(&agent, "Better").await;
+        assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_answers_count() {
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
+    let stage = Stage::new(|request| match latest(request).as_str() {
+        "Flaky" if TRIES.fetch_add(1, Ordering::SeqCst) == 0 => breaks_after(&"word ".repeat(400)),
+        "Work" => hangs(),
+        text => says(text),
+    })
+    .await;
+    let first = stage.start();
+    let agent = stage.lead("Flaky").await;
+    assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+    let broken = stage.usage(&agent).await;
+    // 10 of the answer that arrived, and a token for four of the 2000 characters before
+    assert_eq!(broken.output_tokens, 510);
+
+    // the pod shuts down in the middle of an answer
+    stage.say(&agent, "Work").await;
+    stage.asked(3).await;
+    stage.shutdown.cancel();
+    first.await.expect("it ends by itself");
+    let drained = stage.usage(&agent).await;
+    let more = drained.list_cost_usd.micros() - broken.list_cost_usd.micros();
+    assert!(more > 100, "{drained:?}");
+}
+
+#[tokio::test]
+async fn images_stay_when_a_request_is_refused_for_another_reason() {
+    fn has_image(request: &ModelRequest) -> bool {
+        let mut blocks = request.messages.iter().flat_map(|message| &message.content);
+        blocks.any(|block| matches!(block, Block::Image { .. }))
+    }
+    static IS_BROKEN: AtomicBool = AtomicBool::new(true);
+    let stage = Stage::new(|request| {
+        if IS_BROKEN.load(Ordering::SeqCst) {
+            return Err(ModelError::Invalid("a tool's name is not allowed".into()));
+        }
+        says(if has_image(request) {
+            "I see it"
+        } else {
+            "I see nothing"
         })
-        .await
-        .expect("a session");
-    assert_eq!(stage.idle(&session).await, StopReason::EndTurn);
-    let messages = stage.messages(&session).await;
-    assert!(
-        messages[0].contains("the model provider refused"),
-        "{messages:?}"
-    );
-    assert!(messages[0].contains("What is this?"), "{messages:?}");
+    })
+    .await;
+    stage.start();
+    let image = stage
+        .engine
+        .put_file("a.png", "image/png", b"\x89PNG\r\n\x1a\n");
+    let agent = stage.profession("lead", json!({})).await;
+    let message = NewMessage {
+        file_ids: vec![image.await.expect("stored").id],
+        ..from_person("What is this?")
+    };
+    let agent = stage.begin_with(&agent, message).await;
+    assert_eq!(stage.is_blocked(&agent).await, BlockKind::ModelFailed);
+    let asked: Vec<bool> = stage.models.requests().iter().map(has_image).collect();
+    assert_eq!(asked, [true, false]);
+    IS_BROKEN.store(false, Ordering::SeqCst);
+    stage.say(&agent, "And now?").await;
+    stage.hears(&agent, "I see").await;
+    assert_eq!(stage.texts(&agent).await, ["I see it"]);
 }

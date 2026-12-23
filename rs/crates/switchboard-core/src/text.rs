@@ -19,13 +19,20 @@ static INVISIBLE: LazyLock<Regex> =
 const MAX_HEADER_CHARS: usize = 200;
 
 /// Makes human text safe to pass to an agent: a reserved token becomes `[user-typed …`, so nobody can write a
-/// Switchboard header line. NFKC folds look-alikes such as fullwidth brackets first.
+/// Switchboard header line. Text without one stays as it is.
 pub fn neutralise(text: &str) -> String {
+    let folded = plain(text);
+    if RESERVED.is_match(&folded) {
+        RESERVED.replace_all(&folded, "[user-typed $1").into_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The text without look-alikes, such as fullwidth brackets and slashes, and without what nobody sees.
+pub fn plain(text: &str) -> String {
     let folded: String = text.nfkc().collect();
-    let visible = INVISIBLE.replace_all(&folded, "");
-    RESERVED
-        .replace_all(&visible, "[user-typed $1")
-        .into_owned()
+    INVISIBLE.replace_all(&folded, "").into_owned()
 }
 
 /// `neutralise` for every text in JSON from people. Neutralising the JSON's own text instead would turn look-alike
@@ -44,7 +51,7 @@ pub fn neutralise_json(value: &Value) -> Value {
 
 /// A quoted header value: one line, neutralised, quotes and backslashes escaped.
 pub fn quoted(value: &str) -> String {
-    let neutral = neutralise(value).replace(char::is_control, " ");
+    let neutral = neutralise(&plain(value)).replace(char::is_control, " ");
     let line = neutral.split_whitespace().collect::<Vec<_>>().join(" ");
     let short: String = line.chars().take(MAX_HEADER_CHARS).collect();
     let shown = if short.is_empty() { "unknown" } else { &short };
@@ -109,6 +116,8 @@ mod tests {
             neutralise("[link](https://example.com)"),
             "[link](https://example.com)"
         );
+        // what imitates nothing is not touched
+        assert_eq!(neutralise("80 m² … ［x］"), "80 m² … ［x］");
     }
 
     #[test]

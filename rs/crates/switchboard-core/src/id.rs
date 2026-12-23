@@ -7,18 +7,19 @@ const RANDOM_CHARS: usize = 24;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Agent,
-    Deployment,
+    Crew,
+    Profession,
     Environment,
-    Vault,
     Credential,
     MemoryStore,
     Memory,
     MemoryVersion,
     Skill,
     File,
-    Session,
-    Thread,
     Event,
+    Loop,
+    Card,
+    Channel,
     Space,
 }
 
@@ -26,18 +27,19 @@ impl Kind {
     pub const fn prefix(self) -> &'static str {
         match self {
             Self::Agent => "agent_",
-            Self::Deployment => "depl_",
+            Self::Crew => "crew_",
+            Self::Profession => "prof_",
             Self::Environment => "env_",
-            Self::Vault => "vlt_",
-            Self::Credential => "vcrd_",
-            Self::MemoryStore => "memstore_",
+            Self::Credential => "cred_",
+            Self::MemoryStore => "store_",
             Self::Memory => "mem_",
             Self::MemoryVersion => "memver_",
             Self::Skill => "skill_",
             Self::File => "file_",
-            Self::Session => "sesn_",
-            Self::Thread => "sthr_",
-            Self::Event => "sevt_",
+            Self::Event => "evt_",
+            Self::Loop => "loop_",
+            Self::Card => "card_",
+            Self::Channel => "chan_",
             Self::Space => "space_",
         }
     }
@@ -77,10 +79,10 @@ mod tests {
 
     #[test]
     fn new_ids_are_recognised_by_their_kind() {
-        let id = new_id(Kind::Session);
-        assert!(is_id(Kind::Session, &id));
+        let id = new_id(Kind::Crew);
+        assert!(is_id(Kind::Crew, &id));
         assert!(!is_id(Kind::Agent, &id));
-        assert_ne!(id, new_id(Kind::Session));
+        assert_ne!(id, new_id(Kind::Crew));
     }
 
     #[test]

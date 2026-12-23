@@ -1,16 +1,17 @@
-//! What Teams does not know: who owns a thread, sessions, cards, jobs, … Teams threads are the truth for what was
-//! said, so nothing here copies messages. Pods coordinate only through the conditional writes of these modules.
+//! What Teams does not know: who works on a thread, cards, … Teams is the truth for what was said, so nothing here
+//! copies messages; activities are only kept until they are handled. Pods coordinate only through the conditional writes
+//! of these modules.
+//!
+//! Locks are taken in one order: rows of agents by ID, then the channel, then its threads.
 
-pub mod access;
-pub mod bindings;
+pub mod activities;
 pub mod cards;
-pub mod conversations;
+pub mod channels;
 pub mod files;
-pub mod jobs;
 pub mod posts;
 pub mod seen;
-pub mod sessions;
-pub mod tool_calls;
+pub mod teams;
+pub mod threads;
 
 use sqlx::PgPool;
 
@@ -50,10 +51,5 @@ pub struct Store {
 impl Store {
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
-    }
-
-    #[cfg(test)]
-    pub const fn pool(&self) -> &PgPool {
-        &self.pool
     }
 }

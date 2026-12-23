@@ -3,11 +3,11 @@
 
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
-import type { SessionStatus } from '@this/switchboard-api/types.ts';
+import type { CrewFilter } from '@this/switchboard-api/types.ts';
 import { api } from './api.ts';
 
-/** Sessions change without anyone here doing something. */
-const SESSIONS_INTERVAL_MS = 15_000;
+/** Agents change without anyone here doing something. */
+const AGENTS_INTERVAL_MS = 15_000;
 /** The server itself keeps its list of models for five minutes. */
 const MODELS_STALE_MS = 60_000;
 
@@ -36,43 +36,39 @@ export const modelsQuery = queryOptions({
     staleTime: MODELS_STALE_MS,
 });
 
-export const agentsQuery = (space_id: string, include_archived = false) =>
+export const professionsQuery = (space_id: string) =>
     queryOptions({
-        queryKey: ['agents', { space_id, include_archived }],
-        queryFn: async () =>
-            (await answer(api.GET('/v1/agents', { params: { query: { space_id, include_archived } } }))).data,
+        queryKey: ['professions', { space_id }],
+        queryFn: async () => (await answer(api.GET('/v1/professions', { params: { query: { space_id } } }))).data,
     });
 
-export const agentQuery = (id: string) =>
+export const professionQuery = (id: string) =>
     queryOptions({
-        queryKey: ['agent', id],
-        queryFn: () => answer(api.GET('/v1/agents/{id}', { params: path(id) })),
+        queryKey: ['profession', id],
+        queryFn: () => answer(api.GET('/v1/professions/{id}', { params: path(id) })),
     });
 
-export const agentVersionsQuery = (id: string) =>
+export const professionVersionsQuery = (id: string) =>
     queryOptions({
-        queryKey: ['agent', id, 'versions'],
-        queryFn: async () => (await answer(api.GET('/v1/agents/{id}/versions', { params: path(id) }))).data,
+        queryKey: ['profession', id, 'versions'],
+        queryFn: async () => (await answer(api.GET('/v1/professions/{id}/versions', { params: path(id) }))).data,
     });
 
-export const deploymentsQuery = (space_id: string, include_archived = false) =>
+/** What agents can depend on, as the API's addresses name it. */
+export type AffectedKind = 'professions' | 'environments' | 'skills' | 'memory-stores';
+
+/** Who works with something. It is asked for again each time: agents start and end all the while. */
+export const affectedQuery = (kind: AffectedKind, id: string) =>
     queryOptions({
-        queryKey: ['deployments', { space_id, include_archived }],
-        queryFn: async () =>
-            (await answer(api.GET('/v1/deployments', { params: { query: { space_id, include_archived } } }))).data,
+        queryKey: ['affected', kind, id],
+        queryFn: () => answer(api.GET(`/v1/${kind}/{id}/affected`, { params: path(id) })),
+        gcTime: 0,
     });
 
-export const deploymentQuery = (id: string) =>
+export const environmentsQuery = (space_id: string) =>
     queryOptions({
-        queryKey: ['deployment', id],
-        queryFn: () => answer(api.GET('/v1/deployments/{id}', { params: path(id) })),
-    });
-
-export const environmentsQuery = (space_id: string, include_archived = false) =>
-    queryOptions({
-        queryKey: ['environments', { space_id, include_archived }],
-        queryFn: async () =>
-            (await answer(api.GET('/v1/environments', { params: { query: { space_id, include_archived } } }))).data,
+        queryKey: ['environments', { space_id }],
+        queryFn: async () => (await answer(api.GET('/v1/environments', { params: { query: { space_id } } }))).data,
     });
 
 export const environmentQuery = (id: string) =>
@@ -81,42 +77,29 @@ export const environmentQuery = (id: string) =>
         queryFn: () => answer(api.GET('/v1/environments/{id}', { params: path(id) })),
     });
 
-export const vaultsQuery = (space_id: string, include_archived = false) =>
+export const credentialsQuery = (environmentId: string) =>
     queryOptions({
-        queryKey: ['vaults', { space_id, include_archived }],
+        queryKey: ['environment', environmentId, 'credentials'],
         queryFn: async () =>
-            (await answer(api.GET('/v1/vaults', { params: { query: { space_id, include_archived } } }))).data,
+            (await answer(api.GET('/v1/environments/{id}/credentials', { params: path(environmentId) }))).data,
     });
 
-export const vaultQuery = (id: string) =>
+export const memoryStoresQuery = (space_id: string) =>
     queryOptions({
-        queryKey: ['vault', id],
-        queryFn: () => answer(api.GET('/v1/vaults/{id}', { params: path(id) })),
-    });
-
-export const credentialsQuery = (vaultId: string) =>
-    queryOptions({
-        queryKey: ['vault', vaultId, 'credentials'],
-        queryFn: async () => (await answer(api.GET('/v1/vaults/{id}/credentials', { params: path(vaultId) }))).data,
-    });
-
-export const memoryStoresQuery = (space_id: string, include_archived = false) =>
-    queryOptions({
-        queryKey: ['memory_stores', { space_id, include_archived }],
-        queryFn: async () =>
-            (await answer(api.GET('/v1/memory_stores', { params: { query: { space_id, include_archived } } }))).data,
+        queryKey: ['memory_stores', { space_id }],
+        queryFn: async () => (await answer(api.GET('/v1/memory-stores', { params: { query: { space_id } } }))).data,
     });
 
 export const memoryStoreQuery = (id: string) =>
     queryOptions({
         queryKey: ['memory_store', id],
-        queryFn: () => answer(api.GET('/v1/memory_stores/{id}', { params: path(id) })),
+        queryFn: () => answer(api.GET('/v1/memory-stores/{id}', { params: path(id) })),
     });
 
 export const memoriesQuery = (storeId: string) =>
     queryOptions({
         queryKey: ['memory_store', storeId, 'memories'],
-        queryFn: async () => (await answer(api.GET('/v1/memory_stores/{id}/memories', { params: path(storeId) }))).data,
+        queryFn: async () => (await answer(api.GET('/v1/memory-stores/{id}/memories', { params: path(storeId) }))).data,
     });
 
 const memoryParams = (storeId: string, file: string) => ({ ...path(storeId), query: { path: file } });
@@ -124,15 +107,18 @@ const memoryParams = (storeId: string, file: string) => ({ ...path(storeId), que
 export const memoryQuery = (storeId: string, file: string) =>
     queryOptions({
         queryKey: ['memory_store', storeId, 'memory', file],
-        queryFn: () => answer(api.GET('/v1/memory_stores/{id}/memory', { params: memoryParams(storeId, file) })),
+        queryFn: () => answer(api.GET('/v1/memory-stores/{id}/memory', { params: memoryParams(storeId, file) })),
     });
 
 export const memoryVersionsQuery = (storeId: string, file: string) =>
-    queryOptions({
+    infiniteQueryOptions({
         queryKey: ['memory_store', storeId, 'memory_versions', file],
-        queryFn: async () =>
-            (await answer(api.GET('/v1/memory_stores/{id}/memory_versions', { params: memoryParams(storeId, file) })))
-                .data,
+        queryFn: ({ pageParam }) => {
+            const params = { ...path(storeId), query: { path: file, before: pageParam || undefined } };
+            return answer(api.GET('/v1/memory-stores/{id}/memory_versions', { params }));
+        },
+        initialPageParam: '',
+        getNextPageParam: (last) => last.next ?? undefined,
     });
 
 export const skillsQuery = (space_id: string) =>
@@ -156,26 +142,51 @@ export const skillFilesQuery = (id: string, version: number) =>
         staleTime: 'static',
     });
 
-export type SessionFilter = {
-    space_id: string;
-    status?: SessionStatus;
-    agent_id?: string;
-    deployment_id?: string;
-    include_archived?: boolean;
-};
-
-export const sessionsQuery = (filter: SessionFilter) =>
+export const crewsQuery = (filter: CrewFilter) =>
     infiniteQueryOptions({
-        queryKey: ['sessions', filter],
+        queryKey: ['crews', filter],
         queryFn: ({ pageParam }) =>
-            answer(api.GET('/v1/sessions', { params: { query: { ...filter, page: pageParam } } })),
-        initialPageParam: undefined as string | undefined,
-        getNextPageParam: (last) => last.next_page ?? undefined,
-        refetchInterval: SESSIONS_INTERVAL_MS,
+            answer(api.GET('/v1/crews', { params: { query: { ...filter, before: pageParam || undefined } } })),
+        initialPageParam: '',
+        getNextPageParam: (last) => last.next ?? undefined,
+        refetchInterval: AGENTS_INTERVAL_MS,
     });
 
-export const sessionQuery = (id: string) =>
+export const crewQuery = (id: string) =>
     queryOptions({
-        queryKey: ['session', id],
-        queryFn: () => answer(api.GET('/v1/sessions/{id}', { params: path(id) })),
+        queryKey: ['crew', id],
+        queryFn: () => answer(api.GET('/v1/crews/{id}', { params: path(id) })),
+        refetchInterval: AGENTS_INTERVAL_MS,
     });
+
+export const agentQuery = (id: string) =>
+    queryOptions({
+        queryKey: ['agent', id],
+        queryFn: () => answer(api.GET('/v1/agents/{id}', { params: path(id) })),
+    });
+
+/** What the agent works with, what it would have without its deviations, and these. */
+export const agentSetupQuery = (id: string) =>
+    queryOptions({
+        queryKey: ['agent', id, 'setup'],
+        queryFn: () => answer(api.GET('/v1/agents/{id}/setup', { params: path(id) })),
+    });
+
+export const loopsQuery = (agentId: string) =>
+    queryOptions({
+        queryKey: ['agent', agentId, 'loops'],
+        queryFn: async () => (await answer(api.GET('/v1/agents/{id}/loops', { params: path(agentId) }))).data,
+    });
+
+/** Where the agent takes part, alone or with everyone below it: their channels, and threads they are registered for. */
+export const placesQuery = (agentId: string, with_below = false) =>
+    queryOptions({
+        queryKey: ['agent', agentId, 'places', { with_below }],
+        queryFn: () =>
+            answer(api.GET('/v1/agents/{id}/places', { params: { ...path(agentId), query: { with_below } } })),
+    });
+
+export const channelsQuery = queryOptions({
+    queryKey: ['channels'],
+    queryFn: async () => (await answer(api.GET('/v1/channels'))).data,
+});

@@ -1,58 +1,49 @@
-//! Files stored for a conversation; they are deleted with it.
+//! Files agents posted, found by the token in their link.
 
-use time::OffsetDateTime;
+use sha2::{Digest, Sha256};
+use switchboard_core::{id::random_token, service::PostedFile};
 
-use super::{Store, text_enum};
+use super::Store;
 
-text_enum! {
-    FileKind {
-        History = "history",
-        Image = "image",
-    }
-}
+const TOKEN_CHARS: usize = 40;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredFile {
-    pub file_id: String,
-    pub channel_id: String,
-    pub root_id: String,
-    pub kind: FileKind,
-    pub media_type: String,
-    pub name: String,
-    pub size_bytes: usize,
+fn hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
 }
 
 impl Store {
-    pub async fn record_file(&self, file: &StoredFile, now: OffsetDateTime) -> sqlx::Result<()> {
+    /// Keeps a file; returns the token that opens it.
+    pub async fn keep_file(
+        &self,
+        channel_id: &str,
+        name: &str,
+        content: &[u8],
+    ) -> sqlx::Result<String> {
+        let token = random_token(TOKEN_CHARS);
         sqlx::query(
-            "insert into teams_files
-                 (file_id, channel_id, root_id, kind, media_type, name, size_bytes, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "insert into teams_files (token_hash, channel_id, name, content) values ($1, $2, $3, $4)",
         )
-        .bind(&file.file_id)
-        .bind(&file.channel_id)
-        .bind(&file.root_id)
-        .bind(file.kind.as_str())
-        .bind(&file.media_type)
-        .bind(&file.name)
-        .bind(i64::try_from(file.size_bytes).unwrap_or(i64::MAX))
-        .bind(now)
+        .bind(hash(&token))
+        .bind(channel_id)
+        .bind(name)
+        .bind(content)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(token)
     }
 
-    pub async fn file_ids(&self, channel_id: &str, root_id: &str) -> sqlx::Result<Vec<String>> {
-        sqlx::query_scalar("select file_id from teams_files where channel_id = $1 and root_id = $2")
-            .bind(channel_id)
-            .bind(root_id)
-            .fetch_all(&self.pool)
-            .await
+    pub async fn posted_file(&self, token: &str) -> sqlx::Result<Option<PostedFile>> {
+        let row: Option<(String, Vec<u8>)> =
+            sqlx::query_as("select name, content from teams_files where token_hash = $1")
+                .bind(hash(token))
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(name, content)| PostedFile { name, content }))
     }
 
-    pub async fn delete_file_record(&self, file_id: &str) -> sqlx::Result<()> {
-        sqlx::query("delete from teams_files where file_id = $1")
-            .bind(file_id)
+    pub async fn prune_files(&self, days: i32) -> sqlx::Result<()> {
+        sqlx::query("delete from teams_files where created_at < now() - make_interval(days => $1)")
+            .bind(days)
             .execute(&self.pool)
             .await?;
         Ok(())

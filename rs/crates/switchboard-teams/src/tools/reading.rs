@@ -1,236 +1,309 @@
-//! `list_conversations` and `read_conversation`: the channel as the platform shows it, with what Switchboard knows
-//! about it. Agents write descriptions too, so every string an agent reads back is neutralised like people's text.
+//! Listing and reading threads. Everything people and agents wrote is made neutral before an agent sees it.
 
 use std::collections::HashMap;
 
-use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use switchboard_core::text::{clip, neutralise};
+use switchboard_core::{
+    service::ToolOutput,
+    text::{cut_bytes, neutralise_json},
+};
 
 use super::{
-    ToolContext,
-    inputs::{ListConversations, ReadConversation},
+    Caller,
+    inputs::{ListThreads, ReadThread, clean_tags},
 };
 use crate::{
-    conversations::{
-        history::{CardNote, HistoryEntry},
-        title_of,
-    },
+    attachments::file_name,
+    cards::render::card_text,
     error::{Error, Result},
     moment::iso,
-    platform::{PlatformError, ThreadSummary},
-    store::conversations::Conversation,
+    platform::{Author, ImageRef, ThreadMessage},
+    store::{
+        channels::ChannelEntry,
+        posts::Post,
+        threads::{
+            ThreadKey,
+            index::{ThreadFilter, ThreadRow},
+        },
+    },
     switchboard::Switchboard,
 };
 
-/// Threads per `list_conversations` result, and the platform's pages read at most to fill one.
-const LIST_SIZE: usize = 20;
-const LIST_PAGES: usize = 5;
-/// Entries per `read_conversation` result.
-const READ_SIZE: usize = 30;
-const OPENING_CHARS: usize = 500;
-const ENTRY_CHARS: usize = 4_000;
+const THREADS_PER_PAGE: i64 = 20;
+const MESSAGES_PER_PAGE: usize = 30;
+const MAX_MESSAGE_BYTES: usize = 20_000;
+/// Pictures put into the sandbox at once.
+const MAX_IMAGES: usize = 10;
 
 impl Switchboard {
-    pub(super) async fn list_conversations(
+    pub(super) async fn list_threads(
         &self,
-        context: &ToolContext,
-        input: ListConversations,
-    ) -> Result<Value> {
-        let since = input.active_since()?;
-        let wanted: Vec<String> = input
-            .tags
-            .iter()
-            .flatten()
-            .map(|tag| tag.trim().to_lowercase())
-            .collect();
-        let channel = context.binding.channel();
-        let mut listed = Vec::new();
-        let mut cursor = input.cursor;
-        for _ in 0..LIST_PAGES {
-            let page = self
-                .read(
-                    &channel,
-                    self.platform.list_threads(&channel, cursor.as_deref()),
-                )
-                .await?;
-            let read = page.threads.len();
-            let mut threads = page.threads;
-            // the platform lists threads by latest activity: once one is older, all that follow are
-            threads.retain(|thread| since.is_none_or(|since| thread.last_activity >= since));
-            let ids: Vec<String> = threads
-                .iter()
-                .map(|thread| thread.root_id.clone())
-                .collect();
-            let known: HashMap<String, Conversation> = self
-                .store
-                .conversations(&channel.channel_id, &ids)
-                .await?
-                .into_iter()
-                .map(|conversation| (conversation.root_id.clone(), conversation))
-                .collect();
-            for thread in &threads {
-                let conversation = known.get(&thread.root_id);
-                let active = conversation.is_some_and(|known| known.owning_session.is_some());
-                if (input.active_only == Some(true) && !active) || !has_tags(conversation, &wanted)
-                {
-                    continue;
-                }
-                let own = context.entry.root_id.as_ref() == Some(&thread.root_id);
-                listed.push(summary(thread, conversation, own));
-            }
-            cursor = page.cursor.filter(|_| threads.len() == read);
-            if cursor.is_none() || listed.len() >= LIST_SIZE {
-                break;
+        caller: &Caller<'_>,
+        input: ListThreads,
+    ) -> Result<ToolOutput> {
+        let channels: Vec<&ChannelEntry> = match input.channel_id.as_deref() {
+            Some(id) => vec![caller.channel(id)?],
+            None => caller.channels.iter().collect(),
+        };
+        let mut filter = ThreadFilter {
+            channel_ids: channels.iter().map(|channel| channel.id.clone()).collect(),
+            is_waiting: input.waiting,
+            tags: clean_tags(&input.tags)?,
+            text: input.text.filter(|text| !text.trim().is_empty()),
+            ..ThreadFilter::default()
+        };
+        match input.registered.as_deref().map(str::trim) {
+            None | Some("") => {}
+            Some("anyone") => filter.is_registered = Some(true),
+            Some("nobody") => filter.is_registered = Some(false),
+            Some("me") => filter.agent_id = Some(caller.agent.id.clone()),
+            Some(agent_id) => filter.agent_id = Some(agent_id.to_owned()),
+        }
+        let mut notes = Vec::new();
+        for channel in &channels {
+            match self.refresh_index(channel).await {
+                Ok(true) => {}
+                Ok(false) => notes.push(format!(
+                    "Older threads of {} are not in the list yet; every call adds some, so call again if you need them.",
+                    channel.place()
+                )),
+                Err(error) => notes.push(format!(
+                    "Threads of {} may be missing or out of date: {}.",
+                    channel.place(),
+                    error.reason()
+                )),
             }
         }
-        let mut result = json!({ "conversations": listed });
-        if let Some(cursor) = cursor {
-            result["cursor"] = cursor.into();
-        }
-        Ok(result)
-    }
-
-    pub(super) async fn read_conversation(
-        &self,
-        context: &ToolContext,
-        input: ReadConversation,
-    ) -> Result<Value> {
-        let before = input.cursor.as_deref().map(decode_cursor).transpose()?;
-        let thread = self.own_thread(context, &input.conversation_id).await?;
-        let history = self
-            .thread_history(&context.binding.channel(), &thread.root_id)
+        let page = i64::from(input.page.max(1));
+        let offset = (page - 1) * THREADS_PER_PAGE;
+        let (rows, total) = self
+            .store
+            .threads(&filter, THREADS_PER_PAGE, offset)
             .await?;
-        let mut newest_first: Vec<(String, &HistoryEntry)> = history
-            .entries
-            .iter()
-            .map(|entry| (entry_key(entry), entry))
-            .filter(|(key, _)| before.as_ref().is_none_or(|before| key < before))
-            .collect();
-        newest_first.sort_by(|(a, _), (b, _)| b.cmp(a));
-        let more = newest_first.len() > READ_SIZE;
-        newest_first.truncate(READ_SIZE);
-        let entries: Vec<Value> = newest_first
-            .iter()
-            .map(|(_, entry)| describe_entry(entry))
-            .collect();
-        let mut result = json!({
-            "conversation_id": thread.root_id,
-            "url": thread.url,
-            "entries": entries,
-        });
-        match newest_first.last() {
-            Some((key, _)) if more => {
-                result["cursor"] = BASE64_URL_SAFE_NO_PAD.encode(key).into();
-            }
-            _ if history.truncated => result["older_messages_not_read"] = true.into(),
-            _ => {}
+        let mut threads = Vec::with_capacity(rows.len());
+        for row in &rows {
+            threads.push(self.shown_thread(&channels, row).await);
         }
-        Ok(result)
-    }
-}
-
-/// Orders entries and pages through them stably, also when new messages arrive.
-fn entry_key(entry: &HistoryEntry) -> String {
-    let id = entry.message_id.clone().unwrap_or_else(|| {
-        format!(
-            "{}:{}",
-            entry.kind.as_str(),
-            entry.session.as_deref().unwrap_or_default()
-        )
-    });
-    format!("{}|{id}", iso(entry.at))
-}
-
-fn decode_cursor(cursor: &str) -> Result<String> {
-    BASE64_URL_SAFE_NO_PAD
-        .decode(cursor)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or(Error::Platform(PlatformError::InvalidCursor))
-}
-
-fn has_tags(conversation: Option<&Conversation>, wanted: &[String]) -> bool {
-    let tags: Vec<String> = conversation
-        .iter()
-        .flat_map(|known| &known.tags)
-        .map(|tag| tag.to_lowercase())
-        .collect();
-    wanted.iter().all(|tag| tags.contains(tag))
-}
-
-fn summary(thread: &ThreadSummary, conversation: Option<&Conversation>, own: bool) -> Value {
-    let summary = conversation.and_then(|known| known.summary.as_deref());
-    let tags: Vec<String> = conversation
-        .iter()
-        .flat_map(|known| &known.tags)
-        .map(|tag| neutralise(tag))
-        .collect();
-    let mut described = json!({
-        "conversation_id": thread.root_id,
-        "url": thread.url,
-        "title": neutralise(&title_of(conversation, Some(&thread.root))),
-        "summary": summary.map(neutralise),
-        "tags": tags,
-        "opening_post": clip(&neutralise(&thread.root.text), OPENING_CHARS),
-        "created": iso(thread.root.at),
-        "last_activity": iso(thread.last_activity),
-        "replies": thread.reply_count,
-        "has_active_session": conversation.is_some_and(|known| known.owning_session.is_some()),
-    });
-    if own {
-        described["own"] = true.into();
-    }
-    described
-}
-
-fn describe_entry(entry: &HistoryEntry) -> Value {
-    let mut described = serde_json::Map::new();
-    let mut set = |key: &str, value: Value| {
-        described.insert(key.to_owned(), value);
-    };
-    if let Some(message_id) = &entry.message_id {
-        set("message_id", json!(message_id));
-    }
-    set("at", json!(iso(entry.at)));
-    set("kind", json!(entry.kind.as_str()));
-    set("from", json!(neutralise(&entry.from)));
-    if let Some(aad) = &entry.aad {
-        set("aad", json!(aad));
-    }
-    if let Some(session) = &entry.session {
-        set("session", json!(session));
-    }
-    set("text", json!(clip(&neutralise(&entry.text), ENTRY_CHARS)));
-    if let Some(card) = &entry.card {
-        set("card", describe_card(card));
-    }
-    if let Some(briefing) = &entry.briefing {
-        set("briefing", json!(neutralise(briefing)));
-    }
-    if !entry.images.is_empty() {
-        let names = entry.images.iter().map(|image| neutralise(&image.name));
-        set("images", names.collect());
-    }
-    if !entry.files.is_empty() {
-        set(
-            "files",
-            entry.files.iter().map(|name| neutralise(name)).collect(),
-        );
-    }
-    Value::Object(described)
-}
-
-fn describe_card(card: &CardNote) -> Value {
-    let mut described = json!({ "card_id": card.card_id, "state": card.state.as_str() });
-    if let Some(click) = &card.last_click {
-        described["last_click"] = json!({
-            "verb": neutralise(&click.verb),
-            "by": neutralise(&click.by),
-            "aad": click.aad,
-            "at": iso(click.at),
-            "data": neutralise(&click.data),
+        let mut list = json!({
+            "threads": threads,
+            "page": page,
+            "pages": (total + THREADS_PER_PAGE - 1) / THREADS_PER_PAGE,
+            "total": total,
         });
+        if !notes.is_empty() {
+            list["notes"] = notes.into();
+        }
+        Ok(ToolOutput::text(neutral(&list)))
     }
-    described
+
+    async fn shown_thread(&self, channels: &[&ChannelEntry], row: &ThreadRow) -> Value {
+        let mut shown = json!({
+            "thread_id": row.key().to_string(),
+            "channel": row.channel_name,
+            "title": row.shown_title(),
+            "registered": registrant(row),
+            "last_activity": iso(row.last_activity),
+            "waiting_since": row.waiting_since.map(iso),
+        });
+        if let Some(summary) = &row.summary {
+            shown["summary"] = summary.as_str().into();
+        }
+        if !row.tags.is_empty() {
+            shown["tags"] = row.tags.clone().into();
+        }
+        let channel = channels.iter().find(|channel| channel.id == row.channel_id);
+        if let Some(channel) = channel {
+            let url = self.message_url(channel, &row.key(), &row.root_id).await;
+            shown["url"] = url.into();
+        }
+        shown
+    }
+
+    pub(super) async fn read_thread(
+        &self,
+        caller: &Caller<'_>,
+        input: ReadThread,
+    ) -> Result<ToolOutput> {
+        let (thread, channel) = caller.thread(&input.thread_id)?;
+        let (page, file_ids) = self.page_of(channel, &thread, input).await?;
+        Ok(ToolOutput {
+            file_ids,
+            ..ToolOutput::text(page)
+        })
+    }
+
+    /// A page of a thread as text, with the files of its pictures when they were asked for.
+    pub(super) async fn page_of(
+        &self,
+        channel: &ChannelEntry,
+        thread: &ThreadKey,
+        input: ReadThread,
+    ) -> Result<(String, Vec<String>)> {
+        let read = self
+            .platform
+            .read_thread(
+                &channel.address(),
+                &thread.root_id,
+                input.before.as_deref().map(str::trim),
+                MESSAGES_PER_PAGE,
+            )
+            .await;
+        let Some(read) = self.noticing_denial(channel, read).await? else {
+            return Err(no_thread(thread));
+        };
+        let posts = self.store.posts(thread).await?;
+        let posts: HashMap<&str, &Post> = posts
+            .iter()
+            .map(|post| (post.message_id.as_str(), post))
+            .collect();
+        let row = self.store.thread(thread).await?;
+        let mut page = json!({
+            "thread_id": thread.to_string(),
+            "title": row.as_ref().map(|row| row.shown_title()),
+            "registered": row.as_ref().map(registrant),
+            "messages": read
+                .messages
+                .iter()
+                .map(|message| shown_message(message, posts.get(message.message_id.as_str()).copied()))
+                .collect::<Vec<_>>(),
+        });
+        let first = read.messages.first().filter(|_| read.has_earlier);
+        if let Some(first) = first {
+            page["earlier_messages_before"] = first.message_id.as_str().into();
+        }
+        let mut file_ids = Vec::new();
+        if input.with_images {
+            let (stored, notes) = self.take_images(channel, &read.messages).await;
+            file_ids = stored;
+            if !notes.is_empty() {
+                page["notes"] = notes.into();
+            }
+        }
+        Ok((neutral(&page), file_ids))
+    }
+
+    async fn take_images(
+        &self,
+        channel: &ChannelEntry,
+        messages: &[ThreadMessage],
+    ) -> (Vec<String>, Vec<String>) {
+        // the latest ones first: they are what is talked about
+        let images: Vec<&ImageRef> = messages
+            .iter()
+            .rev()
+            .flat_map(|message| &message.images)
+            .collect();
+        let (mut file_ids, mut notes) = (Vec::new(), Vec::new());
+        if images.len() > MAX_IMAGES {
+            notes.push(format!(
+                "Only the latest {MAX_IMAGES} of {} pictures are in your sandbox.",
+                images.len()
+            ));
+        }
+        for image in images.into_iter().take(MAX_IMAGES) {
+            match self.take_image(channel, image).await {
+                Ok(file_id) => file_ids.push(file_id),
+                Err(reason) => notes.push(format!("{}: {reason}", image.name)),
+            }
+        }
+        (file_ids, notes)
+    }
+
+    async fn take_image(&self, channel: &ChannelEntry, image: &ImageRef) -> Result<String> {
+        let max_bytes = self.config.attachment_max_bytes;
+        let fetched = self
+            .platform
+            .fetch_image(&channel.address(), image, max_bytes)
+            .await;
+        let fetched = self.noticing_denial(channel, fetched).await?;
+        // whatever the platform says about it, only an image is stored as one
+        self.store_file(&file_name(&image.name), "image/png", fetched.data)
+            .await
+            .map_err(Error::refused)
+    }
+
+    /// Refuses a thread the channel does not have. One the index does not know is looked up.
+    pub(super) async fn check_thread(
+        &self,
+        channel: &ChannelEntry,
+        thread: &ThreadKey,
+    ) -> Result<()> {
+        if self.store.thread(thread).await?.is_some() {
+            return Ok(());
+        }
+        let read = self
+            .platform
+            .read_thread(&channel.address(), &thread.root_id, None, 1)
+            .await;
+        let found = self.noticing_denial(channel, read).await?;
+        let last = found.and_then(|mut found| found.messages.pop());
+        let last = last.ok_or_else(|| no_thread(thread))?;
+        Ok(self.store.index_thread(thread, "", last.at).await?)
+    }
+}
+
+fn no_thread(thread: &ThreadKey) -> Error {
+    Error::refused(format!(
+        "there is no thread {thread} any more, or there never was"
+    ))
+}
+
+fn neutral(value: &Value) -> String {
+    format!("{:#}", neutralise_json(value))
+}
+
+fn registrant(row: &ThreadRow) -> Value {
+    match &row.agent_id {
+        Some(agent_id) => json!({ "agent_id": agent_id, "name": row.agent_name }),
+        None => Value::Null,
+    }
+}
+
+fn shown_message(message: &ThreadMessage, post: Option<&Post>) -> Value {
+    let agent = post.and_then(|post| Some((post.agent_id.as_ref()?, post.agent_name.as_ref()?)));
+    let from = match (agent, &message.author) {
+        (Some((agent_id, name)), _) => json!({ "agent_id": agent_id, "name": name }),
+        (
+            None,
+            Author::Person {
+                name,
+                aad_object_id,
+            },
+        ) => {
+            json!({ "person": aad_object_id, "name": name })
+        }
+        (None, Author::App { name }) => json!({ "app": name }),
+    };
+    let mut shown = json!({
+        "message_id": message.message_id,
+        "at": iso(message.at),
+        "from": from,
+    });
+    if let Some(subject) = &message.subject {
+        shown["subject"] = subject.as_str().into();
+    }
+    if !message.text.is_empty() {
+        let text = cut_bytes(&message.text, MAX_MESSAGE_BYTES);
+        shown["text"] = if text.len() < message.text.len() {
+            format!("{text}… (the message goes on)").into()
+        } else {
+            text.into()
+        };
+    }
+    let cards: Vec<String> = message.cards.iter().map(card_text).collect();
+    if !cards.is_empty() {
+        shown["cards"] = cards.into();
+    }
+    let images: Vec<&str> = message
+        .images
+        .iter()
+        .map(|image| image.name.as_str())
+        .collect();
+    if !images.is_empty() {
+        shown["images"] = images.into();
+    }
+    if !message.files.is_empty() {
+        shown["files_in_sharepoint"] = message.files.clone().into();
+    }
+    shown
 }

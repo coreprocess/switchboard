@@ -1,5 +1,9 @@
 import type { Environment, EnvironmentSpec } from '@this/switchboard-api/types.ts';
 import { cleanLines } from '../ui/fields.tsx';
+import { ALLOW_ALL, completeRules, type ToolRules, withoutIdleRules } from './toolRules.ts';
+
+/** An MCP server while it is edited. The key stays when the name changes. */
+export type ServerDraft = { key: string; name: string; url: string; rules: ToolRules };
 
 export type EnvironmentForm = {
     name: string;
@@ -12,7 +16,9 @@ export type EnvironmentForm = {
     hosts: string[];
     allowsPackageManagers: boolean;
     allowsMcpServers: boolean;
-    metadata: [string, string][];
+    /** The switches of the built-in tools. */
+    tools: ToolRules;
+    servers: ServerDraft[];
 };
 
 /** What the fields are called on the page. */
@@ -26,7 +32,8 @@ export const ENVIRONMENT_NAMES: Record<keyof EnvironmentForm, string> = {
     hosts: 'Allowed hosts',
     allowsPackageManagers: 'Hosts of package managers',
     allowsMcpServers: 'Hosts of MCP servers',
-    metadata: 'Metadata',
+    tools: 'Built-in tools',
+    servers: 'MCP servers',
 };
 
 export const NEW_ENVIRONMENT: EnvironmentForm = {
@@ -39,11 +46,16 @@ export const NEW_ENVIRONMENT: EnvironmentForm = {
     hosts: [],
     allowsPackageManagers: true,
     allowsMcpServers: false,
-    metadata: [],
+    tools: ALLOW_ALL,
+    servers: [],
 };
 
-export function toForm({ name, description, config, metadata = {} }: Environment): EnvironmentForm {
-    const { packages = {}, networking } = config;
+export function newServer(): ServerDraft {
+    return { key: crypto.randomUUID(), name: '', url: '', rules: ALLOW_ALL };
+}
+
+export function toForm(environment: Environment): EnvironmentForm {
+    const { name, description, packages = {}, networking, tools, mcp_servers = [] } = environment;
     const limits = networking.type === 'limited' ? networking : undefined;
     return {
         name,
@@ -55,7 +67,14 @@ export function toForm({ name, description, config, metadata = {} }: Environment
         hosts: limits?.allowed_hosts ?? [],
         allowsPackageManagers: limits?.allow_package_managers ?? false,
         allowsMcpServers: limits?.allow_mcp_servers ?? false,
-        metadata: Object.entries(metadata),
+        tools: completeRules(tools),
+        // the name is unique in an environment, and the same key each time keeps an unchanged form unchanged
+        servers: mcp_servers.map((server) => ({
+            key: server.name,
+            name: server.name,
+            url: server.url,
+            rules: completeRules(server.tools),
+        })),
     };
 }
 
@@ -63,18 +82,21 @@ export function toSpec(form: EnvironmentForm): EnvironmentSpec {
     return {
         name: form.name.trim(),
         description: form.description.trim() || null,
-        config: {
-            packages: { apt: cleanLines(form.apt), npm: cleanLines(form.npm), pip: cleanLines(form.pip) },
-            networking: form.isLimited
-                ? {
-                      type: 'limited',
-                      allowed_hosts: cleanLines(form.hosts),
-                      allow_package_managers: form.allowsPackageManagers,
-                      allow_mcp_servers: form.allowsMcpServers,
-                  }
-                : { type: 'unrestricted' },
-        },
-        metadata: Object.fromEntries(form.metadata.filter(([name]) => name.trim() !== '')),
+        packages: { apt: cleanLines(form.apt), npm: cleanLines(form.npm), pip: cleanLines(form.pip) },
+        networking: form.isLimited
+            ? {
+                  type: 'limited',
+                  allowed_hosts: cleanLines(form.hosts),
+                  allow_package_managers: form.allowsPackageManagers,
+                  allow_mcp_servers: form.allowsMcpServers,
+              }
+            : { type: 'unrestricted' },
+        tools: withoutIdleRules(form.tools),
+        mcp_servers: form.servers.map(({ name, url, rules }) => ({
+            name: name.trim(),
+            url: url.trim(),
+            tools: withoutIdleRules(rules),
+        })),
     };
 }
 

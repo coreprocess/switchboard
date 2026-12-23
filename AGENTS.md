@@ -51,11 +51,13 @@ Switchboard sits between people, agents, the web and MCP servers; none of them i
   (tool inputs, card JSON) before using it. Parse with schemas; never assume a field is present.
 - Only Switchboard produces `[switchboard:…]` and `[teams]` header lines. Every human-written string that reaches an
   agent (message text, display names, card data, histories read from Teams, descriptions) goes through
-  `neutralise`, `neutralise_json` or `quoted` (`switchboard-core/src/text.rs`). A change to these rules comes with cases
-  in that file.
-- A card click counts once (conditional write `open → locked`), only from the card's own thread, and the
-  clicker's identity comes from the verified activity, never from the card's data. Admin actions are checked against
-  `SWITCHBOARD_ADMINS` the same way. Changes to these paths come with cases in `switchboard-teams/src/tests`.
+  `neutralise`, `neutralise_json` or `quoted` (`switchboard-core/src/text.rs`). System prompts are the exception: people
+  with `configure` write them, and they may name header lines. A change to these rules comes with cases in that file.
+- A card click counts once (conditional write `open → locked`), only from the card's own thread and only on the card's
+  current version, and the clicker's identity comes from the verified activity, never from the card's data. Changes to
+  these paths come with cases in `switchboard-teams/src/tests`.
+- An agent passes on only what it has itself (`Setup::check_passed_on` in `switchboard-core/src/setup.rs`). Every way to
+  start or change an agent goes through `switchboard-db/src/agents/`, which checks it.
 - No secret enters a sandbox: scripts get placeholders, and only the egress hook puts in the credential, only for its
   own hosts. Switchboard calls MCP servers itself.
 - Every API route belongs to one of the groups in `switchboard-server/src/routes/mod.rs`; the group checks the role.
@@ -69,22 +71,28 @@ Switchboard sits between people, agents, the web and MCP servers; none of them i
 
 Switchboard runs on several pods; PostgreSQL is the only shared state.
 
-- Coordinate only through the database (leases, conditional writes): one pod per session, one session per thread, one
-  run per tick and job, the first click per card, at most one execution per tool call. No in-memory state may be
+- Coordinate only through the database (leases, conditional writes): one pod per crew, one registered agent per thread,
+  one message per tick, the first click per card, at most one execution per tool call. No in-memory state may be
   needed by another pod, apart from short caches.
-- Relaying stays idempotent: what reaches Teams is derived from the session's event list after the stored
-  watermark, never from stream order alone. Only the holder of a session's lease follows it, and it stops at once
-  when a renewal fails.
+- What arrives from Teams is kept until it is handled, and any pod may handle it again from the start. So everything it
+  causes for agents has to happen once: a message carries a `delivery_key`, a card notes the activity that locked it.
+- Rows are locked in one order: the workspace (`hold_definitions`, `change_definitions` in `switchboard-db/src/setups.rs`),
+  agents by ID, then their crew (`switchboard-db/src/agents/locks.rs`). Whoever gives an agent something to do marks its
+  crew as active in the same transaction (`activate`).
+- Everything a pod writes for an agent it runs goes through `Step` (`switchboard-db/src/run.rs`), which checks the lease;
+  what an agent does to others names it with `By::Agent`, which checks the lease, too.
 - A change to coordination comes with a test that runs two instances against PostgreSQL.
 
 ## Generic by design
 
-- No domain logic: what an agent does is its definition. Agent cards pass through unchanged apart from Switchboard's
-  card ID. Teams is the truth for threads; no message copies.
-- No agent, model or organisation is hard-coded. Which model an agent uses is the agent's setting; nothing is blocked
-  for all agents.
+- Switchboard provides mechanisms and information; rules for how agents work stand in their prompts. Hard limits only
+  where they are technically needed. Agent cards pass through unchanged in Teams: Switchboard adds only its own field
+  `switchboard_card` to the data of the buttons and, on an answered card, disables the buttons and adds one line that
+  says who chose what. Teams is the truth for threads; no message copies.
+- One model without special cases: people and agents start, change and message agents by the same means.
+- No agent, model or organisation is hard-coded. Which model an agent uses is its setup; nothing is blocked for all.
 - Everything deployment-specific is configuration (environment variables) or data an admin manages in the
-  web app or in Teams. New behaviour that only one deployment needs becomes a configuration option or stays out.
+  web app. New behaviour that only one deployment needs becomes a configuration option or stays out.
 - In `switchboard-teams`, everything about Teams itself stays in `src/teams/` behind the port `src/platform.rs`.
 - Switchboard's system prompt appendix (`prompt/switchboard-appendix.md`) stays short and generic; it may not
   contain anything deployment-specific.

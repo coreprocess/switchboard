@@ -39,7 +39,7 @@ async fn ready(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// A sandbox's egress proxy asks what to do with a request; its token names the session.
+/// A sandbox's egress proxy asks what to do with a request; its token names the sandbox.
 async fn egress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

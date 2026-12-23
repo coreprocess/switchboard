@@ -8,7 +8,6 @@ import { useNavigate } from 'react-router';
 import { api } from '../api.ts';
 import { memoryStoresQuery } from '../queries.ts';
 import { useCan, useSpace } from '../spaces/SpaceContext.ts';
-import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import type { Column } from '../ui/DataTable.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
 import { Moment } from '../ui/Moment.tsx';
@@ -16,14 +15,7 @@ import { StoreDialog } from './StoreDialog.tsx';
 
 const columns: Column<MemoryStore>[] = [
     { label: 'Name', render: ({ name }) => name },
-    {
-        label: 'Description',
-        render: ({ description, archived_at }) => (
-            <>
-                <ArchivedBadge archivedAt={archived_at} /> {description}
-            </>
-        ),
-    },
+    { label: 'Description', render: ({ description }) => description ?? '' },
     { label: 'Created', render: ({ created_at }) => <Moment time={created_at} /> },
 ];
 
@@ -31,13 +23,12 @@ export function MemoryStoresPage() {
     const navigate = useNavigate();
     const space = useSpace();
     const canConfigure = useCan('configure');
-    const [showsArchived, setShowsArchived] = useState(false);
     const [isCreating, setIsCreating] = useState(false);
     return (
         <>
             <ListPage
                 title="Memory"
-                about="Text files that outlive sessions and are shared between them."
+                about="Text files that outlive agents and are shared between them."
                 actions={
                     canConfigure && (
                         <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsCreating(true)}>
@@ -45,19 +36,18 @@ export function MemoryStoresPage() {
                         </Button>
                     )
                 }
-                query={useQuery(memoryStoresQuery(space.id, showsArchived))}
+                query={useQuery(memoryStoresQuery(space.id))}
                 columns={columns}
                 rowKey={({ id }) => id}
                 rowLink={({ id }) => `/memory/${id}`}
                 rowText={(store) => `${store.name} ${store.description ?? ''} ${store.id}`}
                 empty="There are no memory stores yet."
-                archived={{ isShown: showsArchived, onChange: setShowsArchived }}
             />
             {isCreating && (
                 <StoreDialog
                     title="New memory store"
                     submitLabel="Create"
-                    submit={(body) => answer(api.POST('/v1/memory_stores', { body: { ...body, space_id: space.id } }))}
+                    submit={(body) => answer(api.POST('/v1/memory-stores', { body: { ...body, space_id: space.id } }))}
                     onDone={({ id }) => navigate(`/memory/${id}`)}
                     onClose={() => setIsCreating(false)}
                 />

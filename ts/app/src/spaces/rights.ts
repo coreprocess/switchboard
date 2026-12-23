@@ -3,21 +3,37 @@ import type { Right } from './SpaceContext.ts';
 
 /** The rights in the order people read them, with what each one allows. */
 export const RIGHTS: { right: Right; label: string; allows: string }[] = [
-    { right: 'run', label: 'Run agents', allows: 'start sessions, and read, continue and end one’s own' },
-    { right: 'read_all', label: 'Read everything', allows: 'read every session with its files, and the memory' },
+    {
+        right: 'run',
+        label: 'Run agents',
+        allows: 'start agents from the professions, and read, message, stop and delete one’s own',
+    },
+    {
+        right: 'read_all',
+        label: 'Read everything',
+        allows: 'read every agent’s conversation with its files, and the memory',
+    },
     {
         right: 'continue_all',
         label: 'Continue everything',
-        allows: 'write to the sessions of others, interrupt and end them',
+        allows: 'message and stop the agents of others, and decide what they may do',
     },
     {
         right: 'configure',
         label: 'Configure',
-        allows: 'change agents, environments, vaults, skills, memory and deployments, and delete sessions',
+        allows: 'change professions, environments with their credentials, skills, memory, the setup of agents and budgets; start agents with any setup and budget, and delete those of others; to see the agents of others, “Read everything” is needed, too',
     },
 ];
 
-/** The rights after one of them was given or taken: writing to all sessions comes with reading them. */
+/** Only the rights of a member. */
+export const rightsOf = ({ run, read_all, continue_all, configure }: Rights): Rights => ({
+    run,
+    read_all,
+    continue_all,
+    configure,
+});
+
+/** The rights after one of them was given or taken: writing to all agents comes with reading them. */
 export function withRight(rights: Rights, right: Right, isGiven: boolean): Rights {
     const changed = { ...rights, [right]: isGiven };
     if (right === 'continue_all' && isGiven) {

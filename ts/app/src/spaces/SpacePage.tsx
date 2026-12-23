@@ -3,7 +3,7 @@ import { DeleteRegular, PersonDeleteRegular } from '@fluentui/react-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
 import type { Member, Rights, SpaceView } from '@this/switchboard-api/types.ts';
-import { useNavigate, useParams } from 'react-router';
+import { useParams } from 'react-router';
 import { api } from '../api.ts';
 import { membersQuery, peopleQuery, spacesQuery } from '../queries.ts';
 import { AddChoice } from '../ui/AddChoice.tsx';
@@ -13,7 +13,7 @@ import { type Column, DataTable } from '../ui/DataTable.tsx';
 import { DefinitionEditor } from '../ui/DefinitionEditor.tsx';
 import { EmptyNote } from '../ui/EmptyNote.tsx';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
-import { cleanLines, LinesField, TextField } from '../ui/fields.tsx';
+import { LinesField, TextField } from '../ui/fields.tsx';
 import { Loaded } from '../ui/Loaded.tsx';
 import { Moment } from '../ui/Moment.tsx';
 import { useNotify } from '../ui/notify.tsx';
@@ -21,22 +21,24 @@ import { Page } from '../ui/Page.tsx';
 import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { AdminsOnly } from './AdminsOnly.tsx';
-import { isLastRight, RIGHTS, withRight } from './rights.ts';
+import { isLastRight, RIGHTS, rightsOf, withRight } from './rights.ts';
+import { daysProblem, SPACE_NAMES, spaceProblem, toForm, toSpec } from './spaceForm.ts';
 
 const parent = { label: 'Workspaces', to: '/workspaces' };
-const NAMES = { name: 'Name', servers: 'Allowed MCP servers' };
 
 function Members({ space }: { space: SpaceView }) {
     const { flush, quiet } = useLayoutStyles();
     const members = useQuery(membersQuery(space.id));
     const people = useQuery(peopleQuery);
     const allow = useMutation({
-        mutationFn: ({ person, rights }: { person: string; rights: Rights }) => {
+        mutationFn: ({ person, before, rights }: { person: string; before?: Rights; rights: Rights }) => {
             const params = { path: { id: space.id, person_id: person } };
-            return answer(api.PUT('/v1/spaces/{id}/members/{person_id}', { params, body: rights }));
+            const body = { ...rights, based_on: before };
+            return answer(api.PUT('/v1/spaces/{id}/members/{person_id}', { params, body }));
         },
     });
-    const others = (people.data ?? []).filter(({ id }) => !members.data?.some((member) => member.id === id));
+    // known only once both lists are there
+    const others = members.data && people.data?.filter(({ id }) => !members.data.some((member) => member.id === id));
 
     const columns: Column<Member>[] = [
         { label: 'Name', render: ({ name }) => <strong>{name}</strong> },
@@ -53,7 +55,11 @@ function Members({ space }: { space: SpaceView }) {
                             isLastRight(member, right) ? 'Remove the member to take the last right away.' : undefined
                         }
                         onChange={(_, data) =>
-                            allow.mutate({ person: member.id, rights: withRight(member, right, data.checked === true) })
+                            allow.mutate({
+                                person: member.id,
+                                before: rightsOf(member),
+                                rights: withRight(rightsOf(member), right, data.checked === true),
+                            })
                         }
                     />
                 ),
@@ -70,7 +76,7 @@ function Members({ space }: { space: SpaceView }) {
                     appearance="subtle"
                     icon={<PersonDeleteRegular />}
                     question={`Remove ${name} from “${space.name}”?`}
-                    consequence="They lose all rights in this workspace at once. Their sessions stay."
+                    consequence="They lose all rights in this workspace at once. Their agents stay."
                     action={() => {
                         const params = { path: { id: space.id, person_id: id } };
                         return answer(api.DELETE('/v1/spaces/{id}/members/{person_id}', { params }));
@@ -102,19 +108,20 @@ function Members({ space }: { space: SpaceView }) {
                 }
             </Loaded>
             <ErrorMessage error={allow.error ?? people.error} />
-            <AddChoice
-                label="Add a member"
-                empty="Everyone who signed in is a member"
-                choices={others.map(({ id, name }) => ({ value: id, label: name }))}
-                onAdd={(person) => allow.mutate({ person, rights: { run: true } })}
-            />
+            {others !== undefined && (
+                <AddChoice
+                    label="Add a member"
+                    empty="Everyone who signed in is a member"
+                    choices={others.map(({ id, name }) => ({ value: id, label: name }))}
+                    onAdd={(person) => allow.mutate({ person, rights: { run: true } })}
+                />
+            )}
             <p className={quiet}>People can be added once they have signed in to Switchboard for the first time.</p>
         </Section>
     );
 }
 
 function SpaceEditor({ space }: { space: SpaceView }) {
-    const navigate = useNavigate();
     const notify = useNotify();
     const params = { path: { id: space.id } };
     return (
@@ -133,32 +140,41 @@ function SpaceEditor({ space }: { space: SpaceView }) {
                     question={`Delete the workspace “${space.name}”?`}
                     consequence="Only a workspace that holds nothing but members can be deleted. Its members lose their rights in it."
                     action={() => answer(api.DELETE('/v1/spaces/{id}', { params }))}
-                    onDone={() => navigate(parent.to)}
+                    leaveTo={parent.to}
                 />
             }
         >
             <DefinitionEditor
-                current={{ name: space.name, servers: space.mcp_servers ?? [] }}
-                updatedAt={space.updated_at}
-                names={NAMES}
+                current={toForm(space)}
+                revision={space.revision}
+                names={SPACE_NAMES}
                 canEdit
-                save={({ name, servers }) => {
-                    const body = { name, mcp_servers: cleanLines(servers) };
-                    return answer(api.PUT('/v1/spaces/{id}', { params, body }));
-                }}
+                problem={spaceProblem}
+                save={(form, basedOn = space.revision) =>
+                    answer(api.PUT('/v1/spaces/{id}', { params, body: { ...toSpec(form), based_on: basedOn } }))
+                }
+                revisionOf={(saved) => saved.revision}
                 onSaved={({ name }) => notify(`Saved ${name}`)}
             >
                 {(form, change) => (
                     <Section title="Workspace">
                         <TextField
-                            label={NAMES.name}
+                            label={SPACE_NAMES.name}
                             isRequired
                             value={form.name}
                             onChange={(name) => change({ name })}
                         />
+                        <TextField
+                            label={SPACE_NAMES.days}
+                            type="number"
+                            hint="An agent that did nothing for this long is deleted with everything it wrote, unless it has a loop, a channel or subagents."
+                            problem={daysProblem(form.days)}
+                            value={form.days}
+                            onChange={(days) => change({ days })}
+                        />
                         <LinesField
-                            label={NAMES.servers}
-                            hint="One address per line. Agents and credentials of this workspace may name these MCP servers and no others; Switchboard calls them from inside its network."
+                            label={SPACE_NAMES.servers}
+                            hint="One address per line. Environments and credentials of this workspace may name these MCP servers and no others; Switchboard calls them from inside its network."
                             rows={4}
                             placeholder="https://mcp.example.com/mcp"
                             value={form.servers}
@@ -192,7 +208,7 @@ function Space() {
 
 export function SpacePage() {
     return (
-        <AdminsOnly>
+        <AdminsOnly title="Workspaces">
             <Space />
         </AdminsOnly>
     );

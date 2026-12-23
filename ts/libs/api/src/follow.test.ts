@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest';
 import { ApiError, SignInEndedError } from './error.ts';
-import { type Connection, followSession, untilAnswered } from './follow.ts';
+import { type Connection, followAgent, untilAnswered } from './follow.ts';
 
 const encoder = new TextEncoder();
 
 function event(seq: number) {
-    return `event: event\ndata: ${JSON.stringify({ id: `sevt_${seq}`, seq, type: 'session.status_running' })}\n\n`;
+    return `event: event\ndata: ${JSON.stringify({ id: `evt_${seq}`, seq, type: 'state.working' })}\n\n`;
 }
 
 function stream(...chunks: (string | Error)[]) {
@@ -29,7 +29,7 @@ async function follow(answers: (Response | Error)[]) {
     const stop = new AbortController();
     const seen = { starts: [] as number[], events: [] as number[], texts: [] as string[], pauses: [] as number[] };
     const connections: Connection[] = [];
-    await followSession({
+    await followAgent({
         afterSeq: 2,
         signal: stop.signal,
         open: async (afterSeq) => {
@@ -76,7 +76,7 @@ test('the regular end of a stream is no lost connection', async () => {
 });
 
 test('stops when the server refuses', async () => {
-    const gone = new ApiError(404, 'the session was not found');
+    const gone = new ApiError(404, 'the agent was not found');
     await expect(follow([gone])).rejects.toBe(gone);
     const busy = new ApiError(503, 'later');
     expect((await follow([busy])).connections).toEqual(['lost']);
@@ -123,7 +123,7 @@ test('a request is repeated until it is answered', async () => {
 });
 
 test('a request is not repeated when that cannot help or nobody waits for it', async () => {
-    const gone = new ApiError(404, 'the session was not found');
+    const gone = new ApiError(404, 'the agent was not found');
     await expect(ask([gone, 'never'])).rejects.toBe(gone);
     await expect(ask([noToken, 'never'], AbortSignal.abort())).rejects.toBe(noToken);
 });

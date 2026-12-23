@@ -6,7 +6,7 @@ import {
     MessageBarTitle,
     makeStyles,
 } from '@fluentui/react-components';
-import { SignInEndedError } from '@this/switchboard-api/error.ts';
+import { isSignInEnded } from '@this/switchboard-api/error.ts';
 import { type ReactNode, useContext } from 'react';
 import { SignInContext } from '../signin/SignInContext.ts';
 
@@ -15,9 +15,6 @@ const useStyles = makeStyles({
 });
 
 export function errorText(error: unknown): string {
-    if (error instanceof TypeError) {
-        return 'The server cannot be reached.';
-    }
     return error instanceof Error ? error.message : String(error);
 }
 
@@ -31,7 +28,7 @@ export function ErrorMessage({ error, title, actions }: Props) {
         return null;
     }
     // leaving the page at once would lose what the person is writing, so they decide when to sign in again
-    const signInAgain = error instanceof SignInEndedError ? signIn?.signIn : undefined;
+    const signInAgain = isSignInEnded(error) ? signIn?.signIn : undefined;
     return (
         <MessageBar intent="error" layout="multiline" role="alert">
             <MessageBarBody className={styles.body}>

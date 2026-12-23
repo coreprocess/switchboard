@@ -2,16 +2,17 @@
 
 use switchboard_core::{
     content::{Block, ContentBlock, Message, Role},
-    event::{EventBody, SessionErrorKind, StopReason},
-    model::{ModelInfo, ModelRequest, ModelResponse},
+    event::EventBody,
+    model::{ModelInfo, ModelRequest, ModelResponse, ModelStop},
 };
-use switchboard_db::run::Thread;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    model_call::{Asked, Reply, book},
-    run::{Flow, Halt, Run},
-    transcript::{is_spoken, render, storable},
+    crew::Member,
+    flow::Flow,
+    model_call::{Asked, Reply, Request, failed},
+    record::book,
+    transcript::{render, storable},
 };
 
 /// Beyond this a conversation is summarised even when the model could take more: every further request pays for all
@@ -29,13 +30,14 @@ your sandbox. Don't call tools. Write down:
 wording matters.
 2. What has been done, and with which results. Name files, IDs, numbers and links exactly.
 3. What you found out, including what did not work and why.
-4. The state right now: what is in progress, what waits for someone, which tool calls had effects outside.
+4. The state right now: what is in progress (tool calls that still run and subagents that work, with \
+their IDs), what waits for someone, which tool calls had effects outside.
 5. The next steps.
 
 Leave out what no longer matters. Write only the summary.";
 
-const INTRODUCTION: &str = "[switchboard:summary] The earlier part of this session became too long. This is your own \
-summary of it; go on from here without mentioning it.";
+const INTRODUCTION: &str = "[switchboard:summary] The earlier part of this conversation became too long. This is your \
+own summary of it; go on from here without mentioning it.";
 
 const NOT_SUMMARISED: &str = "The conversation got too long, and the model wrote no summary of it.";
 
@@ -44,49 +46,38 @@ pub(crate) fn limit(model: &ModelInfo) -> i64 {
     (model.context_window / 10 * 7).min(LARGEST_CONTEXT)
 }
 
-impl Run {
+impl Member {
     pub async fn compact(
         &self,
-        thread: &mut Thread,
-        model: &ModelInfo,
+        ask: &Request<'_>,
         messages: Vec<Message>,
-        interrupt: &CancellationToken,
+        stop: &CancellationToken,
     ) -> Flow<Asked> {
         tracing::info!(
-            session = %self.session.id,
-            tokens = thread.context_tokens,
+            agent = %self.id,
+            tokens = ask.worker.context_tokens,
             "summarising the conversation"
         );
-        let prefix = tokio::select! {
-            prefix = self.prefix(thread) => prefix?,
-            () = interrupt.cancelled() => return Ok(Asked::Stop(StopReason::EndTurn)),
-            () = self.drain.cancelled() => return Err(Halt::Draining),
-        };
         // the same request with one more message finds the conversation in the provider's cache
         let mut whole = messages.clone();
         whole.push(Message::user([ContentBlock::text(INSTRUCTION)]));
-        let request = self.request(thread, model, &prefix, whole).await?;
-        let mut written = self.summary(thread, request, interrupt).await?;
+        let request = self.request(ask, whole).await?;
+        let mut written = self.summary(ask, request, stop).await?;
         if matches!(written, Summary::Unusable) {
-            let request = excerpt_request(thread, model, &messages);
-            written = self.summary(thread, request, interrupt).await?;
+            let request = self.excerpt_request(ask, &messages);
+            written = self.summary(ask, request, stop).await?;
         }
         let summary = match written {
             Summary::Text(summary) => summary,
-            Summary::Stopped(reason) => return Ok(Asked::Stop(reason)),
-            Summary::Unusable => {
-                let kind = SessionErrorKind::ModelRequestFailed;
-                self.report_error(thread, kind, NOT_SUMMARISED.to_owned(), false)
-                    .await?;
-                return Ok(Asked::Stop(StopReason::RetriesExhausted));
-            }
+            Summary::Instead(asked) => return Ok(asked),
+            Summary::Unusable => return Ok(failed(NOT_SUMMARISED)),
         };
 
         let mut step = self.step().await?;
-        step.restart_transcript(thread, &[beginning(&storable(summary), messages.last())])
+        step.restart_transcript(&[beginning(&storable(summary), messages.last())])
             .await?;
-        step.event(thread, &EventBody::AgentThreadContextCompacted {})
-            .await?;
+        step.set_prefix(ask.prefix).await?;
+        step.event(&EventBody::ContextCompacted {}).await?;
         step.commit().await?;
         Ok(Asked::GoOn)
     }
@@ -94,23 +85,42 @@ impl Run {
     /// Asks for a summary. What the request cost counts, whether its answer is of use or not.
     async fn summary(
         &self,
-        thread: &Thread,
+        ask: &Request<'_>,
         request: ModelRequest,
-        interrupt: &CancellationToken,
+        stop: &CancellationToken,
     ) -> Flow<Summary> {
         let model = request.model.clone();
-        let reply = self.respond(thread, request, interrupt, false).await?;
+        let reply = self.respond(ask.worker, request, stop, false).await?;
         Ok(match reply {
             Reply::Answer(response, duration) => {
                 let mut step = self.step().await?;
-                book(&mut step, thread, &model, response.usage, duration).await?;
+                book(&mut step, &model, response.usage, duration).await?;
                 step.commit().await?;
                 summary_of(&response).map_or(Summary::Unusable, Summary::Text)
             }
             Reply::TooLong | Reply::Stale | Reply::Unshowable(_) => Summary::Unusable,
-            Reply::Interrupted => Summary::Stopped(StopReason::EndTurn),
-            Reply::Failed => Summary::Stopped(StopReason::RetriesExhausted),
+            Reply::Stopped => Summary::Instead(Asked::GoOn),
+            Reply::Blocked(block) => Summary::Instead(Asked::Blocked(block)),
+            Reply::Failed(reason) => Summary::Instead(failed(reason)),
         })
+    }
+
+    /// Asks for the summary with the conversation as a text that surely fits; for conversations the model does not
+    /// take any more as they are.
+    fn excerpt_request(&self, ask: &Request<'_>, messages: &[Message]) -> ModelRequest {
+        let model = &ask.basis.model;
+        let bytes = limit(model) / 2 * BYTES_PER_TOKEN;
+        let conversation = render(messages, usize::try_from(bytes).unwrap_or(usize::MAX));
+        let text = format!("<conversation>\n{conversation}\n</conversation>\n\n{INSTRUCTION}");
+        ModelRequest {
+            model: model.id.clone(),
+            system: ask.basis.setup.system.clone().unwrap_or_default(),
+            tools: Vec::new(),
+            messages: vec![Message::user([ContentBlock::text(text)])],
+            effort: ask.basis.setup.model.effort,
+            max_output_tokens: model.max_output_tokens.min(32_000),
+            cache_key: format!("{}-summary", self.id),
+        }
     }
 }
 
@@ -118,63 +128,67 @@ enum Summary {
     Text(String),
     /// There was an answer without a summary, or the conversation was too long for the request.
     Unusable,
-    Stopped(StopReason),
+    /// There is none, and this follows from it.
+    Instead(Asked),
 }
 
-/// The text of an answer that is a summary and nothing else.
+/// The text of an answer that is a complete summary and nothing else.
 fn summary_of(response: &ModelResponse) -> Option<String> {
-    let calls_tools = response
-        .content
-        .iter()
-        .any(|block| matches!(block, Block::ToolUse { .. }));
     let message = Message {
         role: Role::Assistant,
         content: response.content.clone(),
     };
     let text = message.text();
-    (!calls_tools && !text.trim().is_empty()).then_some(text)
+    (response.stop == ModelStop::EndTurn && !text.trim().is_empty()).then_some(text)
 }
 
-/// Asks for the summary with the conversation as a text that surely fits; for conversations the model does not take
-/// any more as they are.
-fn excerpt_request(thread: &Thread, model: &ModelInfo, messages: &[Message]) -> ModelRequest {
-    let bytes = limit(model) / 2 * BYTES_PER_TOKEN;
-    let conversation = render(messages, usize::try_from(bytes).unwrap_or(usize::MAX));
-    let text = format!("<conversation>\n{conversation}\n</conversation>\n\n{INSTRUCTION}");
-    ModelRequest {
-        model: model.id.clone(),
-        system: thread.agent.system.clone().unwrap_or_default(),
-        tools: Vec::new(),
-        messages: vec![Message::user([ContentBlock::text(text)])],
-        effort: thread.agent.model.effort,
-        max_output_tokens: model.max_output_tokens.min(32_000),
-        cache_key: format!("{}-summary", thread.id),
-    }
-}
-
-/// The message the conversation goes on with. What a person said last is kept as it was: nobody has answered it yet.
+/// The message the conversation goes on with. What was said last is kept as it was: nobody has answered it yet.
 fn beginning(summary: &str, last: Option<&Message>) -> Message {
     let mut message = Message::user([ContentBlock::text(format!("{INTRODUCTION}\n\n{summary}"))]);
-    if let Some(last) = last.filter(|message| is_spoken(message)) {
+    let Some(last) = last.filter(|message| message.role == Role::User) else {
+        return message;
+    };
+    // results of tools need the calls before them, which are gone
+    let said: Vec<Block> = last
+        .content
+        .iter()
+        .filter(|block| !matches!(block, Block::ToolResult { .. }))
+        .cloned()
+        .collect();
+    if !said.is_empty() {
         message.content.push(Block::Text {
-            text: "[switchboard:summary] The latest message, not answered yet:".to_owned(),
+            text: "[switchboard:summary] What came last and is not answered yet:".to_owned(),
         });
-        message.content.extend(last.content.iter().cloned());
+        message.content.extend(said);
     }
     message
 }
 
 #[cfg(test)]
 mod tests {
+    use switchboard_core::usage::Usage;
+
     use super::*;
 
     #[test]
-    fn an_unanswered_message_survives_the_summary() {
-        let question = Message::user([ContentBlock::text("And tomorrow?")]);
-        let kept = beginning("All fine today.", Some(&question));
-        assert!(kept.text().contains("All fine today."));
-        assert!(kept.text().ends_with("And tomorrow?"));
+    fn only_a_complete_answer_is_a_summary() {
+        let answer = |stop| ModelResponse {
+            content: vec![Block::Text {
+                text: "The task: ".into(),
+            }],
+            thinking_summary: None,
+            stop,
+            usage: Usage::default(),
+        };
+        let refusal = ModelStop::Refusal { explanation: None };
+        for stop in [ModelStop::MaxTokens, ModelStop::ToolUse, refusal] {
+            assert_eq!(summary_of(&answer(stop)), None);
+        }
+        assert!(summary_of(&answer(ModelStop::EndTurn)).is_some());
+    }
 
+    #[test]
+    fn an_unanswered_message_survives_the_summary() {
         let results = Message {
             role: Role::User,
             content: vec![Block::ToolResult {
@@ -184,5 +198,14 @@ mod tests {
             }],
         };
         assert_eq!(beginning("All fine.", Some(&results)).content.len(), 1);
+
+        let mut question = results;
+        question.content.push(Block::Text {
+            text: "And tomorrow?".into(),
+        });
+        let kept = beginning("All fine today.", Some(&question));
+        assert!(kept.text().contains("All fine today."));
+        assert!(kept.text().ends_with("And tomorrow?"));
+        assert_eq!(kept.content.len(), 3);
     }
 }

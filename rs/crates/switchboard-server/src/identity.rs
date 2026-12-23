@@ -28,7 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// Reads everything, starts sessions and continues them.
+    /// Has the rights an admin gave them, workspace by workspace.
     User,
     /// Changes everything.
     Admin,

@@ -3,15 +3,19 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use switchboard_core::{
-    Error,
+    Error, Timestamp,
     memory::{Memory, MemoryActor, MemoryStore, MemoryVersion},
+    profession::Affected,
 };
-use switchboard_db::memories::{Expected, Written};
+use switchboard_db::{
+    memories::{Expected, Written},
+    setups::Used,
+};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{Archived, DONE, List};
+use super::{DONE, List, Within};
 use crate::{
     AppState,
     access::{Access, CONFIGURE, READ},
@@ -20,7 +24,8 @@ use crate::{
 
 const CHANGING: &str = "changing memory stores";
 
-const MAX_VERSIONS: i64 = 100;
+/// How many changes of a file one page has.
+const VERSIONS_PAGE: usize = 30;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct MemoryStoreCreate {
@@ -38,11 +43,36 @@ pub struct MemoryStoreSpec {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemoryStoreUpdate {
+    /// The `updated_at` the change is based on; refused when someone saved since.
+    pub expected_updated_at: Timestamp,
+    #[serde(flatten)]
+    pub spec: MemoryStoreSpec,
+}
+
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct File {
     /// The file's path inside the store.
     pub path: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct History {
+    /// The file's path inside the store.
+    pub path: String,
+    /// `next` of the page before.
+    pub before: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemoryVersionPage {
+    pub data: Vec<MemoryVersion>,
+    /// What to pass as `before` for the next page; absent on the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -64,19 +94,19 @@ pub struct Deletion {
     pub expected_sha256: Option<String>,
 }
 
-#[utoipa::path(get, path = "/v1/memory_stores", tag = "memory", operation_id = "list_memory_stores",
-    params(Archived), responses((status = 200, body = List<MemoryStore>), Failures))]
+#[utoipa::path(get, path = "/v1/memory-stores", tag = "memory", operation_id = "list_memory_stores",
+    params(Within), responses((status = 200, body = List<MemoryStore>), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
     access: Access,
-    Params(query): Params<Archived>,
+    Params(query): Params<Within>,
 ) -> ApiResult<Json<List<MemoryStore>>> {
-    let stores = state.db.memory_stores(query.include_archived).await?;
+    let stores = state.db.memory_stores().await?;
     let data = access.only(stores, READ, query.space_id.as_deref());
     Ok(Json(List { data }))
 }
 
-#[utoipa::path(post, path = "/v1/memory_stores", tag = "memory", operation_id = "create_memory_store",
+#[utoipa::path(post, path = "/v1/memory-stores", tag = "memory", operation_id = "create_memory_store",
     request_body = MemoryStoreCreate, responses((status = 201, body = MemoryStore), Failures))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
@@ -95,7 +125,7 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(store)))
 }
 
-#[utoipa::path(get, path = "/v1/memory_stores/{id}", tag = "memory", operation_id = "get_memory_store",
+#[utoipa::path(get, path = "/v1/memory-stores/{id}", tag = "memory", operation_id = "get_memory_store",
     params(("id" = String, Path)), responses((status = 200, body = MemoryStore), Failures))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
@@ -105,37 +135,59 @@ pub async fn get(
     Ok(Json(readable(&state, &access, &id).await?))
 }
 
-#[utoipa::path(put, path = "/v1/memory_stores/{id}", tag = "memory", operation_id = "update_memory_store",
-    params(("id" = String, Path)), request_body = MemoryStoreSpec,
+#[utoipa::path(put, path = "/v1/memory-stores/{id}", tag = "memory", operation_id = "update_memory_store",
+    params(("id" = String, Path)), request_body = MemoryStoreUpdate,
     responses((status = 200, body = MemoryStore), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
-    Body(spec): Body<MemoryStoreSpec>,
+    Body(MemoryStoreUpdate {
+        expected_updated_at,
+        spec,
+    }): Body<MemoryStoreUpdate>,
 ) -> ApiResult<Json<MemoryStore>> {
     changeable(&state, &access, &id).await?;
     let store = state
         .db
-        .update_memory_store(&id, &spec.name, spec.description.as_deref())
+        .update_memory_store(
+            &id,
+            expected_updated_at,
+            &spec.name,
+            spec.description.as_deref(),
+        )
         .await?;
     Ok(Json(store))
 }
 
-#[utoipa::path(post, path = "/v1/memory_stores/{id}/archive", tag = "memory", operation_id = "archive_memory_store",
+/// Deletes the store with everything in it. Whoever used it goes on without it.
+#[utoipa::path(delete, path = "/v1/memory-stores/{id}", tag = "memory", operation_id = "delete_memory_store",
     params(("id" = String, Path)), responses((status = 204), Failures))]
-pub async fn archive(
+pub async fn delete(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
     changeable(&state, &access, &id).await?;
-    state.db.archive_memory_store(&id).await?;
+    state.db.delete_memory_store(&id).await?;
     Ok(DONE)
 }
 
+/// Who works with it now: whom a change reaches.
+#[utoipa::path(get, path = "/v1/memory-stores/{id}/affected", tag = "memory", operation_id = "get_affected_by_memory_store",
+    params(("id" = String, Path)), responses((status = 200, body = Affected), Failures))]
+pub async fn affected(
+    State(state): State<Arc<AppState>>,
+    access: Access,
+    Ids(id): Ids<String>,
+) -> ApiResult<Json<Affected>> {
+    let space_id = changeable(&state, &access, &id).await?.space_id;
+    let affected = state.db.affected(&space_id, Used::MemoryStore(&id)).await?;
+    Ok(Json(affected))
+}
+
 /// The files of a store, sorted by path and without their content.
-#[utoipa::path(get, path = "/v1/memory_stores/{id}/memories", tag = "memory", operation_id = "list_memories",
+#[utoipa::path(get, path = "/v1/memory-stores/{id}/memories", tag = "memory", operation_id = "list_memories",
     params(("id" = String, Path)), responses((status = 200, body = List<Memory>), Failures))]
 pub async fn memories(
     State(state): State<Arc<AppState>>,
@@ -148,7 +200,7 @@ pub async fn memories(
 }
 
 /// One file with its content.
-#[utoipa::path(get, path = "/v1/memory_stores/{id}/memory", tag = "memory", operation_id = "get_memory",
+#[utoipa::path(get, path = "/v1/memory-stores/{id}/memory", tag = "memory", operation_id = "get_memory",
     params(("id" = String, Path), File), responses((status = 200, body = Memory), Failures))]
 pub async fn memory(
     State(state): State<Arc<AppState>>,
@@ -160,23 +212,17 @@ pub async fn memory(
     Ok(Json(file_of(&state, &id, &file.path).await?))
 }
 
-#[utoipa::path(put, path = "/v1/memory_stores/{id}/memory", tag = "memory", operation_id = "write_memory",
+#[utoipa::path(put, path = "/v1/memory-stores/{id}/memory", tag = "memory", operation_id = "write_memory",
     params(("id" = String, Path), File), request_body = MemoryContent,
     responses((status = 200, body = Memory), Failures))]
-pub async fn write(
+pub async fn write_memory(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
     Params(file): Params<File>,
     Body(input): Body<MemoryContent>,
 ) -> ApiResult<Json<Memory>> {
-    if changeable(&state, &access, &id)
-        .await?
-        .archived_at
-        .is_some()
-    {
-        return Err(Error::conflict("the memory store is archived").into());
-    }
+    changeable(&state, &access, &id).await?;
     let expected = expected(input.expected_sha256.as_deref());
     let actor = MemoryActor::Person {
         name: access.identity.name,
@@ -189,9 +235,9 @@ pub async fn write(
     Ok(Json(file_of(&state, &id, &file.path).await?))
 }
 
-#[utoipa::path(delete, path = "/v1/memory_stores/{id}/memory", tag = "memory", operation_id = "delete_memory",
+#[utoipa::path(delete, path = "/v1/memory-stores/{id}/memory", tag = "memory", operation_id = "delete_memory",
     params(("id" = String, Path), Deletion), responses((status = 204), Failures))]
-pub async fn delete(
+pub async fn delete_memory(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
@@ -210,22 +256,29 @@ pub async fn delete(
     Ok(DONE)
 }
 
-/// The latest changes of one file, newest first.
-#[utoipa::path(get, path = "/v1/memory_stores/{id}/memory_versions", tag = "memory",
-    operation_id = "list_memory_versions", params(("id" = String, Path), File),
-    responses((status = 200, body = List<MemoryVersion>), Failures))]
+/// The changes of one file, page by page, newest first.
+#[utoipa::path(get, path = "/v1/memory-stores/{id}/memory_versions", tag = "memory",
+    operation_id = "list_memory_versions", params(("id" = String, Path), History),
+    responses((status = 200, body = MemoryVersionPage), Failures))]
 pub async fn versions(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
-    Params(file): Params<File>,
-) -> ApiResult<Json<List<MemoryVersion>>> {
+    Params(history): Params<History>,
+) -> ApiResult<Json<MemoryVersionPage>> {
     readable(&state, &access, &id).await?;
-    let data = state
+    let before = history.before.as_deref();
+    // one more than a page has tells whether there are others
+    let limit = i64::try_from(VERSIONS_PAGE + 1).unwrap_or(i64::MAX);
+    let mut data = state
         .db
-        .memory_versions(&id, &file.path, MAX_VERSIONS)
+        .memory_versions(&id, &history.path, before, limit)
         .await?;
-    Ok(Json(List { data }))
+    let has_more = data.len() > VERSIONS_PAGE;
+    data.truncate(VERSIONS_PAGE);
+    let last = data.last().filter(|_| has_more);
+    let next = last.map(|version| version.id.clone());
+    Ok(Json(MemoryVersionPage { data, next }))
 }
 
 const WHAT: &str = "the memory store";

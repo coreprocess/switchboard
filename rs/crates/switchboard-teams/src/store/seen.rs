@@ -6,23 +6,19 @@ use super::Store;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Once {
-    /// An activity Teams delivered; it may deliver one twice.
-    Activity,
-    AccessCheck,
+    /// The regular look at teams and channels.
+    ChannelCheck,
     AccessWarning,
     AdminNotice,
-    CredentialNotice,
     Cleanup,
 }
 
 impl Once {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Activity => "activity",
-            Self::AccessCheck => "access-check",
+            Self::ChannelCheck => "channel-check",
             Self::AccessWarning => "access-warning",
             Self::AdminNotice => "admin-notice",
-            Self::CredentialNotice => "credential-notice",
             Self::Cleanup => "cleanup",
         }
     }

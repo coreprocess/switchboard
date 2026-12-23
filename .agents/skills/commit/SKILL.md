@@ -85,10 +85,10 @@ Include a body only when it adds non-obvious context. Skip it for trivial or sel
 Feature, with body explaining why:
 
 ```
-[feature] Archive inactive conversations after a configurable time
+[feature] Delete inactive agents after a configurable time
 
-Idle sessions never end on their own and kept their sandboxes;
-SESSION_ARCHIVE_AFTER_DAYS bounds it.
+Idle agents never end on their own and kept their sandboxes;
+each workspace sets how long they stay.
 ```
 
 Security fix, no body:

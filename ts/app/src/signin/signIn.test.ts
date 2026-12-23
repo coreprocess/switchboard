@@ -27,6 +27,9 @@ test('a sign-in that ended while the tab was open is renewed, but only once', as
     const returning = await person(false);
     expect(await identify(returning, refuse(new SignInEndedError()))).toBeUndefined();
     expect(returning.signIn).toHaveBeenCalledOnce();
+    const refused = await person(false);
+    expect(await identify(refused, refuse(new ApiError(401, 'The token has expired.')))).toBeUndefined();
+    expect(refused.signIn).toHaveBeenCalledOnce();
     const fresh = await person(true);
     await expect(identify(fresh, refuse(new SignInEndedError()))).rejects.toThrow(SignInEndedError);
     expect(fresh.signIn).not.toHaveBeenCalled();

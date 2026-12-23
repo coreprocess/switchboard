@@ -19,11 +19,14 @@ const useStyles = makeStyles({
     actions: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' },
 });
 
+/** A list, as the way back from a page of one of its things. */
+export type Parent = { label: string; to: string };
+
 type Props = {
     title: string;
     about?: ReactNode;
     /** The list this page belongs to. */
-    parent?: { label: string; to: string };
+    parent?: Parent;
     actions?: ReactNode;
     children: ReactNode;
 };

@@ -1,9 +1,6 @@
 //! Who gets in.
 
-use std::{
-    collections::{BTreeSet, HashMap},
-    time::Duration,
-};
+use std::collections::{BTreeSet, HashMap};
 
 use axum::{
     body::Body,
@@ -11,12 +8,14 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
-use switchboard_core::session::SessionStatus;
+use switchboard_db::calls::CallStatus;
 use switchboard_server::identity::Authenticator;
 
 use crate::{
-    common::{Server, read},
+    common::{Server, data_of, id_of, read, start_of},
     entra::{APP, Entra, TENANT},
+    pod::Pod,
+    teams::{POSTED, Teams},
 };
 
 type Change = fn(&mut Value);
@@ -41,11 +40,10 @@ async fn nothing_is_readable_without_a_sign_in() {
             if item.get(method).is_none() || path == "/v1/sign_in_config" {
                 continue;
             }
-            let path = ["{id}", "{person_id}", "{file_id}"]
-                .iter()
-                .fold(path.replace("{version}", "1"), |path, name| {
-                    path.replace(name, "x_12345678")
-                });
+            let path = path
+                .replace("{version}", "1")
+                .replace('{', "x_")
+                .replace('}', "");
             let (status, body) = server.call(&method.to_uppercase(), &path, None).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
             assert_eq!(body["error"]["type"], "authentication_error");
@@ -94,22 +92,21 @@ struct Stage {
     server: Server,
     space: String,
     empty_space: String,
-    /// What a new deployment names.
-    deployed: Value,
-    /// By the second part of the path that names a thing: `agents`, `sessions`, …
+    /// By the second part of the path that names a thing (`agents`, `crews`, …), and by the names of further
+    /// parameters (`{file_id}`, …).
     ids: HashMap<&'static str, String>,
-    file: String,
+    profession: Value,
+    spare_environment: Value,
+    store_saved_at: Value,
 }
 
 const ADA: &str = "ada";
+/// The state of a sign-in to an MCP server that Ada began.
+const SIGN_IN: &str = "begun-by-ada";
 const SKILL: &str = "---\nname: ops\ndescription: Looks at logs\n---\n";
 
-fn id_of(thing: &Value) -> String {
-    thing["id"].as_str().expect("an ID").to_owned()
-}
-
 fn message(text: &str) -> Value {
-    json!({"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}]})
+    json!({"text": text})
 }
 
 fn skill_files(main: &str) -> Value {
@@ -133,81 +130,74 @@ impl Stage {
         let space = server.space().await;
         let empty_space = json!({"name": "Empty", "mcp_servers": []});
         let empty_space = id_of(&server.ok("POST", "/v1/spaces", Some(empty_space)).await);
-        // the deployment uses the first agent and environment; the spare ones can be archived
-        let [environment, spare_environment] = ["limited", "spare"].map(|name| {
-            let limited = json!({"name": name, "config": {"networking": {"type": "limited"}}});
-            server.create("/v1/environments", limited)
-        });
-        let (environment, spare_environment) = (environment.await, spare_environment.await);
-        let [agent, spare_agent] = ["echo", "spare"].map(|name| {
-            let agent = json!({"name": name, "model": {"id": "echo"}, "system": "Be brief."});
-            server.create("/v1/agents", agent)
-        });
-        let (agent, spare_agent) = (agent.await, spare_agent.await);
-        let vault = json!({"display_name": "main"});
-        let vault = id_of(&server.create("/v1/vaults", vault).await);
-        // archiving a vault takes its credentials along: the one of the table lives in another vault
-        let kept = json!({"display_name": "kept"});
-        let kept = id_of(&server.create("/v1/vaults", kept).await);
-        let credentials = format!("/v1/vaults/{kept}/credentials");
-        let credential = Some(token_credential("TOKEN"));
-        let credential = server.ok("POST", &credentials, credential).await;
         let store = json!({"name": "notes"});
-        let store = id_of(&server.create("/v1/memory_stores", store).await);
-        let memory = format!("/v1/memory_stores/{store}/memory?path=notes.md");
+        let store = server.create("/v1/memory-stores", store).await;
+        let store_saved_at = store["updated_at"].clone();
+        let store = id_of(&store);
+        let memory = format!("/v1/memory-stores/{store}/memory?path=notes.md");
         let note = json!({"content": "Remember."});
         server.ok("PUT", &memory, Some(note)).await;
         let skill = server.create("/v1/skills", skill_files(SKILL)).await;
-        let deployed = json!({"agent": {"id": agent["id"]}, "environment_id": environment["id"]});
-        let mut deployment = deployed.clone();
-        deployment["name"] = json!("echo");
-        deployment["vault_ids"] = json!([vault]);
-        deployment["initial_message"] = json!([{"type": "text", "text": "Hello"}]);
-        deployment["resources"] = json!([{"type": "memory_store", "memory_store_id": store}]);
-        let deployment = id_of(&server.create("/v1/deployments", deployment).await);
+        // the profession works in the first environment; the spare one can be deleted
+        let setup =
+            json!({"memory": [{"memory_store_id": store}], "skill_ids": [skill["id"].clone()]});
+        let profession = server.profession("ops", setup).await;
+        let profession = format!("/v1/professions/{profession}");
+        let profession = server.ok("GET", &profession, None).await;
+        let spare_environment = server.environment(&space, "spare").await;
+        let spare_environment = format!("/v1/environments/{spare_environment}");
+        let spare_environment = server.ok("GET", &spare_environment, None).await;
+        let environment = profession["environment_id"].as_str().expect("an ID");
+        let credentials = format!("/v1/environments/{environment}/credentials");
+        let credential = Some(token_credential("TOKEN"));
+        let credential = server.ok("POST", &credentials, credential).await;
 
         let file = upload(&server, "notes.txt").await;
-        let attached = json!([{"type": "document", "source": {"type": "file", "file_id": file}}]);
-        let start = json!({"deployment_id": deployment, "content": attached});
-        let session = server.ok("POST", "/v1/sessions", Some(start)).await;
+        let mut start = start_of(&space, &id_of(&profession), "Hello");
+        start["message"]["file_ids"] = json!([file]);
+        let agent = server.ok("POST", "/v1/crews", Some(start)).await;
+        let pod = Pod::of(server.db(), &id_of(&agent)).await;
+        let call = pod.calls(CallStatus::NeedsApproval, json!({})).await;
+        let card = pod.places_card().await;
+        let own_loop = pod.repeats("Look again").await;
+        let channel = Teams::joins(server.db(), "ops").await;
+
+        server
+            .begin_sign_in(SIGN_IN, &id_of(&credential), ADA)
+            .await;
 
         let ids = HashMap::from([
-            ("agents", id_of(&spare_agent)),
+            ("agents", id_of(&agent)),
+            (
+                "crews",
+                agent["crew_id"].as_str().expect("an ID").to_owned(),
+            ),
+            ("professions", id_of(&profession)),
             ("environments", id_of(&spare_environment)),
-            ("vaults", vault),
             ("credentials", id_of(&credential)),
-            ("memory_stores", store),
+            ("memory-stores", store),
             ("skills", id_of(&skill)),
-            ("deployments", deployment),
-            ("sessions", id_of(&session)),
             ("spaces", empty_space.clone()),
+            ("channels", channel),
+            ("models", "sol".to_owned()),
+            ("{call_id}", call),
+            ("{card_id}", card),
+            ("{loop_id}", own_loop),
+            ("{file_id}", file),
+            ("{person_id}", ADA.to_owned()),
+            ("{version}", "1".to_owned()),
+            ("{token}", POSTED.to_owned()),
         ]);
         Self {
             entra,
             server,
             space,
             empty_space,
-            deployed,
             ids,
-            file,
+            profession,
+            spare_environment,
+            store_saved_at,
         }
-    }
-
-    /// A session that runs is not archived.
-    async fn session_rests(&self) {
-        let db = &self.server.test_db.db;
-        let rests = async {
-            loop {
-                let session = db.session(self.id("sessions")).await.expect("a session");
-                if session.expect("still there").status == SessionStatus::Idle {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(30), rests)
-            .await
-            .expect("the session rests");
     }
 
     fn id(&self, kind: &str) -> &str {
@@ -228,13 +218,18 @@ impl Stage {
         self.give(ADA, space, rights).await;
     }
 
-    /// The same for anyone: they sign in, and the admin makes them a member.
+    /// The same for anyone: they sign in, and the admin makes them a member or changes what they may do.
     async fn give(&mut self, name: &str, space: &str, rights: &[&str]) {
         self.be(name);
         self.server.ok("GET", "/v1/me", None).await;
         self.be("root");
-        let path = format!("/v1/spaces/{space}/members/{name}");
-        let rights: Value = rights.iter().map(|&right| (right, true)).collect();
+        let path = format!("/v1/spaces/{space}/members");
+        let members = self.server.ok("GET", &path, None).await;
+        let members = members["data"].as_array().expect("a list");
+        let before = members.iter().find(|member| member["id"] == name);
+        let path = format!("{path}/{name}");
+        let mut rights: Value = rights.iter().map(|&right| (right, true)).collect();
+        rights["based_on"] = json!(before);
         self.server.ok("PUT", &path, Some(rights)).await;
         self.be(name);
     }
@@ -301,13 +296,15 @@ struct Operation {
 
 const CONFIGURE: &[&str] = &["configure"];
 const READ: &[&str] = &["read_all", "configure"];
+const START: &[&str] = &["run", "configure"];
 const MEMBER: &[&str] = &["run", "read_all", "configure"];
-// the stage's session was started by somebody else
+// the stage's agent was started by somebody else
 const READ_ALL: &[&str] = &["read_all"];
 const CONTINUE_ALL: &[&str] = &["continue_all"];
+const WRITE: &[&str] = &["run", "continue_all", "configure"];
 const RUN: &[&str] = &["run"];
 
-/// Every operation of the API with what it asks. The session is another person's.
+/// Every operation of the API with what it asks. The agent is another person's.
 fn operations(stage: &Stage) -> Vec<Operation> {
     use Asks::{Admin, Anywhere, Listed, Nothing, One};
     let space = &stage.space;
@@ -330,21 +327,11 @@ fn operations(stage: &Stage) -> Vec<Operation> {
         ..operation("PUT", path, asks)
     };
     let nothing = || json!({});
-    let agent = json!({"model": {"id": "echo"}});
-    let environment = json!({"config": {"networking": {"type": "limited"}}});
-    let deployment = stage.deployed.clone();
-    let named = |mut body: Value, name: &str| {
-        body["name"] = json!(name);
+    let with = |mut body: Value, field: &str, value: Value| {
+        body[field] = value;
         body
     };
-    let seen = |mut body: Value| {
-        body["version"] = json!(1);
-        body
-    };
-    let new = |mut body: Value| {
-        body["space_id"] = json!(space);
-        named(body, "second")
-    };
+    let second = |body: Value| with(body, "name", json!("second"));
     let on_file = |operation: Operation| Operation {
         query: "?path=notes.md",
         ..operation
@@ -354,9 +341,18 @@ fn operations(stage: &Stage) -> Vec<Operation> {
         ..operation
     };
     let second_skill = skill_files(&SKILL.replace("ops", "second"));
+    let same_store = json!({"name": "notes", "expected_updated_at": stage.store_saved_at});
+    let same_profession = with(stage.profession.clone(), "based_on", json!(1));
+    let same_environment = with(
+        stage.spare_environment.clone(),
+        "expected_updated_at",
+        stage.spare_environment["updated_at"].clone(),
+    );
     vec![
         get("/v1/me", Nothing),
         get("/v1/models", Nothing),
+        get("/v1/posted_files/{token}", Nothing),
+        put("/v1/models/{id}/note", Admin, json!({"league": 1})),
         get("/v1/spaces", Nothing),
         post(
             "/v1/spaces",
@@ -366,7 +362,7 @@ fn operations(stage: &Stage) -> Vec<Operation> {
         put(
             "/v1/spaces/{id}",
             Admin,
-            json!({"name": "Renamed", "mcp_servers": []}),
+            json!({"based_on": 1, "name": "Renamed", "mcp_servers": []}),
         ),
         delete("/v1/spaces/{id}", Admin),
         get("/v1/spaces/{id}/members", Admin),
@@ -377,77 +373,88 @@ fn operations(stage: &Stage) -> Vec<Operation> {
         ),
         delete("/v1/spaces/{id}/members/{person_id}", Admin),
         get("/v1/people", Admin),
-        // what uses other things comes first: it is archived first
-        get("/v1/deployments", Listed(MEMBER)),
-        post("/v1/deployments", One(CONFIGURE), new(deployment.clone())),
-        get("/v1/deployments/{id}", One(MEMBER)),
+        get("/v1/channels", Admin),
         put(
-            "/v1/deployments/{id}",
-            One(CONFIGURE),
-            named(deployment, "echo"),
+            "/v1/channels/{id}/agent",
+            Admin,
+            json!({"agent_id": stage.id("agents")}),
         ),
-        post("/v1/deployments/{id}/archive", One(CONFIGURE), nothing()),
-        get("/v1/sessions", Listed(READ_ALL)),
+        get("/v1/professions", Listed(MEMBER)),
         post(
-            "/v1/sessions",
-            One(RUN),
-            json!({"deployment_id": stage.id("deployments")}),
+            "/v1/professions",
+            One(CONFIGURE),
+            second(stage.profession.clone()),
         ),
-        get("/v1/sessions/{id}", One(READ_ALL)),
-        delete("/v1/sessions/{id}", One(CONFIGURE)),
-        get("/v1/sessions/{id}/events", One(READ_ALL)),
-        post("/v1/sessions/{id}/events", One(CONTINUE_ALL), message("Hi")),
-        get("/v1/sessions/{id}/events/stream", One(READ_ALL)),
-        post("/v1/sessions/{id}/archive", One(CONTINUE_ALL), nothing()),
-        get("/v1/sessions/{id}/files/{file_id}/content", One(READ_ALL)),
-        get("/v1/agents", Listed(CONFIGURE)),
-        post("/v1/agents", One(CONFIGURE), new(agent.clone())),
-        get("/v1/agents/{id}", One(CONFIGURE)),
+        get("/v1/professions/{id}", One(CONFIGURE)),
+        put("/v1/professions/{id}", One(CONFIGURE), same_profession),
+        delete("/v1/professions/{id}", One(CONFIGURE)),
+        get("/v1/professions/{id}/versions", One(CONFIGURE)),
+        get("/v1/professions/{id}/affected", One(CONFIGURE)),
+        get("/v1/crews", Listed(READ_ALL)),
+        post(
+            "/v1/crews",
+            One(START),
+            start_of(space, stage.id("professions"), "Go"),
+        ),
+        get("/v1/crews/{id}", One(READ_ALL)),
+        put(
+            "/v1/crews/{id}/budget",
+            One(CONFIGURE),
+            json!({"budget": {"type": "unlimited"}}),
+        ),
+        get("/v1/agents/{id}", One(READ_ALL)),
         put(
             "/v1/agents/{id}",
             One(CONFIGURE),
-            seen(named(agent, "spare")),
+            json!({"based_on": 1, "name": "watch", "deviations": {"effort": "low"}}),
         ),
-        post("/v1/agents/{id}/archive", One(CONFIGURE), nothing()),
-        get("/v1/agents/{id}/versions", One(CONFIGURE)),
+        delete("/v1/agents/{id}", One(CONFIGURE)),
+        get("/v1/agents/{id}/setup", One(CONFIGURE)),
+        post("/v1/agents/{id}/messages", One(CONTINUE_ALL), message("Hi")),
+        post("/v1/agents/{id}/stop", One(CONTINUE_ALL), nothing()),
+        get("/v1/agents/{id}/events", One(READ_ALL)),
+        get("/v1/agents/{id}/stream", One(READ_ALL)),
+        get("/v1/agents/{id}/loops", One(READ_ALL)),
+        delete("/v1/agents/{id}/loops/{loop_id}", One(CONTINUE_ALL)),
+        get("/v1/agents/{id}/cards", One(READ_ALL)),
+        post(
+            "/v1/agents/{id}/cards/{card_id}/click",
+            One(CONTINUE_ALL),
+            json!({"version": 1, "data": {"answer": "yes"}}),
+        ),
+        post(
+            "/v1/agents/{id}/calls/{call_id}/decision",
+            One(CONTINUE_ALL),
+            json!({"allowed": false}),
+        ),
+        get("/v1/agents/{id}/places", One(READ_ALL)),
+        get("/v1/agents/{id}/files/{file_id}", One(READ_ALL)),
         get("/v1/environments", Listed(CONFIGURE)),
-        post("/v1/environments", One(CONFIGURE), new(environment.clone())),
+        post(
+            "/v1/environments",
+            One(CONFIGURE),
+            second(stage.spare_environment.clone()),
+        ),
         get("/v1/environments/{id}", One(CONFIGURE)),
-        put(
-            "/v1/environments/{id}",
-            One(CONFIGURE),
-            named(environment, "spare"),
-        ),
-        post("/v1/environments/{id}/archive", One(CONFIGURE), nothing()),
-        get("/v1/vaults", Listed(CONFIGURE)),
+        put("/v1/environments/{id}", One(CONFIGURE), same_environment),
+        delete("/v1/environments/{id}", One(CONFIGURE)),
+        get("/v1/environments/{id}/affected", One(CONFIGURE)),
+        get("/v1/environments/{id}/credentials", One(CONFIGURE)),
         post(
-            "/v1/vaults",
-            One(CONFIGURE),
-            json!({"space_id": space, "display_name": "second"}),
-        ),
-        get("/v1/vaults/{id}", One(CONFIGURE)),
-        put(
-            "/v1/vaults/{id}",
-            One(CONFIGURE),
-            json!({"display_name": "main"}),
-        ),
-        post("/v1/vaults/{id}/archive", One(CONFIGURE), nothing()),
-        get("/v1/vaults/{id}/credentials", One(CONFIGURE)),
-        post(
-            "/v1/vaults/{id}/credentials",
+            "/v1/environments/{id}/credentials",
             One(CONFIGURE),
             token_credential("OTHER"),
         ),
         put(
             "/v1/credentials/{id}",
             One(CONFIGURE),
-            token_credential("TOKEN"),
+            with(token_credential("TOKEN"), "based_on", json!(1)),
         ),
         delete("/v1/credentials/{id}", One(CONFIGURE)),
         put(
             "/v1/credentials/{id}/secret",
             One(CONFIGURE),
-            json!({"token": "x"}),
+            json!({"based_on": 1, "token": "x"}),
         ),
         not_made_for_it(post(
             "/v1/credentials/{id}/sign_in",
@@ -455,62 +462,73 @@ fn operations(stage: &Stage) -> Vec<Operation> {
             nothing(),
         )),
         not_made_for_it(post(
+            "/v1/credential_sign_ins",
+            One(CONFIGURE),
+            json!({"state": SIGN_IN, "error": "access_denied"}),
+        )),
+        not_made_for_it(post(
             "/v1/credentials/{id}/check",
             One(CONFIGURE),
             nothing(),
         )),
-        get("/v1/memory_stores", Listed(READ)),
-        post("/v1/memory_stores", One(CONFIGURE), new(nothing())),
-        get("/v1/memory_stores/{id}", One(READ)),
-        put(
-            "/v1/memory_stores/{id}",
+        get("/v1/memory-stores", Listed(READ)),
+        post(
+            "/v1/memory-stores",
             One(CONFIGURE),
-            json!({"name": "notes"}),
+            second(json!({"space_id": space})),
         ),
-        post("/v1/memory_stores/{id}/archive", One(CONFIGURE), nothing()),
-        get("/v1/memory_stores/{id}/memories", One(READ)),
-        on_file(get("/v1/memory_stores/{id}/memory", One(READ))),
+        get("/v1/memory-stores/{id}", One(READ)),
+        put("/v1/memory-stores/{id}", One(CONFIGURE), same_store),
+        delete("/v1/memory-stores/{id}", One(CONFIGURE)),
+        get("/v1/memory-stores/{id}/affected", One(CONFIGURE)),
+        get("/v1/memory-stores/{id}/memories", One(READ)),
+        on_file(get("/v1/memory-stores/{id}/memory", One(READ))),
         on_file(put(
-            "/v1/memory_stores/{id}/memory",
+            "/v1/memory-stores/{id}/memory",
             One(CONFIGURE),
             json!({"content": "New."}),
         )),
-        on_file(delete("/v1/memory_stores/{id}/memory", One(CONFIGURE))),
-        on_file(get("/v1/memory_stores/{id}/memory_versions", One(READ))),
+        on_file(delete("/v1/memory-stores/{id}/memory", One(CONFIGURE))),
+        on_file(get("/v1/memory-stores/{id}/memory_versions", One(READ))),
         get("/v1/skills", Listed(CONFIGURE)),
-        post("/v1/skills", One(CONFIGURE), new(second_skill)),
+        post(
+            "/v1/skills",
+            One(CONFIGURE),
+            with(second_skill, "space_id", json!(space)),
+        ),
         get("/v1/skills/{id}", One(CONFIGURE)),
-        put("/v1/skills/{id}", One(CONFIGURE), skill_files(SKILL)),
+        put(
+            "/v1/skills/{id}",
+            One(CONFIGURE),
+            with(skill_files(SKILL), "based_on", json!(1)),
+        ),
         delete("/v1/skills/{id}", One(CONFIGURE)),
         get("/v1/skills/{id}/versions/{version}", One(CONFIGURE)),
+        get("/v1/skills/{id}/affected", One(CONFIGURE)),
         Operation {
             query: "?name=x.txt",
-            ..post("/v1/files", Anywhere(&["run", "configure"]), json!("x"))
+            ..post("/v1/files", Anywhere(WRITE), json!("x"))
         },
     ]
 }
 
 impl Operation {
-    /// Reading comes first, then changes, then what ends things.
+    /// Reading comes first, then changes, then what deletes things: those deepest in the path first.
     fn rank(&self) -> (usize, usize) {
-        let ending = usize::from(self.path.ends_with("/archive"));
         let order = ["GET", "PUT", "POST", "DELETE"];
         let position = order.iter().position(|&method| method == self.method);
-        // a member is removed before the workspace is deleted
         let depth = self.path.matches('/').count();
-        (
-            position.expect("a known method") + ending,
-            usize::MAX - depth,
-        )
+        (position.expect("a known method"), usize::MAX - depth)
     }
 
     fn address(&self, stage: &Stage) -> String {
         let kind = self.path.split('/').nth(2).expect("a kind");
         let id = stage.ids.get(kind).map_or("", String::as_str);
-        let path = self.path.replace("{id}", id);
-        let path = path.replace("{person_id}", ADA);
-        let path = path.replace("{file_id}", &stage.file);
-        format!("{}{}", path.replace("{version}", "1"), self.query)
+        let further = stage.ids.iter().filter(|(name, _)| name.starts_with('{'));
+        let path = further.fold(self.path.replace("{id}", id), |path, (name, id)| {
+            path.replace(name, id)
+        });
+        format!("{path}{}", self.query)
     }
 }
 
@@ -538,9 +556,6 @@ async fn everything_answers(stage: &Stage, rights: &[&str], is_admin: bool, has_
     let has = |wanted: &[&str]| is_admin || wanted.iter().any(|right| rights.contains(right));
     for operation in &operations {
         let address = operation.address(stage);
-        if operation.path == "/v1/sessions/{id}/archive" {
-            stage.session_rests().await;
-        }
         let what = format!("{} {address} with {rights:?}", operation.method);
         let response = stage
             .server
@@ -586,7 +601,7 @@ async fn a_workspace_does_not_exist_for_who_has_no_right_in_it() {
 }
 
 #[tokio::test]
-async fn who_may_run_agents_starts_sessions_and_sees_no_others() {
+async fn who_may_run_agents_starts_them_and_sees_no_others() {
     let mut stage = Stage::new().await;
     let space = stage.space.clone();
     stage.give_ada(&space, RUN).await;
@@ -602,7 +617,7 @@ async fn who_may_read_all_reads_and_changes_nothing() {
 }
 
 #[tokio::test]
-async fn who_may_continue_all_writes_to_the_sessions_of_others() {
+async fn who_may_continue_all_writes_to_the_agents_of_others() {
     let mut stage = Stage::new().await;
     let space = stage.space.clone();
     let rights = ["read_all", "continue_all"];
@@ -611,7 +626,7 @@ async fn who_may_continue_all_writes_to_the_sessions_of_others() {
 }
 
 #[tokio::test]
-async fn who_may_configure_changes_definitions_and_reads_no_sessions() {
+async fn who_may_configure_changes_definitions_and_reads_no_agents() {
     let mut stage = Stage::new().await;
     let space = stage.space.clone();
     stage.give_ada(&space, CONFIGURE).await;
@@ -627,61 +642,71 @@ async fn admins_may_do_everything_everywhere() {
 }
 
 #[tokio::test]
-async fn people_work_with_the_sessions_they_started() {
+async fn people_work_with_the_agents_they_started() {
     let mut stage = Stage::new().await;
     let space = stage.space.clone();
     stage.give("bob", &space, RUN).await;
     stage.give_ada(&space, RUN).await;
-    let deployment = stage.id("deployments").to_owned();
+    let profession = stage.id("professions").to_owned();
 
-    // enough of a deployment to choose it, not how it is set up
-    let shown = format!("/v1/deployments/{deployment}");
-    let shown = stage.server.ok("GET", &shown, None).await;
-    assert_eq!(shown["initial_message"][0]["text"], "Hello");
-    assert_eq!(
-        (&shown["vault_ids"], &shown["resources"]),
-        (&json!([]), &json!([]))
-    );
+    // enough of a profession to choose it, not how its agents are set up
+    let listed = stage.server.ok("GET", "/v1/professions", None).await;
+    let listed = &data_of(&listed)[0];
+    assert_eq!(listed["name"], "ops");
+    for hidden in ["system", "environment_id", "skill_ids", "memory"] {
+        assert!(listed.get(hidden).is_none(), "{hidden}: {listed}");
+    }
 
-    let start = json!({"deployment_id": deployment, "content": [{"type": "text", "text": "Mine"}]});
-    let session = stage.server.ok("POST", "/v1/sessions", Some(start)).await;
-    let created_by = (
-        &session["metadata"]["created_by"],
-        &session["metadata"]["created_by_id"],
-    );
-    assert_eq!(created_by, (&json!(ADA), &json!(ADA)));
-    assert_eq!(session["agent"]["name"], "echo");
-    assert!(session["agent"].get("system").is_none(), "{session}");
-    assert_eq!(
-        (&session["vault_ids"], &session["resources"]),
-        (&json!([]), &json!([]))
-    );
-    let path = format!("/v1/sessions/{}", id_of(&session));
-    let events = format!("{path}/events");
+    let mut start = start_of(&space, &profession, "Mine");
+    start["name"] = json!("Night watch");
+    start["deviations"] = json!({"model": "luna", "effort": "low"});
+    let agent = stage.server.ok("POST", "/v1/crews", Some(start)).await;
+    assert_eq!(agent["started_by"], json!({"id": ADA, "name": ADA}));
+    assert_eq!(agent["name"], "Night watch");
+    assert_eq!(agent["deviations"], json!({}), "{agent}");
+    let path = format!("/v1/agents/{}", id_of(&agent));
+    let messages = format!("{path}/messages");
     stage
         .server
-        .ok("POST", &events, Some(message("More")))
+        .ok("POST", &messages, Some(message("More")))
         .await;
-    let listed = stage.server.ok("GET", "/v1/sessions", None).await;
-    let listed: Vec<&Value> = listed["data"].as_array().expect("a list").iter().collect();
-    assert_eq!(listed.len(), 1, "only her own: {listed:?}");
-    assert_eq!(listed[0]["id"], session["id"]);
+    let listed = stage.server.ok("GET", "/v1/crews", None).await;
+    assert_eq!(data_of(&listed).len(), 1, "only her own: {listed}");
+    assert_eq!(listed["data"][0]["agents"][0]["id"], agent["id"]);
+    // her own, but not how it is set up
+    stage.refused("GET", &format!("{path}/setup"), None).await;
+    let change = json!({"based_on": 1, "name": "x", "deviations": {}});
+    stage.refused("PUT", &path, Some(change)).await;
+    let budget = format!(
+        "/v1/crews/{}/budget",
+        agent["crew_id"].as_str().expect("an ID")
+    );
+    let unlimited = json!({"budget": {"type": "unlimited"}});
+    stage.refused("PUT", &budget, Some(unlimited)).await;
 
-    let result =
-        json!({"events": [{"type": "user.custom_tool_result", "custom_tool_use_id": "x"}]});
-    let refused = stage.refused("POST", &events, Some(result)).await;
-    assert!(refused.contains("Only administrators"), "{refused}");
-    stage.refused("DELETE", &path, None).await;
+    // nobody but an admin sees all channels, but everyone sees those of an agent they may read
+    let channel = stage.id("channels").to_owned();
+    stage.be("root");
+    let assigned = Some(json!({"agent_id": agent["id"]}));
+    stage
+        .server
+        .ok("PUT", &format!("/v1/channels/{channel}/agent"), assigned)
+        .await;
+    stage.be(ADA);
+    stage.refused("GET", "/v1/channels", None).await;
+    let listed = stage.server.ok("GET", "/v1/crews", None).await;
+    assert_eq!(listed["data"][0]["agents"][0]["channels"], json!(["ops"]));
 
     stage.be("bob");
-    let listed = stage.server.ok("GET", "/v1/sessions", None).await;
+    let listed = stage.server.ok("GET", "/v1/crews", None).await;
     assert_eq!(listed["data"], json!([]));
     for (method, rest, body) in [
         ("GET", "", None),
         ("GET", "/events", None),
-        ("GET", "/events/stream", None),
-        ("POST", "/events", Some(message("Me too"))),
-        ("POST", "/archive", None),
+        ("GET", "/stream", None),
+        ("POST", "/messages", Some(message("Me too"))),
+        ("POST", "/stop", None),
+        ("DELETE", "", None),
     ] {
         let refused = stage.refused(method, &format!("{path}{rest}"), body).await;
         assert!(refused.contains("do not cover"), "{refused}");
@@ -690,61 +715,146 @@ async fn people_work_with_the_sessions_they_started() {
     // an admin sees how the agent is set up, and writes under their own name
     stage.be("root");
     let full = stage.server.ok("GET", &path, None).await;
-    assert_eq!(full["agent"]["system"], "Be brief.");
-    assert_eq!(full["vault_ids"], json!([stage.id("vaults")]));
+    assert_eq!(full["deviations"]["model"], "luna");
     stage
         .server
-        .ok("POST", &events, Some(message("From the admin")))
+        .ok("POST", &messages, Some(message("From the admin")))
         .await;
-    let sent = format!("{events}?types=user.message");
+    let sent = format!("{path}/events?types=message.received");
     let sent = stage.server.ok("GET", &sent, None).await;
-    let senders: Vec<&Value> = sent["data"].as_array().expect("a list").iter().collect();
-    let senders: Vec<&str> = senders
+    let senders: Vec<&str> = data_of(&sent)
         .iter()
-        .map(|event| event["sent_by"]["name"].as_str().expect("a sender"))
+        .map(|event| event["from"]["person"]["name"].as_str().expect("a sender"))
         .collect();
     assert_eq!(senders, [ADA, ADA, "root"]);
 
     stage.be(ADA);
-    let own = stage.server.ok("GET", &path, None).await;
-    assert_eq!(own["id"], session["id"]);
-    // the file of the admin's session stays closed, like the session
-    let file = format!(
-        "/v1/sessions/{}/files/{}/content",
-        stage.id("sessions"),
-        stage.file
-    );
-    stage.refused("GET", &file, None).await;
-    // a file is read through a session that knows it, not through one's own
-    let foreign = format!("{path}/files/{}/content", stage.file);
-    let (status, _) = stage.server.call("GET", &foreign, None).await;
+    stage.server.ok("DELETE", &path, None).await;
+    let (status, _) = stage.server.call("GET", &path, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // and a file's ID does not get it into one's own session: people attach what they uploaded themselves
-    let attached = |file: &str| {
-        let document = json!({"type": "document", "source": {"type": "file", "file_id": file}});
-        json!({"events": [{"type": "user.message", "content": [document]}]})
+}
+
+#[tokio::test]
+async fn only_who_configures_decides_what_a_new_agent_reaches() {
+    let mut stage = Stage::new().await;
+    let space = stage.space.clone();
+    let start = start_of(&space, stage.id("professions"), "Go");
+    let with = |field: &str, value: Value| {
+        let mut start = start.clone();
+        start[field] = value;
+        start
     };
-    let not_hers = Some(attached(&stage.file));
-    let (status, answer) = stage.server.call("POST", &events, not_hers).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    let start = json!({"deployment_id": stage.id("deployments"), "content": attached(&stage.file)["events"][0]["content"]});
-    let (status, answer) = stage.server.call("POST", "/v1/sessions", Some(start)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    let (status, _) = stage.server.call("GET", &foreign, None).await;
+    let own = json!({"environment_id": stage.id("environments"), "model": "sol"});
+    let mut free = with("source", json!({"type": "own"}));
+    free["name"] = json!("Free");
+    free["deviations"] = own;
+    let more = [
+        free,
+        with("deviations", json!({"reads_histories": true})),
+        with("deviations", json!({"reachable_over_mcp": true})),
+        with("budget", json!({"type": "unlimited"})),
+    ];
+    stage.give_ada(&space, RUN).await;
+    for start in &more {
+        let refused = stage.refused("POST", "/v1/crews", Some(start.clone()));
+        assert!(refused.await.contains("do not cover"), "{start}");
+    }
+    stage.give_ada(&space, CONFIGURE).await;
+    for start in more {
+        let agent = stage.server.ok("POST", "/v1/crews", Some(start)).await;
+        // what one started oneself is one's own, also without `run`
+        let path = format!("/v1/agents/{}/events", id_of(&agent));
+        stage.server.ok("GET", &path, None).await;
+    }
+}
+
+#[tokio::test]
+async fn a_file_is_used_by_who_uploaded_it() {
+    let mut stage = Stage::new().await;
+    let space = stage.space.clone();
+    stage.give_ada(&space, RUN).await;
+    let profession = stage.id("professions").to_owned();
+    let theirs = stage.ids["{file_id}"].clone();
+    let agent = stage.server.start(&profession, "Mine").await;
+    let path = format!("/v1/agents/{agent}");
+    let with_file = |file: &str| json!({"text": "", "file_ids": [file]});
+
+    // the file of the admin's agent stays closed, like the agent, and one's own agent is no way around that
+    let elsewhere = format!("/v1/agents/{}/files/{theirs}", stage.id("agents"));
+    stage.refused("GET", &elsewhere, None).await;
+    let through_own = format!("{path}/files/{theirs}");
+    let (status, _) = stage.server.call("GET", &through_own, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let messages = format!("{path}/messages");
+    let mut start = start_of(&space, &profession, "Look");
+    start["message"] = with_file(&theirs);
+    for (path, body) in [
+        (messages.as_str(), with_file(&theirs)),
+        ("/v1/crews", start),
+    ] {
+        let (status, answer) = stage.server.call("POST", path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+
     let hers = upload(&stage.server, "hers.txt").await;
     stage
         .server
-        .ok("POST", &events, Some(attached(&hers)))
+        .ok("POST", &messages, Some(with_file(&hers)))
         .await;
-    let read_back = format!("{path}/files/{hers}/content");
+    let read_back = format!("{path}/files/{hers}");
     let (status, _) = stage.server.call("GET", &read_back, None).await;
     assert_eq!(status, StatusCode::OK);
-    // what the session has can be named again
+    // what an agent has can be named again by everyone who writes to it, but nowhere else
+    stage.be("root");
     stage
         .server
-        .ok("POST", &events, Some(attached(&hers)))
+        .ok("POST", &messages, Some(with_file(&hers)))
         .await;
+    let mut start = start_of(&space, &profession, "Look");
+    start["message"] = with_file(&hers);
+    let (status, _) = stage.server.call("POST", "/v1/crews", Some(start)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "admins are no exception");
+}
+
+#[tokio::test]
+async fn a_posted_file_is_read_with_its_link() {
+    let mut stage = Stage::new().await;
+    stage.be(ADA);
+    let (status, body) = stage
+        .server
+        .call("GET", &format!("/v1/posted_files/{POSTED}"), None)
+        .await;
+    assert_eq!((status, &body), (StatusCode::OK, &json!([1, 2])));
+    let (status, _) = stage
+        .server
+        .call("GET", "/v1/posted_files/other", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn what_the_path_names_belongs_together() {
+    let stage = Stage::new().await;
+    let other = stage.server.start(stage.id("professions"), "Other").await;
+    let ids = |name: &str| stage.ids[name].clone();
+    for (method, rest, body) in [
+        (
+            "POST",
+            format!("cards/{}/click", ids("{card_id}")),
+            Some(json!({"version": 1, "data": {}})),
+        ),
+        (
+            "POST",
+            format!("calls/{}/decision", ids("{call_id}")),
+            Some(json!({"allowed": true})),
+        ),
+        ("DELETE", format!("loops/{}", ids("{loop_id}")), None),
+        ("GET", format!("files/{}", ids("{file_id}")), None),
+    ] {
+        let path = format!("/v1/agents/{other}/{rest}");
+        let (status, answer) = stage.server.call(method, &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
+    }
 }
 
 #[tokio::test]
@@ -754,49 +864,18 @@ async fn some_changes_stay_with_admins() {
     stage.give_ada(&space, CONFIGURE).await;
 
     // an open network
-    let open = json!({"space_id": space, "name": "open", "config": {"networking": {"type": "unrestricted"}}});
+    let open = json!({"space_id": space, "name": "open", "networking": {"type": "unrestricted"}});
     let refused = stage
         .refused("POST", "/v1/environments", Some(open.clone()))
         .await;
     assert!(refused.contains("Only administrators"), "{refused}");
     let environment = format!("/v1/environments/{}", stage.id("environments"));
-    stage.refused("PUT", &environment, Some(open.clone())).await;
-
-    // a deployment that local agents reach: what its agent says leaves Switchboard
-    let mut reachable = stage.deployed.clone();
-    reachable["space_id"] = json!(space);
-    reachable["name"] = json!("reachable");
-    reachable["for_local_agents"] = json!(true);
-    let refused = stage
-        .refused("POST", "/v1/deployments", Some(reachable.clone()))
-        .await;
-    assert!(refused.contains("Only administrators"), "{refused}");
-    let deployment = format!("/v1/deployments/{}", stage.id("deployments"));
-    let closed = stage.server.ok("GET", &deployment, None).await;
-    assert_eq!(
-        closed["for_local_agents"], false,
-        "closed unless an admin opens it"
-    );
-    let mut opened = closed.clone();
-    opened["for_local_agents"] = json!(true);
-    stage
-        .refused("PUT", &deployment, Some(opened.clone()))
-        .await;
-    stage.be("root");
-    stage
-        .server
-        .ok("PUT", &deployment, Some(opened.clone()))
-        .await;
-    stage.be(ADA);
-    // nor do others change one that is open, but they may close it
-    opened["description"] = json!("With more reach");
-    stage.refused("PUT", &deployment, Some(opened)).await;
-    let closed = stage.server.ok("PUT", &deployment, Some(closed)).await;
-    assert_eq!(closed["for_local_agents"], false);
+    let mut opened = open.clone();
+    opened["expected_updated_at"] = stage.spare_environment["updated_at"].clone();
+    stage.refused("PUT", &environment, Some(opened)).await;
 
     // credentials that lend Switchboard's own standing
-    let vault = stage.id("vaults").to_owned();
-    let credentials = format!("/v1/vaults/{vault}/credentials");
+    let credentials = format!("{environment}/credentials");
     let github = json!({
         "type": "github_app", "app_client_id": "Iv1.0000000000000000",
         "key_url": "https://example.vault.azure.net/keys/app", "accounts": ["acme"],
@@ -818,30 +897,32 @@ async fn some_changes_stay_with_admins() {
         .server
         .ok("POST", &credentials, Some(credential))
         .await;
+    let mut change = token_credential("OWN");
+    change["based_on"] = json!(1);
     let credential = format!("/v1/credentials/{}", id_of(&credential));
     stage.be(ADA);
     // not even to turn it into something else
-    stage
-        .refused("PUT", &credential, Some(token_credential("OWN")))
-        .await;
+    stage.refused("PUT", &credential, Some(change)).await;
     stage.refused("DELETE", &credential, None).await;
-    // nor by archiving its vault, which deletes the credentials
-    let archive = format!("/v1/vaults/{vault}/archive");
-    let refused = stage.refused("POST", &archive, None).await;
+    // nor by deleting its environment, which deletes the credentials
+    let refused = stage.refused("DELETE", &environment, None).await;
     assert!(refused.contains("Only administrators"), "{refused}");
     let own = format!("/v1/credentials/{}", stage.id("credentials"));
-    let turned = json!({"display_name": "TOKEN", "auth": identity});
+    let turned = json!({"based_on": 1, "display_name": "TOKEN", "auth": identity});
     stage.refused("PUT", &own, Some(turned)).await;
 
-    // the MCP servers a workspace's agents may name
+    // the MCP servers a workspace's environments may name
     let server = "https://mcp.example.com/mcp";
-    let agent = json!({
-        "space_id": space, "name": "connected", "model": {"id": "echo"},
+    let connected = json!({
+        "space_id": space, "name": "connected", "networking": {"type": "limited"},
         "mcp_servers": [{"name": "data", "url": server}],
     });
     let sign_in =
         json!({"display_name": "Data", "auth": {"type": "mcp_oauth", "mcp_server_url": server}});
-    for (path, body) in [("/v1/agents", &agent), (credentials.as_str(), &sign_in)] {
+    for (path, body) in [
+        ("/v1/environments", &connected),
+        (credentials.as_str(), &sign_in),
+    ] {
         let (status, answer) = stage.server.call("POST", path, Some(body.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         let message = answer["error"]["message"].as_str().expect("a message");
@@ -851,13 +932,16 @@ async fn some_changes_stay_with_admins() {
         );
     }
     stage.be("root");
-    let allowed = json!({"name": "Default", "mcp_servers": [format!("{server}/")]});
+    let allowed = json!({"based_on": 1, "name": "Default", "mcp_servers": [format!("{server}/")]});
     let path = format!("/v1/spaces/{space}");
     let allowed = stage.server.ok("PUT", &path, Some(allowed)).await;
     // the slash at the end makes no other server of it
     assert_eq!(allowed["mcp_servers"], json!([format!("{server}/")]));
     stage.be(ADA);
-    stage.server.ok("POST", "/v1/agents", Some(agent)).await;
+    stage
+        .server
+        .ok("POST", "/v1/environments", Some(connected))
+        .await;
     stage.server.ok("POST", &credentials, Some(sign_in)).await;
 }
 
@@ -868,105 +952,66 @@ async fn things_of_one_workspace_are_not_used_in_another() {
     stage.give_ada(&space, CONFIGURE).await;
     stage.give_ada(&other, CONFIGURE).await;
     // the same name, once per workspace
-    let agent = json!({"space_id": other, "name": "echo", "model": {"id": "echo"}});
-    let agent = stage
+    let profession = stage.server.profession_in(&other, "ops", json!({})).await;
+    let path = format!("/v1/professions/{profession}");
+    let spec = stage.server.ok("GET", &path, None).await;
+    let (status, _) = stage
         .server
-        .ok("POST", "/v1/agents", Some(agent.clone()))
+        .call("POST", "/v1/professions", Some(spec.clone()))
         .await;
-    let again = json!({"space_id": other, "name": "Echo", "model": {"id": "echo"}});
-    let (status, _) = stage.server.call("POST", "/v1/agents", Some(again)).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let within = |space: &str| format!("/v1/agents?space_id={space}");
-    for (space, expected) in [(&space, 2), (&other, 1)] {
-        let listed = stage.server.ok("GET", &within(space), None).await;
-        assert_eq!(listed["data"].as_array().expect("a list").len(), expected);
+    for space in [&space, &other] {
+        let within = format!("/v1/professions?space_id={space}");
+        let listed = stage.server.ok("GET", &within, None).await;
+        assert_eq!(data_of(&listed).len(), 1);
+        assert_eq!(listed["data"][0]["space_id"], json!(space));
     }
 
-    let environment = json!({"space_id": other, "name": "limited", "config": {"networking": {"type": "limited"}}});
-    let environment = stage
-        .server
-        .ok("POST", "/v1/environments", Some(environment));
-    let environment = environment.await;
-    let mut deployment = json!({
-        "space_id": other, "name": "echo", "agent": {"id": agent["id"]}, "environment_id": environment["id"],
-    });
     let foreign = [
-        ("agent", stage.deployed["agent"].clone()),
-        ("environment_id", stage.deployed["environment_id"].clone()),
-        ("vault_ids", json!([stage.id("vaults")])),
+        ("environment_id", stage.profession["environment_id"].clone()),
         (
-            "resources",
-            json!([{"type": "memory_store", "memory_store_id": stage.id("memory_stores")}]),
+            "memory",
+            json!([{"memory_store_id": stage.id("memory-stores")}]),
         ),
+        ("skill_ids", json!([stage.id("skills")])),
+        ("profession_ids", json!([stage.id("professions")])),
     ];
     for (field, value) in foreign {
-        let mut mixed = deployment.clone();
-        mixed[field] = value;
+        let mut mixed = spec.clone();
+        mixed["name"] = json!("mixed");
+        mixed[field] = value.clone();
         let (status, answer) = stage
             .server
-            .call("POST", "/v1/deployments", Some(mixed))
+            .call("POST", "/v1/professions", Some(mixed))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {answer}");
+        // nor by way of an agent's deviations
+        let mut start = start_of(&other, &profession, "Go");
+        start["deviations"][field] = match field {
+            "environment_id" => value,
+            _ => json!({"type": "extend", "items": value}),
+        };
+        let (status, answer) = stage.server.call("POST", "/v1/crews", Some(start)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {answer}");
     }
-    let subagent = json!({
-        "space_id": other, "name": "lead", "model": {"id": "echo"},
-        "multiagent": {"subagents": [{"id": stage.id("agents")}]},
-    });
-    let (status, answer) = stage
-        .server
-        .call("POST", "/v1/agents", Some(subagent))
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    deployment["description"] = json!("All from here");
-    // files belong to no workspace, but to who uploaded them
-    let with_file = |file: &str| {
-        let mut with_file = deployment.clone();
-        with_file["resources"] = json!([{"type": "file", "file_id": file}]);
-        with_file
-    };
-    let not_hers = Some(with_file(&stage.file));
-    let (status, answer) = stage
-        .server
-        .call("POST", "/v1/deployments", not_hers.clone())
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    let hers = upload(&stage.server, "hers.txt").await;
-    let saved = with_file(&hers);
-    let saved = stage
-        .server
-        .ok("POST", "/v1/deployments", Some(saved))
-        .await;
-    let saved = format!("/v1/deployments/{}", id_of(&saved));
-    let (status, answer) = stage.server.call("PUT", &saved, not_hers).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    // what a deployment has stays when somebody else changes it
-    stage.give("bob", &other, CONFIGURE).await;
-    let mut renamed = with_file(&hers);
-    renamed["description"] = json!("Bob's words");
-    stage.server.ok("PUT", &saved, Some(renamed)).await;
+    let start = start_of(&other, stage.id("professions"), "Go");
+    let (status, answer) = stage.server.call("POST", "/v1/crews", Some(start)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
 
-    // a workspace stays while it holds something that is in use
+    // a workspace stays while it holds something
     stage.be("root");
-    let path = format!("/v1/spaces/{other}");
-    let (status, answer) = stage.server.call("DELETE", &path, None).await;
+    let space = format!("/v1/spaces/{other}");
+    let (status, answer) = stage.server.call("DELETE", &space, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     // a change of a workspace says all of it: a list that is left out would take every server away
-    let only_name = Some(json!({"name": "Other"}));
-    let (status, answer) = stage.server.call("PUT", &path, only_name).await;
+    let only_name = Some(json!({"based_on": 1, "name": "Other"}));
+    let (status, answer) = stage.server.call("PUT", &space, only_name).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    // what is archived goes with its workspace
-    let archive = format!("{saved}/archive");
-    stage.server.ok("POST", &archive, None).await;
-    for (kind, id) in [
-        ("agents", &agent["id"]),
-        ("environments", &environment["id"]),
-    ] {
-        let archive = format!("/v1/{kind}/{}/archive", id.as_str().expect("an ID"));
-        stage.server.ok("POST", &archive, None).await;
-    }
     stage.server.ok("DELETE", &path, None).await;
-    let (status, _) = stage.server.call("GET", &saved, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let environment = spec["environment_id"].as_str().expect("an ID");
+    let environment = format!("/v1/environments/{environment}");
+    stage.server.ok("DELETE", &environment, None).await;
+    stage.server.ok("DELETE", &space, None).await;
 }
 
 #[tokio::test]
@@ -1005,7 +1050,8 @@ async fn admins_decide_who_may_do_what() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
 
-    let allowed = json!({"name": "Default", "mcp_servers": ["https://mcp.example.com/mcp"]});
+    let allowed =
+        json!({"based_on": 1, "name": "Default", "mcp_servers": ["https://mcp.example.com/mcp"]});
     let path = format!("/v1/spaces/{space}");
     stage.server.ok("PUT", &path, Some(allowed)).await;
     stage.give_ada(&space, &["run", "read_all"]).await;
@@ -1019,8 +1065,8 @@ async fn admins_decide_who_may_do_what() {
         (&spaces[0]["name"], &spaces[0]["rights"]),
         (&json!("Default"), &rights)
     );
-    let session = format!("/v1/sessions/{}", stage.id("sessions"));
-    stage.server.ok("GET", &session, None).await;
+    let agent = format!("/v1/agents/{}", stage.id("agents"));
+    stage.server.ok("GET", &agent, None).await;
 
     stage.be("root");
     let members = format!("/v1/spaces/{space}/members");
@@ -1032,7 +1078,7 @@ async fn admins_decide_who_may_do_what() {
     // what was taken away is gone with the next request
     stage.server.ok("DELETE", &member, None).await;
     stage.be(ADA);
-    let (status, _) = stage.server.call("GET", &session, None).await;
+    let (status, _) = stage.server.call("GET", &agent, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let spaces = stage.server.ok("GET", "/v1/spaces", None).await;
     assert_eq!(spaces["data"], json!([]));

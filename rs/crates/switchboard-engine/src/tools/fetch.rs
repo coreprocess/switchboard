@@ -8,7 +8,7 @@ use super::{ToolResult, refused};
 use crate::{
     calls::CallEnd,
     transcript::cut_middle,
-    workspace::{Workspace, shell_word},
+    workspace::{Desk, shell_word},
 };
 
 const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -20,7 +20,7 @@ pub(super) struct FetchInput {
     url: String,
 }
 
-pub(super) async fn web_fetch(workspace: &Workspace, input: FetchInput) -> ToolResult {
+pub(super) async fn web_fetch(desk: &Desk, input: FetchInput) -> ToolResult {
     let url = Url::parse(input.url.trim())
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
@@ -29,10 +29,10 @@ pub(super) async fn web_fetch(workspace: &Workspace, input: FetchInput) -> ToolR
     let script = format!(
         "curl --silent --show-error --location --max-redirs 5 --max-time 40 --max-filesize {MAX_PAGE_BYTES} \
          --compressed --proto '=http,https' --user-agent 'Mozilla/5.0 (compatible; switchboard)' --output {file} \
-         --write-out '%{{http_code}}\\n%{{content_type}}\\n%{{url_effective}}' -- {}",
+         --write-out '%{{http_code}}\\n%{{content_type}}\\n%{{url_effective}}' -- {} || {{ code=$?; rm -f {file}; exit $code; }}",
         shell_word(url.as_str())
     );
-    let output = workspace.exec(&script).await?;
+    let output = desk.exec(&script).await?;
     if output.exit_code != 0 {
         return Err(refused(format!(
             "The page could not be loaded: {}",
@@ -42,9 +42,13 @@ pub(super) async fn web_fetch(workspace: &Workspace, input: FetchInput) -> ToolR
     let mut lines = output.stdout.lines();
     let mut next = || lines.next().unwrap_or_default().to_owned();
     let (status, media_type, address) = (next(), next(), next());
-    let content = workspace.read_file(&file, MAX_PAGE_BYTES).await?;
-    let text = if is_text(&media_type) {
-        workspace.exec(&format!("rm -f {file}")).await?;
+    let content = desk.read_file(&file, MAX_PAGE_BYTES).await;
+    let is_text = is_text(&media_type);
+    if is_text || content.is_err() {
+        desk.exec(&format!("rm -f {file}")).await?;
+    }
+    let content = content?;
+    let text = if is_text {
         let page = as_text(&media_type, &content);
         cut_middle(page.trim(), MAX_TEXT_BYTES)
     } else {

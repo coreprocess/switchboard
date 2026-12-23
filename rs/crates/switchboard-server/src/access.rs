@@ -7,10 +7,11 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{extract::FromRequestParts, http::request::Parts};
 use switchboard_core::{
     Error,
-    session::Session,
+    agent::Agent,
+    crew::Crew,
     space::{InSpace, Person, Right, Rights},
 };
-use switchboard_db::sessions::Visible;
+use switchboard_db::agents::Visible;
 
 use crate::{
     AppState,
@@ -22,8 +23,36 @@ use crate::{
 pub const CONFIGURE: &[Right] = &[Right::Configure];
 /// Reading what agents remember.
 pub const READ: &[Right] = &[Right::ReadAll, Right::Configure];
+/// Starting agents, and working with those one started.
+pub const START: &[Right] = &[Right::Run, Right::Configure];
+/// Writing to agents, one's own or those of others, and so naming files in a message.
+pub const WRITE: &[Right] = &[Right::Run, Right::ContinueAll, Right::Configure];
 /// Any right at all (`continue_all` comes with `read_all`).
 pub const MEMBER: &[Right] = &[Right::Run, Right::ReadAll, Right::Configure];
+
+/// What a person starts: it is theirs, and so are the agents that were started below it.
+pub trait Started: InSpace {
+    /// How "not found" names it.
+    const WHAT: &'static str;
+
+    fn started_by(&self) -> Option<&Person>;
+}
+
+impl Started for Agent {
+    const WHAT: &'static str = "the agent";
+
+    fn started_by(&self) -> Option<&Person> {
+        self.started_by.as_ref()
+    }
+}
+
+impl Started for Crew {
+    const WHAT: &'static str = "the crew";
+
+    fn started_by(&self) -> Option<&Person> {
+        self.started_by.as_ref()
+    }
+}
 
 pub struct Access {
     pub identity: Identity,
@@ -146,72 +175,72 @@ impl Access {
         ))
     }
 
-    fn is_own(&self, session: &Session) -> bool {
-        session.created_by_id() == Some(self.identity.id.as_str())
+    /// Whether the person started it and may still start agents there.
+    fn is_own(&self, thing: &impl Started) -> bool {
+        let held = self.rights_in(thing.space_id());
+        START.iter().any(|&right| held.has(right))
+            && thing
+                .started_by()
+                .is_some_and(|person| person.id == self.identity.id)
     }
 
-    /// Everyone reads the sessions they started where they may run agents; `read_all` opens the others.
-    pub fn can_read(&self, session: &Session) -> bool {
-        let held = self.rights_in(&session.space_id);
-        held.read_all || (held.run && self.is_own(session))
+    /// The crew or agent, for who may read it: one's own, and with `read_all` every one.
+    pub fn readable<T: Started>(&self, found: Option<T>) -> ApiResult<T> {
+        self.own_or(found, Right::ReadAll, "reading it")
     }
 
-    /// The same for writing: messages, interruptions, decisions about tool calls, archiving.
-    pub fn can_continue(&self, session: &Session) -> bool {
-        let held = self.rights_in(&session.space_id);
-        held.continue_all || (held.run && self.is_own(session))
+    /// The same for writing: messages, stopping, clicks, decisions about tool calls, ending loops.
+    pub fn writable<T: Started>(&self, found: Option<T>) -> ApiResult<T> {
+        self.own_or(found, Right::ContinueAll, "working with it")
     }
 
-    /// The session, for who may read it.
-    pub fn readable(&self, found: Option<Session>) -> ApiResult<Session> {
-        self.session(found, Self::can_read, "reading this session")
+    /// The same for deleting.
+    pub fn deletable<T: Started>(&self, found: Option<T>) -> ApiResult<T> {
+        self.own_or(found, Right::Configure, "deleting it")
     }
 
-    /// The session, for who may write to it.
-    pub fn continuable(&self, found: Option<Session>) -> ApiResult<Session> {
-        self.session(found, Self::can_continue, "working with this session")
-    }
-
-    fn session(
-        &self,
-        found: Option<Session>,
-        may: fn(&Self, &Session) -> bool,
-        doing: &str,
-    ) -> ApiResult<Session> {
-        const WHAT: &str = "the session";
-        let session = found.ok_or_else(|| Error::not_found(WHAT))?;
-        if may(self, &session) {
-            return Ok(session);
+    fn own_or<T: Started>(&self, found: Option<T>, right: Right, doing: &str) -> ApiResult<T> {
+        let thing = found.ok_or_else(|| Error::not_found(T::WHAT))?;
+        if self.is_own(&thing) || self.has(thing.space_id(), right) {
+            return Ok(thing);
         }
-        if self.rights_in(&session.space_id).any() {
+        if self.rights_in(thing.space_id()).any() {
             return Err(refused(doing));
         }
-        Err(Error::not_found(WHAT).into())
+        Err(Error::not_found(T::WHAT).into())
     }
 
-    /// The sessions a list may show; `None` shows all.
-    pub fn visible_sessions(&self) -> Option<Visible> {
+    /// The agents a list may show; `None` shows all.
+    pub fn visible(&self) -> Option<Visible> {
         if self.is_admin() {
             return None;
         }
-        let spaces_with = |right| {
-            let held = self.rights.iter().filter(|(_, held)| held.has(right));
+        let spaces_with = |rights: &[Right]| {
+            let held = self
+                .rights
+                .iter()
+                .filter(|(_, held)| rights.iter().any(|&right| held.has(right)));
             held.map(|(space_id, _)| space_id.clone()).collect()
         };
         Some(Visible {
             person_id: self.identity.id.clone(),
-            read_all: spaces_with(Right::ReadAll),
-            run: spaces_with(Right::Run),
+            read_all: spaces_with(&[Right::ReadAll]),
+            run: spaces_with(START),
         })
+    }
+
+    /// An agent as the person may see it: how it is set up is for those who configure its workspace.
+    pub fn shown(&self, agent: Agent) -> Agent {
+        if self.has(&agent.space_id, Right::Configure) {
+            return agent;
+        }
+        agent.summary()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use serde_json::json;
-    use switchboard_core::session::CREATED_BY_ID;
 
     use super::*;
 
@@ -228,107 +257,112 @@ mod tests {
         }
     }
 
-    fn session(space_id: &str, started_by: Option<&str>) -> Session {
-        let metadata: BTreeMap<String, String> = started_by
-            .map(|id| (CREATED_BY_ID.to_owned(), id.to_owned()))
-            .into_iter()
-            .collect();
-        serde_json::from_value(json!({
-            "id": "sesn_1", "space_id": space_id, "title": null, "status": "idle",
-            "agent": {"name": "a", "model": {"id": "m"}}, "environment_id": "env_1",
-            "environment": {"packages": {}, "networking": {"type": "unrestricted"}},
-            "vault_ids": [], "resources": [], "metadata": metadata,
-            "usage": {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
-                      "output_tokens": 0, "list_cost_usd": 0},
-            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-        }))
-        .expect("a session")
+    fn agent(space_id: &str, started_by: Option<&str>) -> Option<Agent> {
+        let started_by = started_by.map(|id| json!({"id": id, "name": id}));
+        let agent = serde_json::from_value(json!({
+            "id": "agent_1", "space_id": space_id, "crew_id": "crew_1", "name": "a", "task": "t",
+            "source": {"type": "own"}, "deviations": {"model": "m"}, "revision": 1,
+            "sandbox_of": "agent_1", "status": "sleeping",
+            "is_stopped": false, "waiting_approvals": 0, "running_calls": 0, "loops": 0, "channels": [], "started_by": started_by,
+            "created_at": "2026-01-01T00:00:00Z", "last_active_at": "2026-01-01T00:00:00Z",
+        }));
+        Some(agent.expect("an agent"))
     }
 
-    const RUN: Rights = Rights {
-        run: true,
+    const NOTHING: Rights = Rights {
+        run: false,
         read_all: false,
         continue_all: false,
         configure: false,
     };
+    const RUN: Rights = Rights {
+        run: true,
+        ..NOTHING
+    };
 
-    #[test]
-    fn people_work_with_their_own_sessions_only() {
-        let ada = person(Role::User, RUN);
-        let own = session(OPS, Some("ada"));
-        let foreign = session(OPS, Some("bob"));
-        let of_teams = session(OPS, None);
-        assert!(ada.can_read(&own) && ada.can_continue(&own));
-        for other in [&foreign, &of_teams] {
-            assert!(!ada.can_read(other) && !ada.can_continue(other));
-        }
-        // one's own session in a workspace one may not run agents in any more
-        assert!(!ada.can_read(&session("space_other", Some("ada"))));
+    fn kind<T>(result: ApiResult<T>) -> Option<ErrorKind> {
+        result.err().map(|error| error.kind())
     }
 
     #[test]
-    fn reading_all_is_not_writing() {
-        let reader = person(
-            Role::User,
-            Rights {
-                read_all: true,
-                ..Rights::default()
-            },
-        );
-        let foreign = session(OPS, Some("bob"));
-        assert!(reader.can_read(&foreign) && !reader.can_continue(&foreign));
-        let colleague = person(
-            Role::User,
-            Rights {
-                read_all: true,
-                continue_all: true,
-                ..Rights::default()
-            },
-        );
-        assert!(colleague.can_continue(&foreign) && colleague.can_continue(&session(OPS, None)));
+    fn people_work_with_what_they_started() {
+        let ada = person(Role::User, RUN);
+        let all = [Access::readable, Access::writable, Access::deletable];
+        for may in all {
+            assert_eq!(kind(may(&ada, agent(OPS, Some("ada")))), None);
+            for other in [Some("bob"), None] {
+                let refused = kind(may(&ada, agent(OPS, other)));
+                assert_eq!(refused, Some(ErrorKind::PermissionError));
+            }
+            // one's own agent in a workspace one may not start agents in any more
+            let lost = kind(may(&ada, agent("space_other", Some("ada"))));
+            assert_eq!(lost, Some(ErrorKind::NotFoundError));
+            assert_eq!(kind(may(&ada, None)), Some(ErrorKind::NotFoundError));
+        }
+    }
+
+    #[test]
+    fn each_right_opens_one_thing_of_others() {
+        let theirs = || agent(OPS, Some("bob"));
+        let may = |rights| {
+            let ada = person(Role::User, rights);
+            [
+                ada.readable(theirs()).is_ok(),
+                ada.writable(theirs()).is_ok(),
+                ada.deletable(theirs()).is_ok(),
+            ]
+        };
+        let reader = Rights {
+            read_all: true,
+            ..NOTHING
+        };
+        assert_eq!(may(reader), [true, false, false]);
+        let colleague = Rights {
+            continue_all: true,
+            ..reader
+        };
+        assert_eq!(may(colleague), [true, true, false]);
+        let configurer = Rights {
+            configure: true,
+            ..NOTHING
+        };
+        assert_eq!(may(configurer), [false, false, true]);
     }
 
     #[test]
     fn a_foreign_workspace_does_not_exist() {
         let ada = person(Role::User, RUN);
-        let kind = |result: ApiResult<()>| result.expect_err("refused").kind();
-        let configure = [Right::Configure];
+        let configure = |space| ada.require(space, CONFIGURE, "the skill", "changing skills");
+        assert_eq!(kind(configure(OPS)), Some(ErrorKind::PermissionError));
         assert_eq!(
-            kind(ada.require(OPS, &configure, "the agent", "changing agents")),
-            ErrorKind::PermissionError
+            kind(configure("space_other")),
+            Some(ErrorKind::NotFoundError)
         );
-        assert_eq!(
-            kind(ada.require("space_other", &configure, "the agent", "changing agents")),
-            ErrorKind::NotFoundError
-        );
-        assert!(
-            ada.require(OPS, &[Right::Run], "the deployment", "starting sessions")
-                .is_ok()
-        );
-        let foreign = ada.readable(Some(session("space_other", Some("bob"))));
-        assert_eq!(
-            foreign.expect_err("refused").kind(),
-            ErrorKind::NotFoundError
-        );
-        let hidden = ada.readable(Some(session(OPS, Some("bob"))));
-        assert_eq!(
-            hidden.expect_err("refused").kind(),
-            ErrorKind::PermissionError
-        );
+        assert!(ada.require(OPS, START, "the workspace", "starting").is_ok());
     }
 
     #[test]
     fn admins_need_no_membership() {
-        let admin = person(Role::Admin, Rights::default());
-        assert!(admin.can_continue(&session("space_other", Some("bob"))));
-        assert!(admin.visible_sessions().is_none());
-        assert!(admin.has_anywhere(&[Right::Configure]));
+        let admin = person(Role::Admin, NOTHING);
+        assert!(admin.writable(agent("space_other", Some("bob"))).is_ok());
+        assert!(admin.visible().is_none());
+        assert!(admin.has_anywhere(CONFIGURE));
         let ada = person(Role::User, RUN);
-        let visible = ada.visible_sessions().expect("a limit");
+        let visible = ada.visible().expect("a limit");
         assert_eq!(
             (visible.run, visible.read_all),
             (vec![OPS.to_owned()], vec![])
         );
-        assert!(!ada.has_anywhere(&[Right::Configure]));
+        assert!(!ada.has_anywhere(CONFIGURE));
+    }
+
+    #[test]
+    fn a_setup_is_shown_to_who_may_change_it() {
+        let shown = |rights| {
+            let agent = agent(OPS, None).expect("an agent");
+            person(Role::User, rights).shown(agent).deviations
+        };
+        assert_eq!(shown(RUN), Default::default());
+        assert_ne!(shown(Rights::ALL), Default::default());
     }
 }

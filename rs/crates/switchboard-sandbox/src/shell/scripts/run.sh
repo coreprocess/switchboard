@@ -3,17 +3,40 @@
 _switchboard_dir=$1 _switchboard_session=$2
 set --
 
-_switchboard_save() {
-  export -p >"$_switchboard_session/env.new"
-  printf '%s' "$PWD" >"$_switchboard_session/cwd"
+# Commands of one session may overlap. They are numbered in the order they began, and one never replaces the state of a
+# later one, whichever ends first.
+_switchboard_number=$(
+  exec 9>"$_switchboard_session/lock" && /usr/bin/flock 9
+  number=0
+  [ -e "$_switchboard_session/number" ] && number=$(<"$_switchboard_session/number")
+  echo $((number + 1)) >"$_switchboard_session/number.new"
+  /bin/mv "$_switchboard_session/number.new" "$_switchboard_session/number"
+  echo $((number + 1))
+)
+
+# The state is one file, so that nobody reads the variables of one command with the directory of another: a line with the
+# number and the working directory, then the variables. A subshell, in which the command's own options and traps end.
+_switchboard_save() (
+  set +euxC
+  exec 9>"$_switchboard_session/lock" && /usr/bin/flock 9
+  _switchboard_saved=0
+  [ -e "$_switchboard_session/env" ] && read -r _switchboard_line <"$_switchboard_session/env" &&
+    _switchboard_saved=${_switchboard_line%% *}
+  [ "$_switchboard_saved" -gt "$_switchboard_number" ] && return
+  {
+    printf '%s %q\n' "$_switchboard_number" "$PWD"
+    export -p
+  } >"$_switchboard_session/env.new"
   /bin/mv "$_switchboard_session/env.new" "$_switchboard_session/env"
-}
+)
 
 if [ -e "$_switchboard_session/env" ]; then
-  _switchboard_cwd=$(<"$_switchboard_session/cwd")
+  _switchboard_state=$(<"$_switchboard_session/env")
+  _switchboard_line=${_switchboard_state%%$'\n'*}
+  eval "_switchboard_cwd=${_switchboard_line#* }"
   cd -- "$_switchboard_cwd" 2>/dev/null
   _switchboard_status=$?
-  . "$_switchboard_session/env" 2>/dev/null
+  eval "${_switchboard_state#*$'\n'}" 2>/dev/null
   if [ "$_switchboard_status" -ne 0 ]; then
     cd /workspace
     echo "[the working directory $_switchboard_cwd no longer exists; now in /workspace]"

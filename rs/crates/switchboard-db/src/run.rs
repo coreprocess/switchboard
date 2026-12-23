@@ -1,213 +1,111 @@
-//! Running sessions: the lease, and the steps of a turn. Every step checks in its own transaction that this pod
+//! Running crews: the lease, and the steps of each agent. Every step checks in its own transaction that this pod
 //! still holds the lease, so a pod that lost it can write nothing any more.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
-    Error, Result,
-    content::{ContentBlock, Message},
-    event::{EventBody, StopReason},
+    Error, Result, Timestamp,
+    agent::{AgentStatus, Block},
+    content::Message,
+    event::{Event, EventBody, ShownCall},
     id::{Kind, new_id},
-    session::{SessionAgent, Usage},
+    memory::MemoryActor,
+    message::{FileRef, NewMessage, Sender},
+    usage::Usage,
+};
+use time::OffsetDateTime;
+
+use crate::{
+    Db,
+    agents::{Locked, hold_crew, lock, lock_all, no_agent},
+    calls::{self, CallStatus, Outcome, Start, ToolCall},
+    commit,
+    events::{EventLog, EventRow},
+    files::{insert_file, refer},
+    json_text,
+    memories::{self, Expected, Written},
+    messages::{set_working, tell},
 };
 
-use crate::{Db, events::EventLog, files::put_shared};
-
-/// One agent's conversation inside a session.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Thread {
+/// An agent as the pod that runs it sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worker {
     pub id: String,
-    /// The call that started it; absent for the main thread.
-    pub tool_call_id: Option<String>,
-    pub agent: SessionAgent,
-    pub status: ThreadStatus,
+    pub space_id: String,
+    pub crew_id: String,
+    pub caller_id: Option<String>,
+    pub name: String,
+    /// The agent whose sandbox it works in.
+    pub sandbox_of: String,
+    pub status: AgentStatus,
+    /// Someone wants it halted.
+    pub stop_requested: bool,
     pub epoch: i32,
     pub context_tokens: i64,
-}
-
-impl Thread {
-    /// How events name the thread: the main thread stays unnamed.
-    pub fn event_id(&self) -> Option<&str> {
-        self.tool_call_id.is_some().then_some(self.id.as_str())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadStatus {
-    Running,
-    Idle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallKind {
-    /// A built-in tool that works in the sandbox.
-    Toolset,
-    Mcp,
-    /// Answered by whoever uses the session.
-    Custom,
-    /// Subagents and the advisor.
-    Platform,
-}
-
-impl CallKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Toolset => "toolset",
-            Self::Mcp => "mcp",
-            Self::Custom => "custom",
-            Self::Platform => "platform",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallStatus {
-    Pending,
-    NeedsConfirmation,
-    NeedsResult,
-    Running,
-    Done,
-}
-
-impl CallStatus {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::NeedsConfirmation => "needs_confirmation",
-            Self::NeedsResult => "needs_result",
-            Self::Running => "running",
-            Self::Done => "done",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolCall {
-    /// Also the ID of the event that shows the call.
-    pub id: String,
-    pub thread_id: String,
-    pub provider_call_id: String,
-    pub kind: CallKind,
-    pub mcp_server_name: Option<String>,
-    pub name: String,
-    pub input: serde_json::Value,
-    pub status: CallStatus,
-    pub result: Vec<ContentBlock>,
-    pub is_error: bool,
+    /// The number of its latest event.
+    pub last_seq: i64,
 }
 
 #[derive(FromRow)]
-struct ThreadRow {
+struct WorkerRow {
     id: String,
-    tool_call_id: Option<String>,
-    agent: Json<SessionAgent>,
+    space_id: String,
+    crew_id: String,
+    caller_id: Option<String>,
+    name: String,
+    sandbox_of: String,
     status: String,
+    stop_requested: bool,
     epoch: i32,
     context_tokens: i64,
+    last_seq: i64,
 }
 
-impl From<ThreadRow> for Thread {
-    fn from(row: ThreadRow) -> Self {
-        Self {
-            id: row.id,
-            tool_call_id: row.tool_call_id,
-            agent: row.agent.0,
-            status: if row.status == "running" {
-                ThreadStatus::Running
-            } else {
-                ThreadStatus::Idle
-            },
-            epoch: row.epoch,
-            context_tokens: row.context_tokens,
-        }
-    }
-}
-
-#[derive(FromRow)]
-struct CallRow {
-    id: String,
-    thread_id: String,
-    provider_call_id: String,
-    kind: String,
-    mcp_server_name: Option<String>,
-    name: String,
-    input: serde_json::Value,
-    status: String,
-    result: Option<Json<Vec<ContentBlock>>>,
-    is_error: bool,
-}
-
-impl TryFrom<CallRow> for ToolCall {
-    type Error = Error;
-
-    fn try_from(row: CallRow) -> Result<Self> {
-        let kind = match row.kind.as_str() {
-            "toolset" => CallKind::Toolset,
-            "mcp" => CallKind::Mcp,
-            "custom" => CallKind::Custom,
-            "platform" => CallKind::Platform,
-            other => {
-                return Err(Error::internal(format!(
-                    "unknown kind of tool call '{other}'"
-                )));
-            }
-        };
-        let status = match row.status.as_str() {
-            "pending" => CallStatus::Pending,
-            "needs_confirmation" => CallStatus::NeedsConfirmation,
-            "needs_result" => CallStatus::NeedsResult,
-            "running" => CallStatus::Running,
-            "done" => CallStatus::Done,
-            other => {
-                return Err(Error::internal(format!(
-                    "unknown status of tool call '{other}'"
-                )));
-            }
-        };
-        Ok(Self {
-            id: row.id,
-            thread_id: row.thread_id,
-            provider_call_id: row.provider_call_id,
-            kind,
-            mcp_server_name: row.mcp_server_name,
-            name: row.name,
-            input: row.input,
-            status,
-            result: row.result.map(|result| result.0).unwrap_or_default(),
-            is_error: row.is_error,
-        })
-    }
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// The model has nothing more to do.
+    Done,
+    Blocked {
+        block: Block,
+        /// The agent's latest event when the work that failed began. What had come until then does not let the agent
+        /// go on: with it the work failed.
+        seen_seq: i64,
+    },
 }
 
 /// What happens after a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum After {
-    /// Something arrived meanwhile: the session keeps running.
+    /// Something arrived meanwhile: the agent goes on.
     GoOn,
-    /// The session is idle and the lease released.
-    Idle,
+    /// It sleeps or is blocked.
+    Rest,
 }
 
+/// Agents that have something to do: a turn, a halt, or calls to carry out.
+const BUSY: &str = "select a.id from agents a where a.crew_id = $1 and (a.status = 'working' or a.stop_requested
+    or exists (select 1 from tool_calls t where t.agent_id = a.id and t.status in ('pending', 'running')))";
+
 impl Db {
-    /// Running sessions nobody runs: new ones, and those of pods that died.
-    pub async fn orphaned_sessions(&self) -> Result<Vec<String>> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "select id from sessions where status = 'running' and (lease_until is null or lease_until < now())
-             order by updated_at limit 200",
+    /// Crews with work that nobody runs: new ones, and those of pods that died.
+    pub async fn orphaned_crews(&self) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "select id from crews where active and (lease_until is null or lease_until < now())
+             order by lease_until nulls first, created_at limit 200",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(Error::internal)?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        .map_err(Error::internal)
     }
 
-    /// Takes the lease of a running session if nobody holds it.
-    pub async fn claim_session(&self, id: &str, owner: &str, lease: Duration) -> Result<bool> {
+    /// Takes the lease of a crew with work if nobody holds it.
+    pub async fn claim_crew(&self, id: &str, owner: &str, lease: Duration) -> Result<bool> {
         let done = sqlx::query(
-            "update sessions set lease_owner = $2, lease_until = now() + $3 * interval '1 second'
-             where id = $1 and status = 'running' and (lease_until is null or lease_until < now())",
+            "update crews set lease_owner = $2, lease_until = now() + $3 * interval '1 second'
+             where id = $1 and active and (lease_until is null or lease_until < now())",
         )
         .bind(id)
         .bind(owner)
@@ -218,10 +116,10 @@ impl Db {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Extends the lease; `false` when the session belongs to someone else (or is gone).
-    pub async fn renew_session(&self, id: &str, owner: &str, lease: Duration) -> Result<bool> {
+    /// Extends the lease; `false` when the crew belongs to someone else (or is gone).
+    pub async fn renew_crew(&self, id: &str, owner: &str, lease: Duration) -> Result<bool> {
         let done = sqlx::query(
-            "update sessions set lease_until = now() + $3 * interval '1 second' where id = $1 and lease_owner = $2",
+            "update crews set lease_until = now() + $3 * interval '1 second' where id = $1 and lease_owner = $2",
         )
         .bind(id)
         .bind(owner)
@@ -232,233 +130,514 @@ impl Db {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Gives a session back while it is still running, so another pod takes it over at once.
-    pub async fn release_session(&self, id: &str, owner: &str) -> Result<()> {
-        sqlx::query("update sessions set lease_owner = null, lease_until = null where id = $1 and lease_owner = $2")
-            .bind(id)
-            .bind(owner)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::internal)?;
+    /// Gives a crew back while it still has work, so another pod takes it over at once.
+    pub async fn release_crew(&self, id: &str, owner: &str) -> Result<()> {
+        sqlx::query(
+            "update crews set lease_owner = null, lease_until = null where id = $1 and lease_owner = $2",
+        )
+        .bind(id)
+        .bind(owner)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
         Ok(())
     }
 
-    pub async fn is_interrupted(&self, session_id: &str) -> Result<bool> {
-        let (interrupted,): (bool,) = sqlx::query_as(
-            "select exists (select 1 from events
-             where session_id = $1 and processed_at is null and type = 'user.interrupt')",
+    /// Gives the lease back if nobody of the crew has anything to do; `false` when somebody has.
+    pub async fn rest_crew(&self, id: &str, owner: &str) -> Result<bool> {
+        let mut tx = self.begin().await?;
+        hold_crew(&mut tx, id, owner).await?;
+        // a statement of its own: it sees what those committed whom the lock waited for
+        let query = format!("select exists ({BUSY})");
+        let busy: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+        if busy {
+            return Ok(false);
+        }
+        sqlx::query(
+            "update crews set active = false, lease_owner = null, lease_until = null where id = $1",
         )
-        .bind(session_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::internal)?;
+        commit(tx).await?;
+        Ok(true)
+    }
+
+    /// The agents of the crew that have something to do.
+    pub async fn busy_agents(&self, crew_id: &str) -> Result<Vec<String>> {
+        let query = format!("{BUSY} order by a.created_at, a.id");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(crew_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::internal)
+    }
+
+    /// Agents that are blocked for a reason that ends without anyone writing to them; `crew_id` asks for one crew.
+    pub async fn blocked_for_now(&self, crew_id: Option<&str>) -> Result<Vec<String>> {
+        let rows: Vec<(String, Json<Block>)> = sqlx::query_as(
+            "select id, blocked from agents
+             where status = 'blocked' and not is_stopped and ($1::text is null or crew_id = $1)
+             order by last_active_at",
+        )
+        .bind(crew_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, block)| block.0.kind.ends_by_itself())
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Lets an agent go on whose block ended by itself; the caller has checked that. Another block may have come since:
+    /// one that needs a message stays.
+    pub async fn unblock(&self, agent_id: &str) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let agent = lock(&mut tx, agent_id).await?;
+        if agent.is_blocked_for_now() && !agent.is_stopped {
+            let mut log = EventLog::of(&agent);
+            set_working(&mut tx, &mut log, &agent).await?;
+            log.close(&mut tx).await?;
+        }
+        commit(tx).await
+    }
+
+    pub async fn worker(&self, agent_id: &str) -> Result<Option<Worker>> {
+        let row: Option<WorkerRow> = sqlx::query_as(
+            "select id, space_id, crew_id, caller_id, name, sandbox_of, status, stop_requested, epoch, context_tokens,
+                    last_seq
+             from agents where id = $1",
+        )
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        row.map(|row| {
+            let status = AgentStatus::parse(&row.status)
+                .ok_or_else(|| Error::internal(format!("unknown status '{}'", row.status)))?;
+            Ok(Worker {
+                id: row.id,
+                space_id: row.space_id,
+                crew_id: row.crew_id,
+                caller_id: row.caller_id,
+                name: row.name,
+                sandbox_of: row.sandbox_of,
+                status,
+                stop_requested: row.stop_requested,
+                epoch: row.epoch,
+                context_tokens: row.context_tokens,
+                last_seq: row.last_seq,
+            })
+        })
+        .transpose()
+    }
+
+    /// Whether the agent's model has not seen everything: a message, or the late result of a call.
+    pub async fn has_news(&self, agent_id: &str) -> Result<bool> {
+        let mut connection = self.pool.acquire().await.map_err(Error::internal)?;
+        has_news(&mut connection, agent_id, 0).await
+    }
+
+    /// Whether other agents than this one work, or have calls that run, in the sandbox of `owner_id`.
+    pub async fn is_sandbox_busy(&self, owner_id: &str, besides: &str) -> Result<bool> {
+        sqlx::query_scalar(
+            "select exists (select 1 from agents a where a.sandbox_of = $1 and a.id <> $2
+                 and (a.status = 'working' or exists (select 1 from tool_calls t where t.agent_id = a.id
+                      and t.kind = 'built_in' and t.status in ('pending', 'running'))))",
+        )
+        .bind(owner_id)
+        .bind(besides)
         .fetch_one(&self.pool)
         .await
-        .map_err(Error::internal)?;
-        Ok(interrupted)
+        .map_err(Error::internal)
     }
 
-    pub async fn threads(&self, session_id: &str) -> Result<Vec<Thread>> {
-        let rows: Vec<ThreadRow> = sqlx::query_as(
-            "select id, tool_call_id, agent, status, epoch, context_tokens from threads
-             where session_id = $1 order by created_at, id",
+    /// What the agent's model sees.
+    pub async fn transcript(&self, agent_id: &str) -> Result<Vec<Message>> {
+        let rows: Vec<Json<Message>> = sqlx::query_scalar(
+            "select t.message from transcript t join agents a on a.id = t.agent_id and a.epoch = t.epoch
+             where t.agent_id = $1 order by t.position",
         )
-        .bind(session_id)
+        .bind(agent_id)
         .fetch_all(&self.pool)
         .await
         .map_err(Error::internal)?;
-        Ok(rows.into_iter().map(Thread::from).collect())
-    }
-
-    /// What the thread's model sees.
-    pub async fn transcript(&self, thread_id: &str) -> Result<Vec<Message>> {
-        let rows: Vec<(Json<Message>,)> = sqlx::query_as(
-            "select t.message from transcript t join threads h on h.id = t.thread_id and h.epoch = t.epoch
-             where t.thread_id = $1 order by t.position",
-        )
-        .bind(thread_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::internal)?;
-        Ok(rows.into_iter().map(|(message,)| message.0).collect())
+        Ok(rows.into_iter().map(|message| message.0).collect())
     }
 
     /// What `Step::set_prefix` kept.
-    pub async fn prefix<T: DeserializeOwned>(&self, thread_id: &str) -> Result<Option<T>> {
-        let (prefix,): (Option<String>,) =
-            sqlx::query_as("select prefix::text from threads where id = $1")
-                .bind(thread_id)
-                .fetch_one(&self.pool)
+    pub async fn prefix<T: DeserializeOwned>(&self, agent_id: &str) -> Result<Option<T>> {
+        let prefix: Option<Option<String>> =
+            sqlx::query_scalar("select prefix::text from agents where id = $1")
+                .bind(agent_id)
+                .fetch_optional(&self.pool)
                 .await
                 .map_err(Error::internal)?;
         prefix
+            .ok_or_else(no_agent)?
             .map(|text| serde_json::from_str(&text).map_err(Error::internal))
             .transpose()
     }
 
-    /// Calls whose results are not part of the thread's transcript yet, in the model's order.
-    pub async fn open_calls(&self, thread_id: &str) -> Result<Vec<ToolCall>> {
-        let rows: Vec<CallRow> = sqlx::query_as(
-            "select id, thread_id, provider_call_id, kind, mcp_server_name, name, input, status, result, is_error
-             from tool_calls where thread_id = $1 and not delivered order by position",
-        )
-        .bind(thread_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::internal)?;
-        rows.into_iter().map(ToolCall::try_from).collect()
-    }
-
-    /// Begins a step of a session this pod runs. `Conflict` when the lease is lost.
-    pub async fn step(&self, session_id: &str, owner: &str) -> Result<Step> {
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        let row: Option<(i64,)> = sqlx::query_as(
-            "select last_seq from sessions where id = $1 and lease_owner = $2 for update",
-        )
-        .bind(session_id)
-        .bind(owner)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(Error::internal)?;
-        let (last_seq,) = row.ok_or_else(|| Error::conflict("another pod runs the session now"))?;
+    /// Begins a step of an agent whose crew this pod runs. `Conflict` when the lease is lost, `NotFound` when the
+    /// agent is gone.
+    pub async fn step(&self, agent_id: &str, owner: &str) -> Result<Step> {
+        let mut tx = self.begin().await?;
+        let agent = lock(&mut tx, agent_id).await?;
+        hold_crew(&mut tx, &agent.crew_id, owner).await?;
         Ok(Step {
+            log: EventLog::of(&agent),
             tx,
-            log: EventLog::new(session_id.to_owned(), last_seq),
-            session_id: session_id.to_owned(),
+            agent,
         })
     }
+
+    /// Ends the agent's turn, unless there is more to do already. A subagent that is done with everything hands what
+    /// it said to those above it that asked.
+    pub async fn end_turn(&self, agent_id: &str, owner: &str, end: &TurnEnd) -> Result<After> {
+        let (mut tx, locked) = self.lock_with_askers(agent_id).await?;
+        let agent = locked.iter().find(|agent| agent.id == agent_id);
+        let agent = agent.ok_or_else(no_agent)?;
+        hold_crew(&mut tx, &agent.crew_id, owner).await?;
+        let (block, seen_seq) = match end {
+            TurnEnd::Done => (None, 0),
+            TurnEnd::Blocked { block, seen_seq } => (Some(block), *seen_seq),
+        };
+        // news cannot help against a block that has to end first
+        let can_go_on = block.is_none_or(|block| !block.kind.ends_by_itself());
+        if agent.stop_requested || (can_go_on && has_news(&mut tx, agent_id, seen_seq).await?) {
+            return Ok(After::GoOn);
+        }
+        let mut log = EventLog::of(agent);
+        let body = match block {
+            None => EventBody::Sleeping { stopped: false },
+            Some(block) => EventBody::Blocked {
+                block: block.clone(),
+            },
+        };
+        log.append(&mut tx, &body).await?;
+        log.close(&mut tx).await?;
+        let answers =
+            !agent.answers_to.is_empty() && block.is_none() && is_done(&mut tx, agent).await?;
+        sqlx::query(
+            "update agents set status = $2, blocked = $3, last_active_at = now(),
+                    answers_to = case when $4 then '{}' else answers_to end
+             where id = $1",
+        )
+        .bind(agent_id)
+        .bind(if block.is_some() {
+            AgentStatus::Blocked.as_str()
+        } else {
+            AgentStatus::Sleeping.as_str()
+        })
+        .bind(block.map(Json))
+        .bind(answers)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::internal)?;
+        let message = match block {
+            Some(block) if !agent.answers_to.is_empty() => Some(blocked_message(agent, block)),
+            None if answers => Some(answer(agent, said_last(&mut tx, agent_id).await?)),
+            _ => None,
+        };
+        if let Some(message) = message {
+            for asker in locked.iter().filter(|other| other.id != agent.id) {
+                let mut log = EventLog::of(asker);
+                tell(&mut tx, &mut log, asker, &message).await?;
+                log.close(&mut tx).await?;
+            }
+        }
+        commit(tx).await?;
+        Ok(After::Rest)
+    }
+
+    /// Locks the agent and those that wait for its answer.
+    async fn lock_with_askers(
+        &self,
+        agent_id: &str,
+    ) -> Result<(sqlx::PgTransaction<'static>, Vec<Locked>)> {
+        loop {
+            let mut tx = self.begin().await?;
+            let askers: Option<Vec<String>> =
+                sqlx::query_scalar("select answers_to from agents where id = $1")
+                    .bind(agent_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(Error::internal)?;
+            let mut ids: BTreeSet<String> = askers.ok_or_else(no_agent)?.into_iter().collect();
+            ids.insert(agent_id.to_owned());
+            let locked = lock_all(&mut tx, &ids).await?;
+            // someone may have asked while the locks were waited for: once more, to keep their order
+            let is_complete = locked
+                .iter()
+                .filter(|agent| agent.id == agent_id)
+                .all(|agent| agent.answers_to.iter().all(|id| ids.contains(id)));
+            if is_complete {
+                return Ok((tx, locked));
+            }
+        }
+    }
 }
 
-/// Bound as text: sqlx sends other values as jsonb, which loses the order of keys.
-fn json_text<T: Serialize>(value: &T) -> Result<String> {
-    serde_json::to_string(value).map_err(Error::internal)
+/// What those who asked are told when the agent cannot go on.
+fn blocked_message(agent: &Locked, block: &Block) -> NewMessage {
+    NewMessage::text(
+        Sender::Switchboard {
+            notice: "subagent-blocked".to_owned(),
+        },
+        format!(
+            "Your subagent '{}' ({}) cannot go on: {}",
+            agent.name, agent.id, block.reason
+        ),
+    )
 }
 
-/// Changes of one step; nothing happens until `commit`.
+/// What those who asked get when the agent is done.
+fn answer(agent: &Locked, text: Option<String>) -> NewMessage {
+    match text {
+        Some(text) => NewMessage::text(
+            Sender::Agent {
+                agent_id: agent.id.clone(),
+                name: agent.name.clone(),
+            },
+            text,
+        ),
+        None => NewMessage::text(
+            Sender::Switchboard {
+                notice: "subagent-done".to_owned(),
+            },
+            format!(
+                "Your subagent '{}' ({}) is done and said nothing.",
+                agent.name, agent.id
+            ),
+        ),
+    }
+}
+
+/// The last thing the agent said since it read its latest message.
+async fn said_last(connection: &mut sqlx::PgConnection, agent_id: &str) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        "select body->>'text' from events
+         where agent_id = $1 and type = 'agent.text' and created_at > coalesce(
+             (select max(read_at) from events where agent_id = $1 and type = 'message.received'), '-infinity')
+         order by seq desc limit 1",
+    )
+    .bind(agent_id)
+    .fetch_optional(connection)
+    .await
+    .map_err(Error::internal)
+}
+
+/// Whether the agent waits for nothing any more: neither for a call nor for an answer of an agent below it. One that
+/// is blocked answers nobody for now.
+async fn is_done(connection: &mut sqlx::PgConnection, agent: &Locked) -> Result<bool> {
+    sqlx::query_scalar(
+        "select not exists (select 1 from tool_calls where agent_id = $1 and status <> 'done')
+            and not exists (select 1 from agents where crew_id = $2 and $1 = any(answers_to) and status <> 'blocked')",
+    )
+    .bind(&agent.id)
+    .bind(&agent.crew_id)
+    .fetch_one(connection)
+    .await
+    .map_err(Error::internal)
+}
+
+/// Whether something came after the event `seen_seq` that the agent's model does not know.
+async fn has_news(
+    connection: &mut sqlx::PgConnection,
+    agent_id: &str,
+    seen_seq: i64,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select 1 from events
+                        where agent_id = $1 and read_at is null and type = 'message.received' and seq > $2)
+             or exists (select 1 from tool_calls t
+                        where t.agent_id = $1 and t.answered and not t.delivered and t.status = 'done'
+                          and exists (select 1 from events e
+                                      where e.agent_id = $1 and e.seq > $2 and e.type = 'call.finished'
+                                        and e.body->>'call_id' = t.id))",
+    )
+    .bind(agent_id)
+    .bind(seen_seq)
+    .fetch_one(connection)
+    .await
+    .map_err(Error::internal)
+}
+
+/// Changes of one step of an agent; nothing happens until `commit`.
 pub struct Step {
     tx: sqlx::PgTransaction<'static>,
     log: EventLog,
-    session_id: String,
+    agent: Locked,
 }
 
 impl Step {
-    pub async fn event(&mut self, thread: &Thread, body: &EventBody) -> Result<String> {
-        let id = new_id(Kind::Event);
-        self.log
-            .append(&mut self.tx, &id, thread.event_id(), body, true)
-            .await?;
-        Ok(id)
+    pub async fn event(&mut self, body: &EventBody) -> Result<String> {
+        self.log.append(&mut self.tx, body).await
     }
 
     /// Records a call and shows it as an event with the same ID.
-    pub async fn new_call(
-        &mut self,
-        thread: &Thread,
-        call: &ToolCall,
-        body: &EventBody,
-    ) -> Result<()> {
+    pub async fn new_call(&mut self, call: &ToolCall) -> Result<()> {
         sqlx::query(
-            "insert into tool_calls (id, session_id, thread_id, provider_call_id, kind, mcp_server_name, name,
-                                     input, status)
+            "insert into tool_calls (id, agent_id, provider_call_id, kind, mcp_server, mcp_server_url, name, input, status)
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(&call.id)
-        .bind(&self.session_id)
-        .bind(&thread.id)
+        .bind(&self.agent.id)
         .bind(&call.provider_call_id)
         .bind(call.kind.as_str())
-        .bind(&call.mcp_server_name)
+        .bind(&call.mcp_server)
+        .bind(&call.mcp_server_url)
         .bind(&call.name)
         .bind(&call.input)
         .bind(call.status.as_str())
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
-        self.log
-            .append(&mut self.tx, &call.id, thread.event_id(), body, true)
-            .await
+        let body = EventBody::CallStarted {
+            call: ShownCall {
+                name: call.name.clone(),
+                mcp_server: call.mcp_server.clone(),
+                input: call.input.clone(),
+                needs_approval: call.status == CallStatus::NeedsApproval,
+            },
+        };
+        self.log.append_as(&mut self.tx, &call.id, &body).await
     }
 
-    /// Marks a call as started. Whoever finds it in this state later knows that it may have had effects.
-    pub async fn start_call(&mut self, call_id: &str) -> Result<()> {
-        sqlx::query(
-            "update tool_calls set status = 'running' where id = $1 and status = 'pending'",
+    /// Marks a call as started. With `asks` a person has to have allowed it; otherwise it waits for one from now on.
+    pub async fn start_call(&mut self, call_id: &str, asks: bool) -> Result<Start> {
+        if self.agent.stop_requested || self.agent.is_stopped {
+            // `halt` ends it
+            return Ok(Start::Not);
+        }
+        let started: Option<(bool, bool)> = sqlx::query_as(
+            "update tool_calls set status = case when $3 and not allowed then 'needs_approval' else 'running' end
+             where id = $1 and agent_id = $2 and status = 'pending' returning status = 'running', answered",
         )
         .bind(call_id)
-        .execute(&mut *self.tx)
+        .bind(&self.agent.id)
+        .bind(asks)
+        .fetch_optional(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
-        Ok(())
-    }
-
-    /// Stores the result of a call and shows it as an event.
-    pub async fn finish_call(
-        &mut self,
-        thread: &Thread,
-        call: &ToolCall,
-        content: Vec<ContentBlock>,
-        is_error: bool,
-    ) -> Result<()> {
-        let done = sqlx::query(
-            "update tool_calls set status = 'done', result = $2, is_error = $3, finished_at = now()
-             where id = $1 and status <> 'done'",
-        )
-        .bind(&call.id)
-        .bind(Json(&content))
-        .bind(is_error)
-        .execute(&mut *self.tx)
-        .await
-        .map_err(Error::internal)?;
-        if done.rows_affected() == 0 {
-            return Ok(());
+        match started {
+            None => Ok(Start::Not),
+            Some((true, _)) => Ok(Start::Runs),
+            Some((false, is_put_off)) => {
+                let call_id = call_id.to_owned();
+                self.event(&EventBody::CallApprovalNeeded { call_id })
+                    .await?;
+                Ok(Start::NeedsApproval { is_put_off })
+            }
         }
-        let body = match call.kind {
-            CallKind::Mcp => EventBody::AgentMcpToolResult {
-                mcp_tool_use_id: call.id.clone(),
-                content,
-                is_error,
-            },
-            CallKind::Toolset | CallKind::Platform => EventBody::AgentToolResult {
-                tool_use_id: call.id.clone(),
-                content,
-                is_error,
-            },
-            // whoever answers a custom tool sends the result as an event of its own
-            CallKind::Custom => return Ok(()),
-        };
-        self.event(thread, &body).await?;
-        Ok(())
     }
 
-    /// Stores a file of the sandbox for the people the session works for, and shows it as an event.
-    pub async fn share_file(&mut self, thread: &Thread, name: &str, content: &[u8]) -> Result<()> {
-        let file_id = put_shared(&mut self.tx, &self.session_id, name, content).await?;
-        let body = EventBody::AgentFile {
-            file_id,
-            name: name.to_owned(),
-            size_bytes: i64::try_from(content.len()).map_err(Error::internal)?,
-        };
-        self.event(thread, &body).await?;
-        Ok(())
-    }
-
-    /// The results of the thread's calls are part of its transcript now.
-    pub async fn deliver_results(&mut self, thread: &Thread) -> Result<()> {
+    /// Ends a call that did not begin because the agent does not want it any more; `false` when it has a result
+    /// already, which then reaches the model as ever.
+    pub async fn withdraw_call(&mut self, call_id: &str, text: &str) -> Result<bool> {
+        if !self.finish_call(call_id, Outcome::error(text)).await? {
+            return Ok(false);
+        }
+        // the model knows it already; an answer the call is still owed carries the text
         sqlx::query(
-            "update tool_calls set delivered = true where thread_id = $1 and status = 'done' and not delivered",
+            "update tool_calls set delivered = true where id = $1 and agent_id = $2 and answered",
         )
-        .bind(&thread.id)
+        .bind(call_id)
+        .bind(&self.agent.id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(Error::internal)?;
+        Ok(true)
+    }
+
+    /// Tells the agent something that nobody wrote to it.
+    pub async fn tell(&mut self, message: &NewMessage) -> Result<()> {
+        tell(&mut self.tx, &mut self.log, &self.agent, message).await
+    }
+
+    /// Stores the result of a call and shows it as an event; `false` when it has one already. An agent that sleeps
+    /// because it did not wait for the call goes on.
+    pub async fn finish_call(&mut self, call_id: &str, outcome: Outcome) -> Result<bool> {
+        calls::finish(&mut self.tx, &mut self.log, &self.agent, call_id, outcome).await
+    }
+
+    /// The model gets an answer to the call: its result, or (`is_result` = false) only that it goes on.
+    pub async fn answer_call(&mut self, call_id: &str, is_result: bool) -> Result<()> {
+        sqlx::query(
+            "update tool_calls set answered = true, delivered = $3 where id = $1 and agent_id = $2",
+        )
+        .bind(call_id)
+        .bind(&self.agent.id)
+        .bind(is_result)
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
         Ok(())
     }
 
-    pub async fn append_message(&mut self, thread: &Thread, message: &Message) -> Result<()> {
-        sqlx::query(
-            "insert into transcript (thread_id, epoch, position, message)
-             select $1, $2, coalesce(max(position) + 1, 0), $3::json from transcript
-             where thread_id = $1 and epoch = $2",
+    /// See `Db::open_calls`. Nobody changes them until the step ends.
+    pub async fn open_calls(&mut self) -> Result<Vec<ToolCall>> {
+        calls::open(&mut self.tx, &self.agent.id).await
+    }
+
+    /// Takes the results of the calls the model did not wait for.
+    pub async fn take_late_results(&mut self) -> Result<Vec<ToolCall>> {
+        let query = format!(
+            "with taken as (
+                 update tool_calls set delivered = true
+                 where agent_id = $1 and answered and not delivered and status = 'done'
+                 returning {}, position)
+             select {} from taken order by position",
+            calls::COLUMNS,
+            calls::COLUMNS
+        );
+        let rows: Vec<calls::Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(&self.agent.id)
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(Error::internal)?;
+        rows.into_iter().map(ToolCall::try_from).collect()
+    }
+
+    /// Takes the messages the agent has not read, oldest first.
+    pub async fn take_messages(&mut self) -> Result<Vec<Event>> {
+        let rows: Vec<EventRow> = sqlx::query_as(
+            "with taken as (
+                 update events set read_at = $2
+                 where agent_id = $1 and read_at is null and type = 'message.received'
+                 returning id, agent_id, seq, body, created_at, read_at)
+             select * from taken order by seq",
         )
-        .bind(&thread.id)
-        .bind(thread.epoch)
+        .bind(&self.agent.id)
+        // the clock of the other events: `said_last` compares them
+        .bind(OffsetDateTime::from(Timestamp::now()))
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(Error::internal)?;
+        if !rows.is_empty() {
+            self.log.touch();
+        }
+        Ok(rows.into_iter().map(Event::from).collect())
+    }
+
+    pub async fn append_message(&mut self, message: &Message) -> Result<()> {
+        sqlx::query(
+            "insert into transcript (agent_id, epoch, position, message)
+             select a.id, a.epoch,
+                    (select coalesce(max(t.position) + 1, 0) from transcript t
+                     where t.agent_id = a.id and t.epoch = a.epoch),
+                    $2::json
+             from agents a where a.id = $1",
+        )
+        .bind(&self.agent.id)
         .bind(json_text(message)?)
         .execute(&mut *self.tx)
         .await
@@ -466,36 +645,25 @@ impl Step {
         Ok(())
     }
 
-    /// Replaces what the thread's model sees; the earlier messages stay stored.
-    pub async fn restart_transcript(
-        &mut self,
-        thread: &mut Thread,
-        messages: &[Message],
-    ) -> Result<()> {
-        thread.epoch += 1;
-        thread.context_tokens = 0;
+    /// Replaces what the agent's model sees; the earlier messages stay stored.
+    pub async fn restart_transcript(&mut self, messages: &[Message]) -> Result<()> {
         sqlx::query(
-            "update threads set epoch = $2, context_tokens = 0, prefix = null where id = $1",
+            "update agents set epoch = epoch + 1, context_tokens = 0, prefix = null where id = $1",
         )
-        .bind(&thread.id)
-        .bind(thread.epoch)
+        .bind(&self.agent.id)
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
         for message in messages {
-            self.append_message(thread, message).await?;
+            self.append_message(message).await?;
         }
         Ok(())
     }
 
-    /// Keeps what precedes the thread's messages in every request, until the transcript starts anew.
-    pub async fn set_prefix<T: Serialize + Sync>(
-        &mut self,
-        thread: &Thread,
-        prefix: &T,
-    ) -> Result<()> {
-        sqlx::query("update threads set prefix = $2::json where id = $1")
-            .bind(&thread.id)
+    /// Keeps what precedes the agent's messages in every request, until the transcript starts anew.
+    pub async fn set_prefix<T: Serialize + Sync>(&mut self, prefix: &T) -> Result<()> {
+        sqlx::query("update agents set prefix = $2::json where id = $1")
+            .bind(&self.agent.id)
             .bind(json_text(prefix)?)
             .execute(&mut *self.tx)
             .await
@@ -503,68 +671,27 @@ impl Step {
         Ok(())
     }
 
-    /// Creates the thread of a subagent with its first message.
-    pub async fn new_thread(
-        &mut self,
-        call_id: &str,
-        agent: &SessionAgent,
-        message: &Message,
-    ) -> Result<Thread> {
-        let thread = Thread {
-            id: new_id(Kind::Thread),
-            tool_call_id: Some(call_id.to_owned()),
-            agent: agent.clone(),
-            status: ThreadStatus::Running,
-            epoch: 0,
-            context_tokens: 0,
-        };
-        sqlx::query(
-            "insert into threads (id, session_id, tool_call_id, agent, status) values ($1, $2, $3, $4, 'running')",
-        )
-        .bind(&thread.id)
-        .bind(&self.session_id)
-        .bind(call_id)
-        .bind(Json(agent))
-        .execute(&mut *self.tx)
-        .await
-        .map_err(Error::internal)?;
-        let body = EventBody::ThreadCreated {
-            agent_name: agent.name.clone(),
-            tool_use_id: call_id.to_owned(),
-        };
-        self.event(&thread, &body).await?;
-        self.append_message(&thread, message).await?;
-        Ok(thread)
-    }
-
-    pub async fn set_thread_status(
-        &mut self,
-        thread: &mut Thread,
-        status: ThreadStatus,
-    ) -> Result<()> {
-        thread.status = status;
-        sqlx::query("update threads set status = $2 where id = $1")
-            .bind(&thread.id)
-            .bind(match status {
-                ThreadStatus::Running => "running",
-                ThreadStatus::Idle => "idle",
-            })
+    /// Remembers how large the agent's conversation is.
+    pub async fn set_context_tokens(&mut self, tokens: i64) -> Result<()> {
+        sqlx::query("update agents set context_tokens = $2 where id = $1")
+            .bind(&self.agent.id)
+            .bind(tokens)
             .execute(&mut *self.tx)
             .await
             .map_err(Error::internal)?;
         Ok(())
     }
 
-    /// Adds the usage of one model request to the session.
-    pub async fn add_usage(&mut self, usage: &Usage) -> Result<()> {
+    /// Books what one model request used on the crew.
+    pub async fn book(&mut self, model: &str, usage: &Usage) -> Result<()> {
         sqlx::query(
-            "update sessions set input_tokens = input_tokens + $2,
-                    cache_read_input_tokens = cache_read_input_tokens + $3,
-                    cache_creation_input_tokens = cache_creation_input_tokens + $4,
-                    output_tokens = output_tokens + $5, list_cost_micros = list_cost_micros + $6
-             where id = $1",
+            "insert into model_requests (crew_id, agent_id, model, input_tokens, cache_read_input_tokens,
+                                         cache_creation_input_tokens, output_tokens, list_cost_micros)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
-        .bind(&self.session_id)
+        .bind(&self.agent.crew_id)
+        .bind(&self.agent.id)
+        .bind(model)
         .bind(usage.input_tokens)
         .bind(usage.cache_read_input_tokens)
         .bind(usage.cache_creation_input_tokens)
@@ -576,118 +703,141 @@ impl Step {
         Ok(())
     }
 
-    /// Remembers how large the thread's conversation is.
-    pub async fn set_context_tokens(&mut self, thread: &mut Thread, tokens: i64) -> Result<()> {
-        thread.context_tokens = tokens;
-        sqlx::query("update threads set context_tokens = $2 where id = $1")
-            .bind(&thread.id)
-            .bind(tokens)
+    /// Places a card in the agent's conversation and returns its ID.
+    pub async fn put_card(&mut self, content: &serde_json::Value) -> Result<String> {
+        let id = new_id(Kind::Card);
+        sqlx::query("insert into cards (id, agent_id, content) values ($1, $2, $3::json)")
+            .bind(&id)
+            .bind(&self.agent.id)
+            .bind(json_text(content)?)
             .execute(&mut *self.tx)
             .await
             .map_err(Error::internal)?;
+        self.show_card(&id, content, 1).await?;
+        Ok(id)
+    }
+
+    /// Changes a card of the agent; it takes a click again.
+    pub async fn update_card(&mut self, id: &str, content: &serde_json::Value) -> Result<()> {
+        let version: Option<i32> = sqlx::query_scalar(
+            "update cards set content = $3::json, version = version + 1, answered_by = null
+             where id = $1 and agent_id = $2 returning version",
+        )
+        .bind(id)
+        .bind(&self.agent.id)
+        .bind(json_text(content)?)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(Error::internal)?;
+        let version = version.ok_or_else(|| Error::not_found("the card"))?;
+        self.show_card(id, content, version).await
+    }
+
+    async fn show_card(
+        &mut self,
+        id: &str,
+        content: &serde_json::Value,
+        version: i32,
+    ) -> Result<()> {
+        let body = EventBody::AgentCard {
+            card_id: id.to_owned(),
+            content: content.clone(),
+            version,
+        };
+        self.event(&body).await?;
         Ok(())
     }
 
-    /// Takes the messages that wait for the session, oldest first.
-    pub async fn take_messages(&mut self) -> Result<Vec<ContentBlock>> {
-        let rows: Vec<(Json<EventBody>,)> = sqlx::query_as(
-            "with taken as (
-                 update events set processed_at = now()
-                 where session_id = $1 and processed_at is null and type = 'user.message' returning seq, body)
-             select body from taken order by seq",
+    /// Writes a file of a memory store in the agent's name if it still is what the agent believes.
+    pub async fn write_memory(
+        &mut self,
+        store_id: &str,
+        path: &str,
+        content: &str,
+        expected: Expected<'_>,
+    ) -> Result<Written> {
+        let actor = self.as_memory_actor();
+        memories::write(&mut self.tx, store_id, path, content, expected, &actor).await
+    }
+
+    /// The same for deleting one.
+    pub async fn delete_memory(
+        &mut self,
+        store_id: &str,
+        path: &str,
+        expected: Expected<'_>,
+    ) -> Result<Written> {
+        let actor = self.as_memory_actor();
+        memories::delete(&mut self.tx, store_id, path, expected, &actor).await
+    }
+
+    fn as_memory_actor(&self) -> MemoryActor {
+        MemoryActor::Agent {
+            agent_id: self.agent.id.clone(),
+            name: self.agent.name.clone(),
+        }
+    }
+
+    /// Offers a file of the sandbox to the readers of the conversation.
+    pub async fn offer_file(
+        &mut self,
+        name: &str,
+        media_type: &str,
+        content: &[u8],
+    ) -> Result<FileRef> {
+        let file = insert_file(&mut *self.tx, name, media_type, content, None).await?;
+        refer(
+            &mut self.tx,
+            &self.agent.id,
+            std::slice::from_ref(&file.id),
+            false,
         )
-        .bind(&self.session_id)
+        .await?;
+        self.event(&EventBody::AgentFile { file: file.clone() })
+            .await?;
+        Ok(file)
+    }
+
+    /// Takes files that came with a call's result: the agent gets them into its sandbox.
+    pub async fn take_files(&mut self, file_ids: &[String]) -> Result<Vec<FileRef>> {
+        refer(&mut self.tx, &self.agent.id, file_ids, true).await
+    }
+
+    /// Carries out that someone stopped the agent: its open calls end, and it sleeps unless it got a message since.
+    pub async fn halt(&mut self) -> Result<()> {
+        let open: Vec<(String, String)> = sqlx::query_as(
+            "select id, status from tool_calls where agent_id = $1 and status <> 'done' order by position",
+        )
+        .bind(&self.agent.id)
         .fetch_all(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(body,)| match body.0 {
-                EventBody::UserMessage { content } => Some(content),
-                _ => None,
-            })
-            .flatten()
-            .collect())
-    }
-
-    /// Marks interrupts as carried out.
-    pub async fn take_interrupts(&mut self) -> Result<()> {
-        sqlx::query(
-            "update events set processed_at = now()
-             where session_id = $1 and processed_at is null and type = 'user.interrupt'",
-        )
-        .bind(&self.session_id)
-        .execute(&mut *self.tx)
-        .await
-        .map_err(Error::internal)?;
-        Ok(())
-    }
-
-    /// Ends the turn. The session goes idle, unless there is more to do already: a message it can take, or an answer
-    /// to one of the calls it wanted to wait for.
-    pub async fn end_turn(mut self, main: &Thread, stop: StopReason) -> Result<After> {
-        if let StopReason::RequiresAction { event_ids } = &stop
-            && self.can_go_on(event_ids).await?
-        {
-            return Ok(After::GoOn);
-        }
-        self.take_interrupts().await?;
-        self.event(
-            main,
-            &EventBody::StatusIdle {
-                stop_reason: stop.clone(),
-            },
-        )
-        .await?;
-        let takes_more = matches!(stop, StopReason::EndTurn | StopReason::Refusal { .. });
-        if takes_more && self.has_messages().await? {
-            self.event(main, &EventBody::StatusRunning {}).await?;
-            self.commit().await?;
-            return Ok(After::GoOn);
+        for (id, status) in open {
+            let text = if status == CallStatus::Running.as_str() {
+                "The call was stopped while it ran; it may have had effects."
+            } else {
+                "The call was stopped before it began."
+            };
+            self.finish_call(&id, Outcome::error(text)).await?;
         }
         sqlx::query(
-            "update sessions set status = 'idle', stop_reason = $2, lease_owner = null, lease_until = null
+            "update agents set stop_requested = false, last_active_at = now(),
+                    status = case when is_stopped then 'sleeping' else status end,
+                    blocked = case when is_stopped then null else blocked end
              where id = $1",
         )
-        .bind(&self.session_id)
-        .bind(Json(&stop))
+        .bind(&self.agent.id)
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;
-        self.commit().await?;
-        Ok(After::Idle)
-    }
-
-    /// Whether one of these calls was answered, or an interrupt arrived, since the pod last looked.
-    async fn can_go_on(&mut self, call_ids: &[String]) -> Result<bool> {
-        let (go_on,): (bool,) = sqlx::query_as(
-            "select exists (select 1 from tool_calls
-                            where id = any($2) and status not in ('needs_result', 'needs_confirmation'))
-                 or exists (select 1 from events
-                            where session_id = $1 and processed_at is null and type = 'user.interrupt')",
-        )
-        .bind(&self.session_id)
-        .bind(call_ids)
-        .fetch_one(&mut *self.tx)
-        .await
-        .map_err(Error::internal)?;
-        Ok(go_on)
-    }
-
-    async fn has_messages(&mut self) -> Result<bool> {
-        let (waiting,): (bool,) = sqlx::query_as(
-            "select exists (select 1 from events
-             where session_id = $1 and processed_at is null and type = 'user.message')",
-        )
-        .bind(&self.session_id)
-        .fetch_one(&mut *self.tx)
-        .await
-        .map_err(Error::internal)?;
-        Ok(waiting)
+        if self.agent.is_stopped {
+            self.event(&EventBody::Sleeping { stopped: true }).await?;
+        }
+        Ok(())
     }
 
     pub async fn commit(mut self) -> Result<()> {
         self.log.close(&mut self.tx).await?;
-        self.tx.commit().await.map_err(Error::internal)
+        commit(self.tx).await
     }
 }

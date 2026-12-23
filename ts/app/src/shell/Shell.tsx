@@ -16,13 +16,12 @@ import {
     BoxRegular,
     BrainCircuitRegular,
     BuildingMultipleRegular,
-    ChatMultipleRegular,
     DatabaseRegular,
-    KeyMultipleRegular,
     LightbulbRegular,
     NavigationRegular,
+    NumberSymbolRegular,
+    PersonStarRegular,
     PlugConnectedRegular,
-    RocketRegular,
     SignOutRegular,
 } from '@fluentui/react-icons';
 import { useQuery } from '@tanstack/react-query';
@@ -30,6 +29,7 @@ import { type ReactElement, Suspense, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { spacesQuery } from '../queries.ts';
 import { usePerson } from '../signin/SignInContext.ts';
+import { withSpace } from '../spaces/chosenSpace.ts';
 import { type Right, useSpaces } from '../spaces/SpaceContext.ts';
 import { SpaceProvider } from '../spaces/SpaceProvider.tsx';
 import { Loaded } from '../ui/Loaded.tsx';
@@ -122,16 +122,17 @@ type Area = { to: string; label: string; icon: ReactElement };
 type SpaceArea = Area & { needs?: Right[] };
 
 const SPACE_AREAS: SpaceArea[] = [
-    { to: '/sessions', label: 'Sessions', icon: <ChatMultipleRegular /> },
-    { to: '/agents', label: 'Agents', icon: <BotRegular />, needs: ['configure'] },
-    { to: '/deployments', label: 'Deployments', icon: <RocketRegular /> },
+    { to: '/agents', label: 'Agents', icon: <BotRegular /> },
+    { to: '/professions', label: 'Professions', icon: <PersonStarRegular /> },
     { to: '/environments', label: 'Environments', icon: <BoxRegular />, needs: ['configure'] },
-    { to: '/vaults', label: 'Vaults', icon: <KeyMultipleRegular />, needs: ['configure'] },
-    { to: '/memory', label: 'Memory', icon: <DatabaseRegular />, needs: ['read_all', 'configure'] },
     { to: '/skills', label: 'Skills', icon: <LightbulbRegular />, needs: ['configure'] },
+    { to: '/memory', label: 'Memory', icon: <DatabaseRegular />, needs: ['read_all', 'configure'] },
 ];
 const MODELS: Area = { to: '/models', label: 'Models', icon: <BrainCircuitRegular /> };
-const WORKSPACES: Area = { to: '/workspaces', label: 'Workspaces', icon: <BuildingMultipleRegular /> };
+const FOR_ADMINS: Area[] = [
+    { to: '/channels', label: 'Channels', icon: <NumberSymbolRegular /> },
+    { to: '/workspaces', label: 'Workspaces', icon: <BuildingMultipleRegular /> },
+];
 
 /** The areas the person has a use for. */
 function useAreas(): Area[] {
@@ -140,7 +141,10 @@ function useAreas(): Area[] {
     const ofSpace = SPACE_AREAS.filter(
         ({ needs }) => current !== undefined && (needs?.some((right) => current.rights[right]) ?? true)
     );
-    return [...ofSpace, MODELS, ...(identity.role === 'admin' ? [WORKSPACES] : [])];
+    const isAdmin = identity.role === 'admin';
+    // the models matter to whoever chooses them for others
+    const canConfigure = current?.rights.configure === true;
+    return [...ofSpace, ...(isAdmin || canConfigure ? [MODELS] : []), ...(isAdmin ? FOR_ADMINS : [])];
 }
 
 /** Says which workspace the pages show, and lets people with several choose. */
@@ -153,11 +157,12 @@ function SpaceChoice({ onNavigate }: { onNavigate?: () => void }) {
         return null;
     }
     const choose = (id: string) => {
-        select(id);
-        // a page of one thing belongs to the workspace that was left; its list has the same things of the new one
-        const [, area, thing] = pathname.split('/');
-        if (thing !== undefined && SPACE_AREAS.some(({ to }) => to === `/${area}`)) {
-            navigate(`/${area}`);
+        const area = SPACE_AREAS.find(({ to }) => pathname === to || pathname.startsWith(`${to}/`));
+        if (area === undefined) {
+            select(id);
+        } else {
+            // a page of one thing, and what a list was narrowed down to, belong to the workspace that is left
+            navigate(area.to, { state: withSpace(id), replace: pathname === area.to });
         }
         onNavigate?.();
     };

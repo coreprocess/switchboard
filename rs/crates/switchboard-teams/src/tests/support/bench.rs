@@ -1,372 +1,421 @@
-//! Pods that share one database, one in-memory platform and one set of in-memory sessions.
+//! Pods over one database with the chat platform in memory. Agents do what a test says.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use serde_json::{Map, Value};
-use time::OffsetDateTime;
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use switchboard_core::{
+    Error, Result,
+    agent::{Agent, Block, BlockKind, SandboxChoice, Source},
+    event::EventBody,
+    id::{Kind, new_id},
+    message::{CardAction, FileRef, NewMessage, Sender},
+    service::{EventQuery, IntegrationCall, NewLead, SandboxFiles, ToolOutput},
+    setup::Deviations,
+};
+use switchboard_db::{Db, agents::NewSubagent, run::TurnEnd, testing::TestDb};
 
 use super::{
-    AGENT, CHANNEL, CONVERSATION_DEPLOYMENT, FAST, JOB_DEPLOYMENT, MovedClock, TEAM, TENANT,
-    channel, config,
-    database::TestDatabase,
-    eventually, init_log, jane,
-    sessions::FakeSessions,
-    world::{Outage, Post, World},
+    CHANNEL, FAST, MovedClock, address, agents::Agents, config, init_log, jane, team, world::World,
 };
 use crate::{
     attachments::IncomingAttachment,
-    cards::{CardClick, ClickAnswer},
-    conversations::PersonMessage,
-    platform::{ChannelPlatform, PlatformError},
-    store::{Store, bindings::Binding, conversations::Conversation, jobs::Job},
-    switchboard::{Parts, Switchboard, Timing},
-    text::Person,
+    store::{Store, channels::ChannelEntry, threads::ThreadKey},
+    switchboard::{Parts, Switchboard},
+    tests::support::world::Post,
+    threads::{Delivered, PersonMessage},
 };
 
-pub struct Options<'a> {
-    pub pods: usize,
-    /// Whether the background work runs; without it, tests do single steps.
-    pub running: bool,
-    pub env: &'a [(&'a str, &'a str)],
-    pub timing: Timing,
-}
+const ENGINE: &str = "engine";
 
-impl Default for Options<'_> {
-    fn default() -> Self {
-        Self {
-            pods: 1,
-            running: true,
-            env: &[],
-            timing: FAST,
-        }
-    }
+pub struct Pod {
+    pub sb: Arc<Switchboard>,
+    pub agents: Arc<Agents>,
 }
 
 pub struct Bench {
     pub world: Arc<World>,
-    pub sessions: Arc<FakeSessions>,
-    pub pods: Vec<Arc<Switchboard>>,
     pub clock: MovedClock,
-    _database: TestDatabase,
+    pub pods: Vec<Pod>,
+    pub db: Db,
+    pub sandbox: Sandbox,
+    profession_id: String,
+    space_id: String,
+    _test: TestDb,
 }
 
-/// One bound channel (`ops`), a deployment for conversations and one for jobs.
-pub async fn bench(options: Options<'_>) -> Bench {
-    init_log();
-    let database = TestDatabase::new().await;
-    let clock = MovedClock::default();
-    let world_clock = clock.clone();
-    let world = Arc::new(World::new(move || world_clock.now()));
-    let sessions = FakeSessions::new();
-    add_deployments(&sessions);
-    let config = Arc::new(config(options.env));
-    let pods: Vec<Arc<Switchboard>> = (0..options.pods)
-        .map(|index| {
-            let platform: Arc<dyn ChannelPlatform> = Arc::clone(&world) as _;
-            let mut parts = Parts::new(
-                Arc::clone(&config),
-                Store::new(database.pool.clone()),
-                Arc::clone(&sessions) as _,
-                platform,
-            );
-            parts.clock = clock.as_clock();
-            parts.timing = options.timing;
-            parts.pod_id = format!("pod-{index}");
-            Switchboard::new(parts)
-        })
-        .collect();
-    let bench = Bench {
-        world,
-        sessions,
-        pods,
-        clock,
-        _database: database,
+/// The files an agent finds.
+#[derive(Default)]
+pub struct Sandbox(pub HashMap<String, Vec<u8>>);
+
+#[async_trait]
+impl SandboxFiles for Sandbox {
+    async fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        let found = self.0.get(path);
+        let found = found.ok_or_else(|| Error::not_found("the file"))?;
+        if found.len() > limit {
+            return Err(Error::invalid("the file is too large"));
+        }
+        Ok(found.clone())
+    }
+}
+
+/// What an agent got.
+#[derive(Debug, Clone)]
+pub struct Received {
+    pub header: String,
+    pub from: Sender,
+    pub text: String,
+    pub files: Vec<FileRef>,
+    pub card: Option<CardAction>,
+}
+
+/// Workspace, environment and profession, enough for agents to exist.
+pub async fn profession(db: &Db, space_id: &str) -> String {
+    let spec = json!({"name": "ops", "networking": {"type": "limited"}});
+    let spec = serde_json::from_value(spec).expect("an environment");
+    let environment = db.create_environment(space_id, &spec).await;
+    let environment_id = environment.expect("an environment").id;
+    let spec = serde_json::from_value(json!({
+        "name": "Watcher", "environment_id": environment_id, "model": {"id": "sol", "effort": "high"},
+        "system": "Watch.",
+    }));
+    let spec = spec.expect("a profession");
+    let created = db.create_profession(space_id, &spec, &jane()).await;
+    created.expect("a profession").id
+}
+
+pub async fn lead(db: &Db, space_id: &str, profession_id: &str, name: &str) -> Agent {
+    let new = NewLead {
+        space_id: space_id.to_owned(),
+        name: Some(name.to_owned()),
+        source: Source::Profession {
+            profession_id: profession_id.to_owned(),
+        },
+        deviations: Deviations::default(),
+        budget: None,
+        started_by: Some(jane()),
+        message: NewMessage::text(Sender::Person { person: jane() }, "Look after it"),
     };
-    bench
-        .sb()
-        .store
-        .save_binding(&bench.binding())
-        .await
-        .expect("stored");
-    if options.running {
-        bench.pods.iter().for_each(|pod| pod.start());
-    }
-    bench
+    let lead = db.start_lead(&new).await.expect("an agent");
+    let claimed = db
+        .claim_crew(&lead.crew_id, ENGINE, Duration::from_secs(600))
+        .await;
+    assert!(claimed.expect("asked"));
+    rest(db, &lead.id).await;
+    lead
 }
 
-pub fn add_deployments(sessions: &FakeSessions) {
-    sessions.add_agent(AGENT, "Ops Agent", &[]);
-    sessions.add_deployment(
-        CONVERSATION_DEPLOYMENT,
-        "ops-conversation",
-        AGENT,
-        "This is a conversation in ops.",
-    );
-    sessions.add_deployment(
-        JOB_DEPLOYMENT,
-        "ops-hourly-check",
-        AGENT,
-        "Run the hourly check.",
-    );
+/// The agent reads what came and ends its turn.
+pub async fn rest(db: &Db, agent_id: &str) {
+    end_turn(db, agent_id, &TurnEnd::Done).await;
 }
 
-/// A person's post on its way to a pod.
-pub struct Said<'a> {
-    pub root_id: Option<&'a str>,
-    pub text: &'a str,
-    pub attachments: Vec<IncomingAttachment>,
-    pub from: Person,
+async fn end_turn(db: &Db, agent_id: &str, end: &TurnEnd) {
+    let mut step = db.step(agent_id, ENGINE).await.expect("a step");
+    step.take_messages().await.expect("messages");
+    step.commit().await.expect("committed");
+    db.end_turn(agent_id, ENGINE, end).await.expect("ended");
 }
 
-impl<'a> Said<'a> {
-    pub fn new(text: &'a str) -> Self {
-        Self {
-            root_id: None,
-            text,
-            attachments: Vec::new(),
-            from: jane(),
-        }
-    }
-
-    pub fn reply(root_id: &'a str, text: &'a str) -> Self {
-        Self {
-            root_id: Some(root_id),
-            ..Self::new(text)
-        }
-    }
+/// What the agent got from Teams, oldest first.
+pub async fn received(db: &Db, agent_id: &str) -> Vec<Received> {
+    let query = EventQuery {
+        limit: 500,
+        ..EventQuery::default()
+    };
+    let events = db.events(agent_id, &query).await.expect("events");
+    events
+        .into_iter()
+        .filter_map(|event| match event.body {
+            EventBody::MessageReceived {
+                from: from @ Sender::Integration { .. },
+                text,
+                files,
+                card,
+            } => Some(Received {
+                header: from.header(""),
+                from,
+                text,
+                files,
+                card,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Bench {
-    pub fn sb(&self) -> &Arc<Switchboard> {
-        &self.pods[0]
-    }
-
-    pub fn binding(&self) -> Binding {
-        let now = self.clock.now();
-        Binding {
-            team_id: TEAM.to_owned(),
-            channel_id: CHANNEL.to_owned(),
-            tenant_id: TENANT.to_owned(),
-            deployment_id: CONVERSATION_DEPLOYMENT.to_owned(),
-            team_name: Some("Dev Agents".to_owned()),
-            channel_name: "ops".to_owned(),
-            channel_note: None,
-            created_by: "test".to_owned(),
-            created_at: now,
-            updated_by: "test".to_owned(),
-            updated_at: now,
+    /// Pods that know the team's channels, without background work.
+    pub async fn new(pods: usize) -> Self {
+        init_log();
+        let test = TestDb::new().await;
+        let clock = MovedClock::default();
+        let world_clock = clock.clone();
+        let world = Arc::new(World::new(move || world_clock.now()));
+        let mut running = Vec::new();
+        for _ in 0..pods {
+            let db = Db::connect(&test.url, TestDb::cipher())
+                .await
+                .expect("a connection");
+            let agents = Arc::new(Agents::new(db.clone()));
+            let mut parts = Parts::new(
+                Arc::new(config(&[])),
+                Store::new(db.pool().clone()),
+                Arc::clone(&agents) as _,
+                Arc::clone(&world) as _,
+            );
+            parts.clock = clock.as_clock();
+            parts.timing = FAST;
+            let sb = Switchboard::new(parts);
+            running.push(Pod { sb, agents });
+        }
+        running[0].sb.heard_from(&team()).await.expect("heard");
+        let space_id = test.space().await;
+        Self {
+            profession_id: profession(&test.db, &space_id).await,
+            db: test.db.clone(),
+            world,
+            clock,
+            pods: running,
+            sandbox: Sandbox::default(),
+            space_id,
+            _test: test,
         }
     }
 
-    /// Gives the channel a job and returns it as stored.
-    pub async fn add_job(&self, cron: &str, enabled: bool) -> Job {
-        let job = Job {
-            job_id: "job_test".to_owned(),
-            team_id: TEAM.to_owned(),
-            channel_id: CHANNEL.to_owned(),
-            deployment_id: JOB_DEPLOYMENT.to_owned(),
-            cron: cron.to_owned(),
-            timezone: "Europe/Berlin".to_owned(),
-            enabled,
-            active_run: None,
-            updated_by: "test".to_owned(),
-            updated_at: self.clock.now(),
+    /// The same with their background work.
+    pub async fn running(pods: usize) -> Self {
+        let bench = Self::new(pods).await;
+        for pod in &bench.pods {
+            pod.sb.start();
+        }
+        bench
+    }
+
+    pub async fn stop(&self) {
+        for pod in &self.pods {
+            pod.sb.stop().await;
+        }
+    }
+
+    pub fn sb(&self) -> &Arc<Switchboard> {
+        &self.pods[0].sb
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.sb().store
+    }
+
+    pub async fn lead(&self, name: &str) -> Agent {
+        lead(&self.db, &self.space_id, &self.profession_id, name).await
+    }
+
+    /// An agent of the same crew.
+    pub async fn helper(&self, caller: &Agent, name: &str) -> Agent {
+        let new = NewSubagent {
+            name: Some(name.to_owned()),
+            source: Source::Caller,
+            deviations: Deviations::default(),
+            sandbox: SandboxChoice::Shared,
+            message: NewMessage::text(
+                Sender::Agent {
+                    agent_id: caller.id.clone(),
+                    name: caller.name.clone(),
+                },
+                "Help",
+            ),
         };
-        self.sb().store.save_job(&job).await.expect("stored");
-        self.job().await
+        let started = self.db.start_subagent(&caller.id, ENGINE, &new).await;
+        let (id, _) = started.expect("a subagent");
+        self.rest(&id).await;
+        self.rest(&caller.id).await;
+        self.agent(&id).await
     }
 
-    pub async fn job(&self) -> Job {
-        let job = self.sb().store.channel_job(CHANNEL).await.expect("read");
-        job.expect("the channel has a job")
+    pub async fn agent(&self, id: &str) -> Agent {
+        self.db.agent(id).await.expect("read").expect("an agent")
     }
 
-    /// A person's post in the channel as the platform keeps it.
-    pub fn person_post(&self, root_id: Option<&str>, text: &str, from: &Person) -> Post {
+    pub async fn rest(&self, agent_id: &str) {
+        rest(&self.db, agent_id).await;
+    }
+
+    pub async fn block(&self, agent_id: &str, kind: BlockKind, reason: &str) {
+        let block = Block {
+            kind,
+            reason: reason.to_owned(),
+        };
+        let end = TurnEnd::Blocked { block, seen_seq: 0 };
+        end_turn(&self.db, agent_id, &end).await;
+    }
+
+    pub async fn received(&self, agent_id: &str) -> Vec<Received> {
+        received(&self.db, agent_id).await
+    }
+
+    pub async fn channel(&self) -> ChannelEntry {
+        self.channel_named(CHANNEL).await
+    }
+
+    pub async fn channel_named(&self, teams_id: &str) -> ChannelEntry {
+        let found = self.store().channel_at(&address(teams_id)).await;
+        found.expect("read").expect("a channel")
+    }
+
+    /// A lead that has the ops channel, and has read so.
+    pub async fn assigned_lead(&self) -> Agent {
+        let lead = self.lead("Otto").await;
+        self.assign(Some(&lead)).await;
+        self.told(&lead, 1).await;
+        self.rest(&lead.id).await;
+        lead
+    }
+
+    pub async fn assign(&self, agent: Option<&Agent>) {
+        let channel = self.channel().await;
+        let agent_id = agent.map(|agent| agent.id.as_str());
+        self.sb()
+            .assign_channel(&channel.id, agent_id, &jane())
+            .await
+            .expect("assigned");
+    }
+
+    /// Waits until the agent has got so many messages from Teams.
+    pub async fn told(&self, agent: &Agent, count: usize) -> Received {
+        super::eventually(&format!("{count} messages"), async || {
+            self.received(&agent.id).await.len() >= count
+        })
+        .await;
+        self.received(&agent.id).await.swap_remove(count - 1)
+    }
+
+    /// A person's post in the ops channel; `root_id` for a reply. Returns the thread.
+    pub async fn write(&self, root_id: Option<&str>, text: &str) -> ThreadKey {
+        self.write_with(root_id, text, Vec::new()).await.0
+    }
+
+    pub async fn write_with(
+        &self,
+        root_id: Option<&str>,
+        text: &str,
+        attachments: Vec<IncomingAttachment>,
+    ) -> (ThreadKey, Delivered) {
+        let message = self.message(root_id, text, attachments).await;
+        let thread = message.thread.clone();
+        let delivered = self.sb().deliver(message).await;
+        (thread, delivered.expect("delivered"))
+    }
+
+    /// A person's post as it is given to `Switchboard::deliver`.
+    pub async fn message(
+        &self,
+        root_id: Option<&str>,
+        text: &str,
+        attachments: Vec<IncomingAttachment>,
+    ) -> PersonMessage {
+        let channel = self.channel().await;
+        let id = self.show(CHANNEL, root_id, text);
+        PersonMessage {
+            thread: ThreadKey::new(&channel.id, root_id.unwrap_or(&id)),
+            channel,
+            from: jane(),
+            at: self.clock.now(),
+            text: text.to_owned(),
+            attachments,
+            activity: format!("message {id}"),
+            message_id: id,
+        }
+    }
+
+    /// A person's post Switchboard does not hear of; returns its ID.
+    pub fn show(&self, teams_id: &str, root_id: Option<&str>, text: &str) -> String {
         let id = self.world.new_id();
-        Post {
-            channel_id: CHANNEL.to_owned(),
+        self.world.person_posted(Post {
+            channel_id: teams_id.to_owned(),
             root_id: root_id.unwrap_or(&id).to_owned(),
-            id,
-            person: Some((
-                from.name.clone().unwrap_or_default(),
-                from.aad_object_id.clone(),
-            )),
+            id: id.clone(),
+            person: Some((jane().name, jane().id)),
             subject: None,
             text: text.to_owned(),
             mentions: Vec::new(),
             card: None,
+            pictures: Vec::new(),
             images: Vec::new(),
             at: self.clock.now(),
             deleted: false,
-        }
+        });
+        id
     }
 
-    /// Delivers a post that the platform has already.
-    pub async fn deliver(&self, pod: usize, post: &Post, attachments: Vec<IncomingAttachment>) {
-        let (name, aad_object_id) = post.person.clone().expect("a person's post");
+    pub async fn call_on(&self, pod: usize, agent: &Agent, tool: &str, input: Value) -> ToolOutput {
+        // like the engine, which reads the agent anew for every call
+        let agent = self.agent(&agent.id).await;
         self.pods[pod]
-            .deliver_from_person(PersonMessage {
-                binding: self.binding(),
-                root_id: post.root_id.clone(),
-                message_id: post.id.clone(),
-                from: Person {
-                    name: Some(name),
-                    aad_object_id,
-                },
-                at: post.at,
-                text: post.text.clone(),
-                attachments,
+            .sb
+            .call_tool(IntegrationCall {
+                agent: &agent,
+                tool,
+                input: &input,
+                sandbox: &self.sandbox,
             })
             .await
-            .expect("delivered");
+            .expect("no internal error")
     }
 
-    /// A person posts in the channel, and the pod hears of it; returns the thread's root.
-    pub async fn say_to(&self, pod: usize, said: Said<'_>) -> String {
-        let post = self.person_post(said.root_id, said.text, &said.from);
-        self.world.person_posted(post.clone());
-        self.deliver(pod, &post, said.attachments).await;
-        post.root_id
-    }
-
-    /// A person starts a thread in which nothing that begins like this can be posted.
-    pub async fn say_during_outage(
-        &self,
-        text: &str,
-        beginning: &'static str,
-        error: PlatformError,
-    ) -> String {
-        let post = self.person_post(None, text, &jane());
-        self.world.person_posted(post.clone());
-        self.world.set_outage(Some(Outage {
-            root_id: Some(post.id.clone()),
-            beginning,
-            error,
-        }));
-        self.deliver(0, &post, Vec::new()).await;
-        eventually("a failed post", async || self.world.failed_posts() > 0).await;
-        post.id
-    }
-
-    pub async fn say(&self, text: &str) -> String {
-        self.say_to(0, Said::new(text)).await
-    }
-
-    pub async fn reply(&self, root_id: &str, text: &str) {
-        self.say_to(0, Said::reply(root_id, text)).await;
-    }
-
-    pub async fn shows(&self, root_id: &str, text: &str) {
-        eventually(&format!("\"{text}\" in the thread"), async || {
-            self.world.shown(root_id).iter().any(|shown| shown == text)
-        })
-        .await;
-    }
-
-    /// Starts a thread and waits for the echo of the default agent.
-    pub async fn answered(&self, text: &str) -> String {
-        let root_id = self.say(text).await;
-        self.shows(&root_id, &format!("Echo: {text}")).await;
-        root_id
-    }
-
-    pub async fn conversation(&self, root_id: &str) -> Option<Conversation> {
-        let store = &self.sb().store;
-        store.conversation(CHANNEL, root_id).await.expect("read")
-    }
-
-    /// Waits until everything of the thread's session is relayed and nobody follows it any more.
-    pub async fn rests(&self, root_id: &str) {
-        let session_id = self.owner(root_id).await;
-        eventually("the session rests", async || {
-            let entry = self.sb().store.session_entry(&session_id).await;
-            let entry = entry.expect("read").expect("known");
-            let latest = self.sb().latest_event(&session_id).await.expect("read");
-            entry.lease_owner.is_none() && entry.watermark >= latest
-        })
-        .await;
-    }
-
-    /// The session that owns the thread; empty while there is none.
-    pub async fn owner(&self, root_id: &str) -> String {
-        self.conversation(root_id)
-            .await
-            .and_then(|conversation| conversation.owning_session)
-            .unwrap_or_default()
-    }
-
-    /// Switchboard's part of the first message of the latest session.
-    pub fn latest_first_text(&self) -> String {
-        let session_id = self.sessions.ids().pop().expect("a session");
-        self.sessions.inspect(&session_id, |stored| {
-            let first = stored.created_with.first_message.first();
-            let text = first.and_then(|block| block.as_text());
-            text.unwrap_or_default().to_owned()
-        })
-    }
-
-    pub async fn created(&self, count: usize) {
-        eventually(&format!("{count} sessions"), async || {
-            self.sessions.count() >= count
-        })
-        .await;
-        assert_eq!(self.sessions.count(), count, "sessions");
-    }
-
-    pub async fn click(
-        &self,
-        pod: usize,
-        post: &Post,
-        card_id: &str,
-        verb: &str,
-        data: Value,
-    ) -> ClickAnswer {
-        self.pods[pod]
-            .click_card(click(post, card_id, verb, data))
-            .await
-            .expect("handled")
-    }
-
-    /// The post that shows a card with this in it.
-    pub fn card_post(&self, part: &str) -> Post {
-        let posts = self
-            .world
-            .own_posts(|post| post.card.is_some() && post.shown().contains(part));
-        posts.last().expect("the card is posted").clone()
-    }
-
-    pub fn advance(&self, by: Duration) {
-        self.clock.advance(by);
-    }
-
-    pub async fn stop(self) {
-        for pod in &self.pods {
-            pod.stop().await;
+    /// A call that works; returns what it says.
+    #[track_caller]
+    pub fn call(&self, agent: &Agent, tool: &str, input: Value) -> impl Future<Output = String> {
+        let caller = std::panic::Location::caller();
+        async move {
+            let output = self.call_on(0, agent, tool, input).await;
+            let text = text_of(&output);
+            assert!(!output.is_error, "{caller}: {tool}: {text}");
+            text
         }
     }
-}
 
-pub fn click(post: &Post, card_id: &str, verb: &str, data: Value) -> CardClick {
-    let data: Map<String, Value> = serde_json::from_value(data).expect("an object");
-    CardClick {
-        card_id: card_id.to_owned(),
-        verb: verb.to_owned(),
-        data,
-        by: jane(),
-        channel: channel(),
-        root_id: Some(post.root_id.clone()),
+    /// A call that is refused; returns why.
+    #[track_caller]
+    pub fn refused(&self, agent: &Agent, tool: &str, input: Value) -> impl Future<Output = String> {
+        let caller = std::panic::Location::caller();
+        async move {
+            let output = self.call_on(0, agent, tool, input).await;
+            let text = text_of(&output);
+            assert!(output.is_error, "{caller}: {tool}: {text}");
+            text
+        }
+    }
+
+    pub async fn registered(&self, thread: &ThreadKey) -> Option<String> {
+        let row = self.store().thread(thread).await.expect("read");
+        row.and_then(|row| row.agent_id)
+    }
+
+    pub async fn is_waiting(&self, thread: &ThreadKey) -> bool {
+        let row = self.store().thread(thread).await.expect("read");
+        row.is_some_and(|row| row.waiting_since.is_some())
+    }
+
+    /// Runs SQL for what tests cannot wait for.
+    pub async fn sql(&self, query: &'static str) {
+        sqlx::raw_sql(query)
+            .execute(self.db.pool())
+            .await
+            .expect("valid SQL");
     }
 }
 
-/// What an answer to a click shows.
-pub fn clicked(answer: &ClickAnswer) -> String {
-    match answer {
-        ClickAnswer::Card(card) => serde_json::to_string(card).expect("JSON"),
-        ClickAnswer::Message(text) => text.clone(),
-    }
+pub fn text_of(output: &ToolOutput) -> String {
+    output
+        .content
+        .iter()
+        .filter_map(|block| block.as_text())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-pub fn at(text: &str) -> OffsetDateTime {
-    crate::moment::parse_iso(text).expect("a time")
+/// An agent ID nobody has.
+pub fn unknown_agent() -> String {
+    new_id(Kind::Agent)
 }

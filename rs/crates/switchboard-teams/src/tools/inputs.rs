@@ -1,239 +1,253 @@
-//! The inputs of the tools, checked before anything is carried out: agents are untrusted.
+//! What agents pass to the tools: checked here before anything is done with it.
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
-use time::OffsetDateTime;
+use switchboard_core::tool_input::unreadable_text;
 
 use crate::{
     error::{Error, Result},
-    moment::parse_iso,
-    platform::CardJson,
-    store::conversations::Description,
+    platform::{CardJson, Mention},
+    store::threads::index::Description,
+    text::one_line,
 };
 
-/// At most this many characters per `notify_admins` message.
-pub const ADMIN_MESSAGE_CHARS: usize = 2_000;
-/// Leaves room for the note's sender line within one message.
-const MESSAGE_CHARS: usize = 10_000;
-const ID_CHARS: usize = 200;
-const TITLE_CHARS: usize = 200;
-const SUMMARY_CHARS: usize = 2_000;
-const TAG_CHARS: usize = 100;
-const TAGS: usize = 20;
+const MAX_TEXT_CHARS: usize = 100_000;
+const MAX_FILES: usize = 5;
+const MAX_MENTIONS: usize = 20;
+const MAX_NAME_CHARS: usize = 100;
+const MAX_TITLE_CHARS: usize = 150;
+const MAX_SUMMARY_CHARS: usize = 2_000;
+const MAX_TAGS: usize = 10;
+const MAX_TAG_CHARS: usize = 40;
+const MAX_REACTION_CHARS: usize = 64;
+
+/// Reads a tool's input; an error says what is wrong with it.
+pub fn read<T: DeserializeOwned>(input: &Value) -> Result<T> {
+    if unreadable_text(input).is_some() {
+        return Err(Error::refused("the arguments are not valid JSON"));
+    }
+    serde_json::from_value(input.clone())
+        .map_err(|error| Error::refused(format!("the arguments are wrong: {error}")))
+}
 
 #[derive(Debug, Deserialize)]
-pub struct SendUpdate {
+#[serde(deny_unknown_fields)]
+pub struct MentionInput {
+    person: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    pub thread_id: String,
+    #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<MentionInput>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub more_follows: bool,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ShowCard {
-    pub card: CardJson,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateCard {
-    pub card_id: String,
-    pub card: CardJson,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DescribeConversation {
+#[serde(deny_unknown_fields)]
+pub struct OpenThread {
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<MentionInput>,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub title: Option<String>,
     pub summary: Option<String>,
     pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ListConversations {
+#[serde(deny_unknown_fields)]
+pub struct OneThread {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListThreads {
+    pub channel_id: Option<String>,
     #[serde(default)]
-    pub active_only: Option<bool>,
-    activity_since: Option<String>,
+    pub waiting: bool,
+    pub registered: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub page: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadThread {
+    pub thread_id: String,
+    pub before: Option<String>,
+    #[serde(default)]
+    pub with_images: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeThread {
+    pub thread_id: String,
+    pub title: Option<String>,
+    pub summary: Option<String>,
     pub tags: Option<Vec<String>>,
-    pub cursor: Option<String>,
+    #[serde(default)]
+    pub no_answer_needed: bool,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ReadConversation {
-    pub conversation_id: String,
-    pub cursor: Option<String>,
+#[serde(deny_unknown_fields)]
+pub struct React {
+    pub thread_id: String,
+    pub message_id: String,
+    pub reaction: String,
+    #[serde(default)]
+    pub remove: bool,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SendToConversation {
-    pub conversation_id: String,
-    pub message: String,
+#[serde(deny_unknown_fields)]
+pub struct PostCard {
+    pub thread_id: String,
+    pub card: CardJson,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct StartNewConversation {
-    pub message: String,
-    pub briefing: Option<String>,
-    #[serde(flatten)]
-    pub description: DescribeConversation,
+#[serde(deny_unknown_fields)]
+pub struct UpdateCard {
+    pub card_id: String,
+    pub card: CardJson,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ConvertToConversation {
-    pub message: String,
-    #[serde(flatten)]
-    pub description: DescribeConversation,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Wait {
-    pub minutes: f64,
-    pub conversation_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotifyAdmins {
-    pub message: String,
+    pub channel_id: Option<String>,
+    pub text: String,
 }
 
-fn invalid(what: &str) -> Error {
-    Error::refused(format!("invalid input: {what}"))
-}
-
-pub fn parse<T: DeserializeOwned + Checked>(input: &Value) -> Result<T> {
-    let parsed = T::deserialize(input).map_err(|error| invalid(&error.to_string()))?;
-    parsed.check()?;
-    Ok(parsed)
-}
-
-/// The rules a type alone does not express.
-pub trait Checked {
-    fn check(&self) -> Result<()>;
-}
-
-fn filled(name: &str, text: &str, max: usize) -> Result<()> {
-    let length = text.chars().count();
-    if (1..=max).contains(&length) {
-        Ok(())
-    } else {
-        Err(invalid(&format!("{name}: 1 to {max} characters")))
+/// Message IDs are numbers in Teams.
+pub fn message_id(given: &str) -> Result<&str> {
+    let id = given.trim();
+    let is_id = !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit());
+    if is_id {
+        return Ok(id);
     }
+    Err(Error::refused(
+        "message_id: use the ID from the header of a message or from teams_read_thread",
+    ))
 }
 
-impl Checked for SendUpdate {
-    fn check(&self) -> Result<()> {
-        filled("text", &self.text, usize::MAX)
+/// The name Teams has for an emoji.
+pub fn reaction(given: &str) -> Result<&str> {
+    let name = given.trim();
+    let is_name = (1..=MAX_REACTION_CHARS).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    if is_name {
+        return Ok(name);
     }
+    Err(Error::refused(
+        "reaction: use the name Teams has for the emoji, such as like or 1f440_eyes, not the emoji itself",
+    ))
 }
 
-impl Checked for ShowCard {
-    fn check(&self) -> Result<()> {
-        Ok(())
-    }
+/// A message an agent posts.
+#[derive(Debug)]
+pub struct Draft {
+    /// Markdown.
+    pub text: String,
+    pub mentions: Vec<Mention>,
+    /// Paths in the sandbox.
+    pub files: Vec<String>,
 }
 
-impl Checked for UpdateCard {
-    fn check(&self) -> Result<()> {
-        filled("card_id", &self.card_id, ID_CHARS)
-    }
-}
-
-impl Checked for DescribeConversation {
-    fn check(&self) -> Result<()> {
-        if let Some(title) = &self.title {
-            filled("title", title, TITLE_CHARS)?;
+impl Draft {
+    pub fn new(text: String, mentions: &[MentionInput], files: Vec<String>) -> Result<Self> {
+        if text.trim().is_empty() && files.is_empty() {
+            return Err(Error::refused("text: a message needs a text or files"));
         }
-        if let Some(summary) = &self.summary
-            && summary.chars().count() > SUMMARY_CHARS
-        {
-            return Err(invalid(&format!(
-                "summary: at most {SUMMARY_CHARS} characters"
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(Error::refused(format!(
+                "text: at most {MAX_TEXT_CHARS} characters; put more into a file"
             )));
         }
-        let tags = self.tags.as_deref().unwrap_or_default();
-        if tags.len() > TAGS {
-            return Err(invalid(&format!("tags: at most {TAGS}")));
+        if files.len() > MAX_FILES {
+            return Err(Error::refused(format!(
+                "files: at most {MAX_FILES} per message"
+            )));
         }
-        tags.iter()
-            .try_for_each(|tag| filled("tags", tag.trim(), TAG_CHARS))
-    }
-}
-
-impl DescribeConversation {
-    pub fn into_description(self) -> Description {
-        let tags = self
-            .tags
-            .map(|tags| tags.iter().map(|tag| tag.trim().to_owned()).collect());
-        Description {
-            title: self.title,
-            summary: self.summary,
-            tags,
+        if mentions.len() > MAX_MENTIONS {
+            return Err(Error::refused(format!("mentions: at most {MAX_MENTIONS}")));
         }
+        Ok(Self {
+            text,
+            mentions: mentions.iter().map(mention).collect::<Result<_>>()?,
+            files,
+        })
     }
 }
 
-impl Checked for ListConversations {
-    fn check(&self) -> Result<()> {
-        self.active_since()?;
-        for tag in self.tags.iter().flatten() {
-            filled("tags", tag.trim(), usize::MAX)?;
-        }
-        Ok(())
+fn mention(input: &MentionInput) -> Result<Mention> {
+    let id = input.person.trim().to_ascii_lowercase();
+    let is_person = id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+    let name = one_line(&input.name, MAX_NAME_CHARS);
+    if !is_person || name.is_empty() {
+        return Err(Error::refused(
+            "mentions: each needs `person`, the ID as messages show it, and `name`",
+        ));
     }
+    Ok(Mention { id, name })
 }
 
-impl ListConversations {
-    pub fn active_since(&self) -> Result<Option<OffsetDateTime>> {
-        self.activity_since
-            .as_deref()
-            .map(|text| {
-                parse_iso(text).ok_or_else(|| {
-                    invalid("activity_since: an ISO 8601 time such as 2026-10-31T10:00:00Z")
-                })
-            })
-            .transpose()
+/// What an agent wrote about a thread, in the form it is kept.
+pub fn description(
+    title: Option<&str>,
+    summary: Option<String>,
+    tags: Option<&[String]>,
+) -> Result<Description> {
+    let summary = summary.map(|summary| summary.replace('\0', ""));
+    let is_long = |summary: &String| summary.chars().count() > MAX_SUMMARY_CHARS;
+    if summary.as_ref().is_some_and(is_long) {
+        return Err(Error::refused(format!(
+            "summary: at most {MAX_SUMMARY_CHARS} characters"
+        )));
     }
+    Ok(Description {
+        title: title.map(|title| one_line(title, MAX_TITLE_CHARS)),
+        summary,
+        tags: tags.map(clean_tags).transpose()?,
+    })
 }
 
-impl Checked for ReadConversation {
-    fn check(&self) -> Result<()> {
-        filled("conversation_id", &self.conversation_id, ID_CHARS)
+/// Tags are compared, so they have one form.
+pub fn clean_tags(tags: &[String]) -> Result<Vec<String>> {
+    let mut clean: Vec<String> = tags
+        .iter()
+        .map(|tag| one_line(tag, MAX_TAG_CHARS).to_lowercase())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    clean.sort();
+    clean.dedup();
+    if clean.len() > MAX_TAGS {
+        return Err(Error::refused(format!("tags: at most {MAX_TAGS}")));
     }
-}
-
-impl Checked for SendToConversation {
-    fn check(&self) -> Result<()> {
-        filled("conversation_id", &self.conversation_id, ID_CHARS)?;
-        filled("message", &self.message, MESSAGE_CHARS)
-    }
-}
-
-impl Checked for StartNewConversation {
-    fn check(&self) -> Result<()> {
-        filled("message", &self.message, MESSAGE_CHARS)?;
-        self.description.check()
-    }
-}
-
-impl Checked for ConvertToConversation {
-    fn check(&self) -> Result<()> {
-        filled("message", &self.message, MESSAGE_CHARS)?;
-        self.description.check()
-    }
-}
-
-impl Checked for Wait {
-    fn check(&self) -> Result<()> {
-        // also refuses what is no number
-        if self.minutes.is_finite() && self.minutes > 0.0 {
-            return self
-                .conversation_id
-                .as_ref()
-                .map_or(Ok(()), |id| filled("conversation_id", id, ID_CHARS));
-        }
-        Err(invalid("minutes: more than 0"))
-    }
-}
-
-impl Checked for NotifyAdmins {
-    fn check(&self) -> Result<()> {
-        filled("message", &self.message, ADMIN_MESSAGE_CHARS)
-    }
+    Ok(clean)
 }
 
 #[cfg(test)]
@@ -243,29 +257,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inputs_out_of_bounds_are_refused() {
-        assert!(parse::<SendUpdate>(&json!({ "text": "" })).is_err());
-        assert!(parse::<SendUpdate>(&json!({ "text": 1 })).is_err());
-        assert!(parse::<SendUpdate>(&json!("text")).is_err());
-        assert!(parse::<ShowCard>(&json!({ "card": "{}" })).is_err());
-        assert!(parse::<Wait>(&json!({ "minutes": 0 })).is_err());
-        assert!(parse::<Wait>(&json!({ "minutes": 2, "conversation_id": "1" })).is_ok());
-        assert!(parse::<NotifyAdmins>(&json!({ "message": "x".repeat(2_001) })).is_err());
-        assert!(parse::<DescribeConversation>(&json!({ "tags": [" "] })).is_err());
-        assert!(parse::<DescribeConversation>(&json!({ "tags": vec!["a"; 21] })).is_err());
-        assert!(parse::<ListConversations>(&json!({ "activity_since": "yesterday" })).is_err());
-        assert!(
-            parse::<StartNewConversation>(&json!({ "message": "Hi", "title": "x".repeat(201) }))
-                .is_err()
-        );
+    fn wrong_arguments_are_explained() {
+        let refused = |input: Value| read::<Reply>(&input).expect_err("refused").reason();
+        assert!(refused(json!({"text": "x"})).contains("thread_id"));
+        assert!(refused(json!({"thread_id": "x", "txt": "y"})).contains("txt"));
+        let unreadable = switchboard_core::tool_input::parse("{\"thread_id\":");
+        assert!(refused(unreadable).contains("not valid JSON"));
     }
 
     #[test]
-    fn tags_are_trimmed() {
-        let input: DescribeConversation = parse(&json!({ "tags": [" a ", "b"] })).expect("valid");
-        assert_eq!(
-            input.into_description().tags,
-            Some(vec!["a".to_owned(), "b".to_owned()])
-        );
+    fn a_draft_has_something_to_say_and_real_people() {
+        let mentions = |person: &str| {
+            [MentionInput {
+                person: person.to_owned(),
+                name: "Jane".to_owned(),
+            }]
+        };
+        assert!(Draft::new(" ".to_owned(), &[], Vec::new()).is_err());
+        assert!(Draft::new(String::new(), &[], vec!["a.txt".to_owned()]).is_ok());
+        assert!(Draft::new("x".to_owned(), &[], vec![String::new(); 6]).is_err());
+        assert!(Draft::new("x".to_owned(), &mentions("jane"), Vec::new()).is_err());
+        let person = "AAAAAAAA-0000-0000-0000-000000000001";
+        let draft = Draft::new("x".to_owned(), &mentions(person), Vec::new()).expect("a draft");
+        assert_eq!(draft.mentions[0].id, person.to_lowercase());
+    }
+
+    #[test]
+    fn tags_have_one_form() {
+        let tags = ["Bug ", "bug", "", "Web  App"].map(str::to_owned);
+        assert_eq!(clean_tags(&tags).expect("tags"), ["bug", "web app"]);
     }
 }

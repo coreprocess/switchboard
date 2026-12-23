@@ -1,6 +1,6 @@
 // Who uses the interface: somebody who signed in with Microsoft Entra ID, or, on a server for development, everybody.
 
-import { SignInEndedError } from '@this/switchboard-api/error.ts';
+import { isSignInEnded } from '@this/switchboard-api/error.ts';
 import type { Identity, SignInConfig } from '@this/switchboard-api/types.ts';
 
 export type SignIn = {
@@ -43,7 +43,7 @@ export async function identify(signIn: SignIn, me: () => Promise<Identity>): Pro
     try {
         return await me();
     } catch (error) {
-        if (!(error instanceof SignInEndedError) || signIn.isFresh) {
+        if (!isSignInEnded(error) || signIn.isFresh) {
             throw error;
         }
         await signIn.signIn();

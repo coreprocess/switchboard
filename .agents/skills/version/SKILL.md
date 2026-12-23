@@ -86,7 +86,7 @@ Once `v1.0.0` exists, use the standard table above without adjustment.
    git log --no-merges                                  # first release
    ```
 
-   Inspect individual diffs when needed: `git show <sha>`. For the contract, diff the documents directly: `git diff "$LAST_TAG"..HEAD -- README.md spec/ prompt/ rs/crates/switchboard-engine/src/tools rs/crates/switchboard-teams/src/tools teams-app/manifest.template.json`.
+   Inspect individual diffs when needed: `git show <sha>`. For the contract, diff the documents directly: `git diff "$LAST_TAG"..HEAD -- README.md spec/ prompt/ rs/crates/switchboard-engine/src/tools rs/crates/switchboard-engine/src/platform rs/crates/switchboard-teams/src/tools teams-app/manifest.template.json`.
 
 5. Classify each commit using the semantic table; fall back to the type heuristic if unclear. Apply pre-1.0 mode if it applies.
 

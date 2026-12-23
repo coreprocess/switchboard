@@ -24,7 +24,7 @@ const MAX_BODY: usize = 1024 * 1024;
 
 pub struct Messages {
     auth: Authenticator,
-    bot: TeamsBot,
+    pub(super) bot: Arc<TeamsBot>,
     platform: Arc<TeamsPlatform>,
     tasks: TaskTracker,
 }
@@ -32,7 +32,7 @@ pub struct Messages {
 impl Messages {
     pub const fn new(
         auth: Authenticator,
-        bot: TeamsBot,
+        bot: Arc<TeamsBot>,
         platform: Arc<TeamsPlatform>,
         tasks: TaskTracker,
     ) -> Self {
@@ -69,7 +69,10 @@ async fn receive(
     let Ok(body) = to_bytes(body, MAX_BODY).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let Ok(activity) = serde_json::from_slice::<Activity>(&body) else {
+    let Ok(body) = String::from_utf8(body.into()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(activity) = serde_json::from_str::<Activity>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let token = headers
@@ -87,19 +90,20 @@ async fn receive(
     if !messages.is_complete(&activity) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let is_invoke = activity.kind.as_deref() == Some("invoke");
+    let is_invoke = activity.is_invoke();
     // in a task of its own: Teams closing the connection must not stop it halfway
     let handling = {
         let messages = Arc::clone(&messages);
-        async move { messages.bot.handle(activity).await }
+        async move { messages.bot.take(&activity, &body).await }
     };
     let handled = messages.tasks.spawn(handling).await;
     let answer = match handled {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
-            tracing::error!(%error, "activity not handled");
-            None
+            tracing::error!(%error, "activity not kept");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+        // it is kept, so another attempt follows
         Err(error) => {
             tracing::error!(%error, "activity not handled");
             None

@@ -16,17 +16,17 @@ use tokio_util::sync::CancellationToken;
 const LIMIT: usize = 10_000;
 const MINUTE: Duration = Duration::from_secs(60);
 
-pub fn spec(session_id: &str) -> SandboxSpec {
+pub fn spec(agent_id: &str) -> SandboxSpec {
     SandboxSpec {
-        session_id: session_id.to_owned(),
+        agent_id: agent_id.to_owned(),
         network: NetworkPolicy::Unrestricted,
         hook: None,
         env: BTreeMap::from([("GREETING".to_owned(), "it's \"$HOME\"".to_owned())]),
     }
 }
 
-/// Files, short commands, suspending and the list. Leaves the sandbox running.
-pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, session_id: &str) {
+/// Files, short commands and the list. Leaves the sandbox running, with a file and a process for [`check_waking`].
+pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, agent_id: &str) {
     let second = Duration::from_secs(1);
     let output = provider
         .exec(
@@ -77,8 +77,17 @@ pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, session_id
         )
         .await
         .expect("a process in the background");
-    provider.suspend(id).await.expect("a suspended sandbox");
-    provider.suspend(id).await.expect("suspending twice");
+
+    let record = SandboxRecord {
+        id: id.to_owned(),
+        agent_id: agent_id.to_owned(),
+    };
+    let listed = provider.list().await.expect("a list");
+    assert!(listed.contains(&record), "{listed:?}");
+}
+
+/// A sandbox that was suspended after [`check_provider`] goes on where it was.
+pub async fn check_waking(provider: &dyn SandboxProvider, id: &str) {
     provider
         .ensure_running(id)
         .await
@@ -91,18 +100,11 @@ pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, session_id
         .exec(
             id,
             "cat /root/kept; grep -lz '^1000$' /proc/[0-9]*/cmdline 2>/dev/null | wc -l",
-            second * 20,
+            Duration::from_secs(20),
         )
         .await
         .expect("a command after resuming");
     assert_eq!(output.stdout, "kept\n1\n", "files and processes are kept");
-
-    let record = SandboxRecord {
-        id: id.to_owned(),
-        session_id: session_id.to_owned(),
-    };
-    let listed = provider.list().await.expect("a list");
-    assert!(listed.contains(&record), "{listed:?}");
 }
 
 /// A deleted sandbox is gone for every call, and deleting it again is fine.
@@ -271,6 +273,20 @@ async fn check_state(runner: &Runner<'_>) {
     );
     assert!(output.output.ends_with("/workspace\n"), "{}", output.output);
 
+    // Of two commands that overlap, the one that began later leaves its state, whichever ends first
+    for (first, second) in [(3, 0), (2, 3)] {
+        let first = format!("sleep {first}; cd /usr; export FIRST=1");
+        let second = format!("sleep {second}; cd /etc; export SECOND=1");
+        let first = runner.run("state", &first);
+        let later = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            runner.run("state", &second).await
+        };
+        tokio::join!(first, later);
+        let look = "pwd; echo \"${FIRST-unset} $SECOND\"; unset SECOND; cd /tmp";
+        runner.prints("state", look, "/etc\nunset 1\n").await;
+    }
+
     runner.run("state", "export KEPT=1; cd /tmp").await;
     runner.shell.restart("state").await.expect("a new shell");
     runner
@@ -438,6 +454,9 @@ impl SandboxProvider for Flaky<'_> {
     async fn create(&self, spec: &SandboxSpec) -> Result<String, SandboxError> {
         self.inner.create(spec).await
     }
+    async fn set_network(&self, id: &str, spec: &SandboxSpec) -> Result<(), SandboxError> {
+        self.inner.set_network(id, spec).await
+    }
     async fn ensure_running(&self, id: &str) -> Result<(), SandboxError> {
         self.inner.ensure_running(id).await
     }
@@ -454,9 +473,6 @@ impl SandboxProvider for Flaky<'_> {
     }
     async fn write_file(&self, id: &str, path: &str, content: &[u8]) -> Result<(), SandboxError> {
         self.pass(self.inner.write_file(id, path, content)).await
-    }
-    async fn suspend(&self, id: &str) -> Result<(), SandboxError> {
-        self.inner.suspend(id).await
     }
     async fn delete(&self, id: &str) -> Result<(), SandboxError> {
         self.inner.delete(id).await

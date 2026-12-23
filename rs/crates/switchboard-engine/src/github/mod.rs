@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use switchboard_core::{
     Timestamp,
     azure::{TokenError, TokenSource},
-    vault::GithubApp,
+    credential::GithubApp,
 };
 use tokio::sync::Mutex;
 

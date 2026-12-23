@@ -19,8 +19,8 @@ pub fn consent(action: &str, name: Option<&str>, host: &str, attempt: &str) -> R
     let name = escape(name.unwrap_or("A program"));
     let host = escape(host);
     let body = format!(
-        "<p><strong>{name}</strong> on this computer (<code>{host}</code>) wants to talk to Switchboard's agents in \
-         your name. It can start conversations, and read and continue those you can. It cannot approve what an agent \
+        "<p><strong>{name}</strong> on this computer (<code>{host}</code>) wants to work with Switchboard's agents in \
+         your name. It can start agents, and read, message and stop those you can. It cannot approve what an agent \
          wants to do.</p>\
          <p>Go on only if you started this sign-in yourself.</p>\
          <form method=\"post\" action=\"{action}\">\

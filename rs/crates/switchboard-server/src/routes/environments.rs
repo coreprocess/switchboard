@@ -1,4 +1,4 @@
-//! Environments: packages and network of the sandboxes.
+//! Environments: packages, network, tools and MCP servers. Their credentials are in `credentials`.
 
 use std::sync::Arc;
 
@@ -7,10 +7,12 @@ use serde::Deserialize;
 use switchboard_core::{
     Timestamp,
     environment::{Environment, EnvironmentSpec, Networking},
+    profession::Affected,
 };
+use switchboard_db::setups::Used;
 use utoipa::ToSchema;
 
-use super::{Archived, DONE, List};
+use super::{DONE, List, Within, credentials::check_kind};
 use crate::{
     AppState,
     access::{Access, CONFIGURE},
@@ -31,7 +33,7 @@ pub struct EnvironmentCreate {
 
 /// A sandbox that reaches every host can carry anything anywhere: opening the network is for admins.
 fn check_network(access: &Access, spec: &EnvironmentSpec) -> ApiResult<()> {
-    match spec.config.networking {
+    match spec.networking {
         Networking::Unrestricted => {
             access.require_admin("save an environment with an unrestricted network")
         }
@@ -41,22 +43,20 @@ fn check_network(access: &Access, spec: &EnvironmentSpec) -> ApiResult<()> {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct EnvironmentUpdate {
-    /// The `updated_at` the change is based on; refused when someone saved since. Without it, the environment is
-    /// replaced whatever it holds now.
-    #[serde(default)]
-    pub expected_updated_at: Option<Timestamp>,
+    /// The `updated_at` the change is based on; refused when someone saved since.
+    pub expected_updated_at: Timestamp,
     #[serde(flatten)]
     pub spec: EnvironmentSpec,
 }
 
-#[utoipa::path(get, path = "/v1/environments", tag = "environments", operation_id = "list_environments", params(Archived),
+#[utoipa::path(get, path = "/v1/environments", tag = "environments", operation_id = "list_environments", params(Within),
     responses((status = 200, body = List<Environment>), Failures))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
     access: Access,
-    Params(query): Params<Archived>,
+    Params(query): Params<Within>,
 ) -> ApiResult<Json<List<Environment>>> {
-    let environments = state.db.environments(query.include_archived).await?;
+    let environments = state.db.environments().await?;
     let data = access.only(environments, CONFIGURE, query.space_id.as_deref());
     Ok(Json(List { data }))
 }
@@ -89,8 +89,8 @@ pub async fn get(
     Ok(Json(access.check(found, CONFIGURE, WHAT, READING)?))
 }
 
-/// Replaces everything that can be configured. Sessions that exist keep what they started with. Only admins save
-/// an environment whose network is unrestricted.
+/// Replaces everything that can be configured, for every agent that works in the environment. Only admins save one
+/// whose network is unrestricted.
 #[utoipa::path(put, path = "/v1/environments/{id}", tag = "environments", operation_id = "update_environment",
     params(("id" = String, Path)), request_body = EnvironmentUpdate,
     responses((status = 200, body = Environment), Failures))]
@@ -110,15 +110,35 @@ pub async fn update(
     Ok(Json(saved))
 }
 
-#[utoipa::path(post, path = "/v1/environments/{id}/archive", tag = "environments", operation_id = "archive_environment",
+/// Deletes the environment with its credentials; refused while a profession or an agent works in it. One with a
+/// credential only admins change is deleted by an admin.
+#[utoipa::path(delete, path = "/v1/environments/{id}", tag = "environments", operation_id = "delete_environment",
     params(("id" = String, Path)), responses((status = 204), Failures))]
-pub async fn archive(
+pub async fn delete(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
 ) -> ApiResult<StatusCode> {
     let found = state.db.environment(&id).await?;
     access.check(found, CONFIGURE, WHAT, CHANGING)?;
-    state.db.archive_environment(&id).await?;
+    for credential in state.db.credentials(&id).await? {
+        check_kind(&access, &credential.auth)?;
+    }
+    state.db.delete_environment(&id).await?;
     Ok(DONE)
+}
+
+/// Who works with it now: whom a change reaches.
+#[utoipa::path(get, path = "/v1/environments/{id}/affected", tag = "environments", operation_id = "get_affected_by_environment",
+    params(("id" = String, Path)), responses((status = 200, body = Affected), Failures))]
+pub async fn affected(
+    State(state): State<Arc<AppState>>,
+    access: Access,
+    Ids(id): Ids<String>,
+) -> ApiResult<Json<Affected>> {
+    let space_id = access
+        .check(state.db.environment(&id).await?, CONFIGURE, WHAT, READING)?
+        .space_id;
+    let affected = state.db.affected(&space_id, Used::Environment(&id)).await?;
+    Ok(Json(affected))
 }

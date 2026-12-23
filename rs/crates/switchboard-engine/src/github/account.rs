@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
-use switchboard_core::vault::GithubApp;
+use switchboard_core::credential::GithubApp;
 use url::form_urlencoded;
 
 /// `org:acme`, `repo:acme/site` and the like in a search.

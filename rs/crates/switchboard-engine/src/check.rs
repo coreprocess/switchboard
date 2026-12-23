@@ -1,6 +1,6 @@
 //! Trying out credentials that work without a secret, to see whether everything around them is set up.
 
-use switchboard_core::{Error, vault::CredentialAuth};
+use switchboard_core::{Error, credential::CredentialAuth};
 
 use crate::Engine;
 
@@ -14,10 +14,10 @@ impl Engine {
             CredentialAuth::GithubApp(app) => self.github.check(app).await.map_err(Error::invalid),
             CredentialAuth::AzureIdentity { mcp_server_url } => {
                 let server = mcp_server_url.clone();
-                let connection = self.mcp.connect_with(&server, Some(credential)).await;
-                let connection = connection.map_err(|error| Error::invalid(error.to_string()))?;
-                connection.close().await;
-                Ok(())
+                let connection = self.mcp.connect(&server, Some(credential)).await;
+                connection
+                    .map(drop)
+                    .map_err(|error| Error::invalid(error.to_string()))
             }
             CredentialAuth::StaticBearer { .. }
             | CredentialAuth::McpOauth { .. }

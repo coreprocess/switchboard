@@ -1,19 +1,21 @@
 //! Memory stores, their files and the history of every file.
 
-use std::collections::BTreeMap;
-
 use sqlx::{FromRow, types::Json};
 use switchboard_core::{
-    Error, Result,
+    Error, Result, Timestamp,
     id::{Kind, new_id},
     memory::{
         Memory, MemoryActor, MemoryOperation, MemoryStore, MemoryVersion, content_hash,
         validate_memory_content, validate_memory_path, validate_store_name,
     },
+    setup::Reference,
 };
 use time::OffsetDateTime;
 
-use crate::{Db, db_error};
+use crate::{
+    Db, commit, db_error,
+    setups::{change_definitions, forget},
+};
 
 #[derive(FromRow)]
 struct StoreRow {
@@ -21,10 +23,8 @@ struct StoreRow {
     space_id: String,
     name: String,
     description: Option<String>,
-    metadata: Json<BTreeMap<String, String>>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
-    archived_at: Option<OffsetDateTime>,
 }
 
 impl From<StoreRow> for MemoryStore {
@@ -34,10 +34,8 @@ impl From<StoreRow> for MemoryStore {
             space_id: row.space_id,
             name: row.name,
             description: row.description,
-            metadata: row.metadata.0,
             created_at: row.created_at.into(),
             updated_at: row.updated_at.into(),
-            archived_at: row.archived_at.map(Into::into),
         }
     }
 }
@@ -98,15 +96,17 @@ pub enum Written {
 const WITH_CONTENT: &str =
     "id, store_id, path, content, content_sha256, octet_length(content) as size_bytes, updated_at";
 
+fn no_store() -> Error {
+    Error::not_found("the memory store")
+}
+
 impl Db {
-    pub async fn memory_stores(&self, with_archived: bool) -> Result<Vec<MemoryStore>> {
-        let rows: Vec<StoreRow> = sqlx::query_as(
-            "select * from memory_stores where $1 or archived_at is null order by lower(name)",
-        )
-        .bind(with_archived)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::internal)?;
+    pub async fn memory_stores(&self) -> Result<Vec<MemoryStore>> {
+        let rows: Vec<StoreRow> =
+            sqlx::query_as("select * from memory_stores order by lower(name)")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::internal)?;
         Ok(rows.into_iter().map(MemoryStore::from).collect())
     }
 
@@ -141,42 +141,48 @@ impl Db {
         Ok(row.into())
     }
 
+    /// Changes name and description if nobody did since `expected`.
     pub async fn update_memory_store(
         &self,
         id: &str,
+        expected: Timestamp,
         name: &str,
         description: Option<&str>,
     ) -> Result<MemoryStore> {
         validate_store_name(name)?;
         let row: Option<StoreRow> = sqlx::query_as(
             "update memory_stores set name = $2, description = $3, updated_at = now()
-             where id = $1 and archived_at is null returning *",
+             where id = $1 and updated_at = $4 returning *",
         )
         .bind(id)
         .bind(name)
         .bind(description)
+        .bind(OffsetDateTime::from(expected))
         .fetch_optional(&self.pool)
         .await
         .map_err(db_error("a memory store"))?;
         row.map(MemoryStore::from)
-            .ok_or_else(|| Error::not_found("the memory store"))
+            .ok_or_else(|| Error::conflict("the memory store was changed meanwhile; load it again"))
     }
 
-    pub async fn archive_memory_store(&self, id: &str) -> Result<()> {
-        let used: Option<(String,)> = sqlx::query_as(
-            "select name from deployments where archived_at is null
-             and spec -> 'resources' @> jsonb_build_array(jsonb_build_object('memory_store_id', $1)) limit 1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::internal)?;
-        if let Some((name,)) = used {
-            return Err(Error::conflict(format!(
-                "the deployment '{name}' still uses the memory store"
-            )));
-        }
-        self.archive("memory_stores", id, "the memory store").await
+    /// Deletes the store with everything in it; everyone who had it goes on without it.
+    pub async fn delete_memory_store(&self, id: &str) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let space_id: Option<String> =
+            sqlx::query_scalar("select space_id from memory_stores where id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::internal)?;
+        let space_id = space_id.ok_or_else(no_store)?;
+        change_definitions(&mut tx, &space_id).await?;
+        forget(&mut tx, &space_id, Reference::MemoryStore(id)).await?;
+        sqlx::query("delete from memory_stores where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+        commit(tx).await
     }
 
     /// The files of a store, sorted by path.
@@ -211,7 +217,7 @@ impl Db {
         Ok(self.memories_at(store_id, &[path.to_owned()]).await?.pop())
     }
 
-    /// Writes a file if it still is what the writer expects, and records the change.
+    /// Writes a file for a person if it still is what the writer expects, and records the change.
     pub async fn write_memory(
         &self,
         store_id: &str,
@@ -220,41 +226,14 @@ impl Db {
         expected: Expected<'_>,
         actor: &MemoryActor,
     ) -> Result<Written> {
-        validate_memory_path(path)?;
-        validate_memory_content(content)?;
-        let hash = content_hash(content);
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        lock_path(&mut tx, store_id, path).await?;
-        let current = current_memory(&mut tx, store_id, path).await?;
-        if !as_expected(expected, current.as_ref()) {
-            return Ok(Written::Changed(current));
-        }
-        if current
-            .as_ref()
-            .is_some_and(|memory| memory.content_sha256 == hash)
-        {
-            return Ok(Written::Done);
-        }
-        let id = current.map_or_else(|| new_id(Kind::Memory), |memory| memory.id);
-        sqlx::query(
-            "insert into memories (id, store_id, path, content, content_sha256) values ($1, $2, $3, $4, $5)
-             on conflict (store_id, path)
-             do update set content = excluded.content, content_sha256 = excluded.content_sha256, updated_at = now()",
-        )
-        .bind(&id)
-        .bind(store_id)
-        .bind(path)
-        .bind(content)
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error("a memory"))?;
-        record(&mut tx, store_id, &id, path, "written", actor, content).await?;
-        tx.commit().await.map_err(Error::internal)?;
-        Ok(Written::Done)
+        let mut tx = self.begin().await?;
+        let written = write(&mut tx, store_id, path, content, expected, actor).await?;
+        commit(tx).await?;
+        Ok(written)
     }
 
-    /// Deletes a file if it still is what the writer expects; a file that is gone already counts as deleted.
+    /// Deletes a file for a person if it still is what the writer expects; a file that is gone already counts as
+    /// deleted.
     pub async fn delete_memory(
         &self,
         store_id: &str,
@@ -262,47 +241,30 @@ impl Db {
         expected: Expected<'_>,
         actor: &MemoryActor,
     ) -> Result<Written> {
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        lock_path(&mut tx, store_id, path).await?;
-        let Some(current) = current_memory(&mut tx, store_id, path).await? else {
-            return Ok(Written::Done);
-        };
-        if !as_expected(expected, Some(&current)) {
-            return Ok(Written::Changed(Some(current)));
-        }
-        sqlx::query("delete from memories where id = $1")
-            .bind(&current.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(Error::internal)?;
-        let content = current.content.unwrap_or_default();
-        record(
-            &mut tx,
-            store_id,
-            &current.id,
-            path,
-            "deleted",
-            actor,
-            &content,
-        )
-        .await?;
-        tx.commit().await.map_err(Error::internal)?;
-        Ok(Written::Done)
+        let mut tx = self.begin().await?;
+        let written = delete(&mut tx, store_id, path, expected, actor).await?;
+        commit(tx).await?;
+        Ok(written)
     }
 
-    /// The changes of one file, newest first.
+    /// The changes of one file, newest first; those before the one with the ID `before` when it is given.
     pub async fn memory_versions(
         &self,
         store_id: &str,
         path: &str,
+        before: Option<&str>,
         limit: i64,
     ) -> Result<Vec<MemoryVersion>> {
         let rows: Vec<VersionRow> = sqlx::query_as(
             "select id, memory_id, path, operation, actor, content, created_at from memory_versions
-             where store_id = $1 and path = $2 order by created_at desc, id limit $3",
+             where store_id = $1 and path = $2
+               and ($3::text is null
+                    or (created_at, id) < (select created_at, id from memory_versions where id = $3))
+             order by created_at desc, id desc limit $4",
         )
         .bind(store_id)
         .bind(path)
+        .bind(before)
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -334,14 +296,111 @@ fn as_expected(expected: Expected<'_>, current: Option<&Memory>) -> bool {
     }
 }
 
-/// Writers of one path take turns, also while the file does not exist yet.
-async fn lock_path(tx: &mut sqlx::PgTransaction<'_>, store_id: &str, path: &str) -> Result<()> {
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("{store_id}/{path}"))
+/// Writes a file if it still is what the writer expects, and records the change.
+pub(crate) async fn write(
+    tx: &mut sqlx::PgTransaction<'_>,
+    store_id: &str,
+    path: &str,
+    content: &str,
+    expected: Expected<'_>,
+    actor: &MemoryActor,
+) -> Result<Written> {
+    validate_memory_path(path)?;
+    validate_memory_content(content)?;
+    let hash = content_hash(content);
+    lock_store(tx, store_id).await?;
+    let current = current_memory(tx, store_id, path).await?;
+    if !as_expected(expected, current.as_ref()) {
+        return Ok(Written::Changed(current));
+    }
+    if current
+        .as_ref()
+        .is_some_and(|memory| memory.content_sha256 == hash)
+    {
+        return Ok(Written::Done);
+    }
+    let id = match current {
+        Some(memory) => memory.id,
+        None => {
+            check_place(tx, store_id, path).await?;
+            new_id(Kind::Memory)
+        }
+    };
+    sqlx::query(
+        "insert into memories (id, store_id, path, content, content_sha256) values ($1, $2, $3, $4, $5)
+         on conflict (store_id, path)
+         do update set content = excluded.content, content_sha256 = excluded.content_sha256, updated_at = now()",
+    )
+    .bind(&id)
+    .bind(store_id)
+    .bind(path)
+    .bind(content)
+    .bind(&hash)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error("a memory"))?;
+    record(tx, store_id, &id, path, "written", actor, content).await?;
+    Ok(Written::Done)
+}
+
+/// Deletes a file if it still is what the writer expects; a file that is gone already counts as deleted.
+pub(crate) async fn delete(
+    tx: &mut sqlx::PgTransaction<'_>,
+    store_id: &str,
+    path: &str,
+    expected: Expected<'_>,
+    actor: &MemoryActor,
+) -> Result<Written> {
+    lock_store(tx, store_id).await?;
+    let Some(current) = current_memory(tx, store_id, path).await? else {
+        return Ok(Written::Done);
+    };
+    if !as_expected(expected, Some(&current)) {
+        return Ok(Written::Changed(Some(current)));
+    }
+    sqlx::query("delete from memories where id = $1")
+        .bind(&current.id)
         .execute(&mut **tx)
         .await
         .map_err(Error::internal)?;
-    Ok(())
+    let content = current.content.unwrap_or_default();
+    record(tx, store_id, &current.id, path, "deleted", actor, &content).await?;
+    Ok(Written::Done)
+}
+
+/// Writers of one store take turns: whether a file may be written depends on the others.
+async fn lock_store(tx: &mut sqlx::PgTransaction<'_>, store_id: &str) -> Result<()> {
+    let known: Option<i32> =
+        sqlx::query_scalar("select 1 from memory_stores where id = $1 for no key update")
+            .bind(store_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(Error::internal)?;
+    known.map(drop).ok_or_else(no_store)
+}
+
+/// Memories become files in sandboxes, where a path is either a file or a directory.
+async fn check_place(tx: &mut sqlx::PgTransaction<'_>, store_id: &str, path: &str) -> Result<()> {
+    let directories: Vec<&str> = path
+        .match_indices('/')
+        .map(|(end, _)| &path[..end])
+        .collect();
+    let clash: Option<String> = sqlx::query_scalar(
+        "select path from memories where store_id = $1 and (path = any($2) or starts_with(path, $3 || '/'))
+         order by path collate \"C\" limit 1",
+    )
+    .bind(store_id)
+    .bind(directories)
+    .bind(path)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(Error::internal)?;
+    match clash {
+        Some(other) => Err(Error::invalid(format!(
+            "the store has the file '{other}', and a path cannot be a file and a directory"
+        ))),
+        None => Ok(()),
+    }
 }
 
 async fn current_memory(

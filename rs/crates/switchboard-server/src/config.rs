@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
+use switchboard_core::repeat;
 use switchboard_sandbox::{
     aca::{AcaConfig, DiskImage, HookRouting, Vnet},
     docker::DockerConfig,
@@ -11,6 +12,9 @@ use url::{Host, Url};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct ConfigError(String);
+
+const DEFAULT_LOOP_MINUTES: u32 = 5;
+const DEFAULT_TIMEZONE: &str = "Europe/Berlin";
 
 type Result<T> = std::result::Result<T, ConfigError>;
 
@@ -58,6 +62,10 @@ pub struct Config {
     pub egress_hook_url: Url,
     /// The MCP servers that may get tokens of Switchboard's own identity, and the app registration of each.
     pub mcp_identity_servers: BTreeMap<String, String>,
+    /// How often an agent's loop may come back at most.
+    pub min_loop_minutes: u32,
+    /// Where days begin for budgets, and what loops and agents take the time from. The name of an IANA time zone.
+    pub timezone: String,
     /// The built web app; without it only the API is served.
     pub web_dir: Option<PathBuf>,
 }
@@ -114,6 +122,12 @@ impl Config {
                 .join("/hooks/egress")
                 .map_err(|cause| error(format!("PUBLIC_URL: {cause}")))?,
         };
+        let timezone = get("DEFAULT_TIMEZONE").unwrap_or_else(|| DEFAULT_TIMEZONE.to_owned());
+        repeat::time_zone(&timezone).map_err(|_| {
+            error(format!(
+                "DEFAULT_TIMEZONE: '{timezone}' is no time zone; use a name such as {DEFAULT_TIMEZONE}"
+            ))
+        })?;
         Ok(Self {
             listen,
             public_url,
@@ -125,6 +139,8 @@ impl Config {
             egress_hook_url,
             mcp_identity_servers: get("MCP_IDENTITY_SERVERS")
                 .map_or(Ok(BTreeMap::new()), |list| identity_servers(&list))?,
+            min_loop_minutes: number(&get, "LOOP_MIN_MINUTES")?.unwrap_or(DEFAULT_LOOP_MINUTES),
+            timezone,
             web_dir: get("WEB_DIR").map(PathBuf::from),
         })
     }
@@ -314,6 +330,22 @@ mod tests {
         ] {
             assert!(servers(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn loops_and_the_time_zone_have_defaults() {
+        let with = |variable| load(&[ENTRA[0], ENTRA[1], variable]);
+        let config = load(&ENTRA).expect("valid");
+        assert_eq!(config.min_loop_minutes, 5);
+        assert_eq!(config.timezone, "Europe/Berlin");
+        let config = with(("LOOP_MIN_MINUTES", "15")).expect("valid");
+        assert_eq!(config.min_loop_minutes, 15);
+        assert!(with(("LOOP_MIN_MINUTES", "0")).is_err());
+        assert_eq!(
+            with(("DEFAULT_TIMEZONE", "UTC")).expect("valid").timezone,
+            "UTC"
+        );
+        assert!(with(("DEFAULT_TIMEZONE", "Mars/Base")).is_err());
     }
 
     #[test]

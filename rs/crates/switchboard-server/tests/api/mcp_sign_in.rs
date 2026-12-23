@@ -246,7 +246,7 @@ async fn status(server: &mut Server, token: Option<String>) -> StatusCode {
 }
 
 #[tokio::test]
-async fn a_client_finds_its_way_to_a_conversation() {
+async fn a_client_finds_its_way_to_an_agent() {
     let mut stage = Stage::new().await;
     let refused = visit(&stage.server, "/mcp", None).await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
@@ -270,16 +270,15 @@ async fn a_client_finds_its_way_to_a_conversation() {
         json!(["S256"])
     );
 
-    // definitions and a session of somebody else, over the API
+    // a profession and an agent of somebody else, over the API
     let admin = stage.entra.token(|claims| {
         claims["roles"] = json!(["Switchboard.Admin"]);
         claims["oid"] = json!("someone else");
     });
     stage.server.token = Some(admin.clone());
-    let deployment = stage.server.deploy_open().await;
-    let start =
-        json!({"deployment_id": deployment, "content": [{"type": "text", "text": "Theirs"}]});
-    let theirs = stage.server.ok("POST", "/v1/sessions", Some(start)).await;
+    let reachable = json!({"reachable_over_mcp": true});
+    let profession = stage.server.profession("ops", reachable).await;
+    let theirs = stage.server.start(&profession, "Theirs").await;
     stage.server.token = None;
 
     let client = register(&stage.server).await;
@@ -294,12 +293,10 @@ async fn a_client_finds_its_way_to_a_conversation() {
 
     // signing in opens no workspace
     stage.server.token = access(&tokens);
-    let start = json!({"agent": "echo", "message": "Hello"});
-    let agents = stage.server.tool("list_agents", json!({})).await;
-    assert_eq!(agents.facts["agents"], json!([]));
-    let refused = stage
-        .server
-        .refused_tool("start_conversation", start.clone());
+    let start = json!({"profession": "ops", "message": "Hello"});
+    let known = stage.server.tool("list_professions", json!({})).await;
+    assert_eq!(known.facts["professions"], json!([]));
+    let refused = stage.server.refused_tool("start_agent", start.clone());
     let refused = refused.await;
     assert!(refused.contains("was not found"), "{refused}");
     let refused = stage.server.refused_tool("create_upload", json!({})).await;
@@ -310,41 +307,42 @@ async fn a_client_finds_its_way_to_a_conversation() {
     stage.server.token = Some(admin.clone());
     stage.server.ok("PUT", &member, run).await;
     stage.server.token = access(&tokens);
-    let agents = stage.server.tool("list_agents", json!({})).await;
-    let listed = &agents.facts["agents"][0];
+    let known = stage.server.tool("list_professions", json!({})).await;
+    let listed = &known.facts["professions"][0];
     let known = (&listed["name"], &listed["workspace"]);
-    assert_eq!(known, (&json!("echo"), &json!("Default")));
+    assert_eq!(known, (&json!("ops"), &json!("Default")));
 
-    let answer = stage.server.tool("start_conversation", start).await;
-    assert!(answer.words.ends_with("Hello"));
-    let id = answer.facts["conversation_id"].as_str().expect("an ID");
-    let mine = stage.server.tool("list_conversations", json!({})).await;
-    let mine = mine.facts["conversations"]
-        .as_array()
-        .expect("a list")
-        .clone();
-    assert_eq!(mine.len(), 1, "only the person's own");
-    assert_eq!(mine[0]["conversation_id"], id);
-    // like the API: who may run agents reads their own sessions, and those of others with a right of its own
-    let wait = json!({"conversation_id": theirs["id"]});
-    let refused = stage.server.refused_tool("wait_for_reply", wait.clone());
-    let refused = refused.await;
-    assert!(refused.contains("do not cover"), "{refused}");
-    let read_all = Some(json!({"run": true, "read_all": true}));
+    let started = stage.server.tool("start_agent", start).await.facts;
+    let id = started["agent_id"].as_str().expect("an ID");
+    for list in [json!({}), json!({"all": true})] {
+        let mine = stage.server.tool("list_agents", list).await.facts;
+        let mine = mine["agents"].as_array().expect("a list").clone();
+        assert_eq!(mine.len(), 1, "only the person's own");
+        assert_eq!(mine[0]["agent_id"], id);
+    }
+    // like the API: who may run agents reads their own, and those of others with a right of its own
+    let read = json!({"agent_id": theirs});
+    for tool in ["read_messages", "get_status", "stop_agent"] {
+        let refused = stage.server.refused_tool(tool, read.clone()).await;
+        assert!(refused.contains("do not cover"), "{tool}: {refused}");
+    }
+    let read_all = Some(json!({"based_on": {"run": true}, "run": true, "read_all": true}));
     stage.server.token = Some(admin);
     stage.server.ok("PUT", &member, read_all).await;
     stage.server.token = access(&tokens);
-    let read = stage.server.tool("wait_for_reply", wait).await;
-    assert!(read.words.ends_with("Theirs"));
-    let write = json!({"conversation_id": theirs["id"], "message": "Mine"});
+    let said = stage.server.tool("read_messages", read).await.said;
+    assert_eq!(said[0]["text"], "Theirs");
+    let all = json!({"all": true});
+    let all = stage.server.tool("list_agents", all).await.facts;
+    assert_eq!(all["agents"].as_array().expect("a list").len(), 2);
+    let write = json!({"agent_id": theirs, "message": "Mine"});
     let refused = stage.server.refused_tool("send_message", write).await;
     assert!(refused.contains("do not cover"), "{refused}");
 
     stage.server.token = Some(stage.entra.token(|_| {}));
-    let session = format!("/v1/sessions/{id}");
-    let session = stage.server.ok("GET", &session, None).await;
-    assert_eq!(session["metadata"]["created_by"], "Ada");
-    assert_eq!(session["metadata"]["created_by_id"], "person");
+    let agent = format!("/v1/agents/{id}");
+    let agent = stage.server.ok("GET", &agent, None).await;
+    assert_eq!(agent["started_by"], json!({"id": "person", "name": "Ada"}));
 }
 
 #[tokio::test]

@@ -1,19 +1,19 @@
 //! The routes of the API and who may use them.
 
-mod agents;
-mod deployments;
+pub mod agents;
+mod channels;
+mod credentials;
+pub mod crews;
 mod environments;
 pub mod files;
 mod memory;
-mod models;
-mod oauth;
+pub mod models;
+mod professions;
 mod services;
-pub mod sessions;
 mod setup;
 mod skills;
 mod spaces;
 pub mod stream;
-mod vaults;
 
 use std::sync::Arc;
 
@@ -28,16 +28,6 @@ use crate::{ApiRouter, AppState};
 #[derive(Debug, Serialize, ToSchema)]
 pub struct List<T: ToSchema> {
     pub data: Vec<T>,
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct Archived {
-    /// Also show archived entries.
-    #[serde(default)]
-    pub include_archived: bool,
-    /// Only the entries of this workspace; those of all workspaces the person can see when absent.
-    pub space_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -61,45 +51,62 @@ pub fn for_users() -> ApiRouter {
         .routes(routes!(setup::me))
         .routes(routes!(models::list))
         .routes(routes!(spaces::list))
-        .routes(routes!(agents::list, agents::create))
-        .routes(routes!(agents::get, agents::update))
-        .routes(routes!(agents::versions))
-        .routes(routes!(agents::archive))
-        .routes(routes!(environments::list, environments::create))
-        .routes(routes!(environments::get, environments::update))
-        .routes(routes!(environments::archive))
-        .routes(routes!(vaults::list, vaults::create))
-        .routes(routes!(vaults::get, vaults::update))
-        .routes(routes!(vaults::archive))
-        .routes(routes!(vaults::credentials, vaults::create_credential))
+        .routes(routes!(professions::list, professions::create))
         .routes(routes!(
-            vaults::update_credential,
-            vaults::delete_credential
+            professions::get,
+            professions::update,
+            professions::delete
         ))
-        .routes(routes!(vaults::set_secret))
-        .routes(routes!(vaults::sign_in))
-        .routes(routes!(vaults::check))
-        .routes(routes!(memory::list, memory::create))
-        .routes(routes!(memory::get, memory::update))
-        .routes(routes!(memory::archive))
-        .routes(routes!(memory::memories))
-        .routes(routes!(memory::memory, memory::write, memory::delete))
-        .routes(routes!(memory::versions))
+        .routes(routes!(professions::versions))
+        .routes(routes!(professions::affected))
+        .routes(routes!(environments::list, environments::create))
+        .routes(routes!(
+            environments::get,
+            environments::update,
+            environments::delete
+        ))
+        .routes(routes!(environments::affected))
+        .routes(routes!(credentials::list, credentials::create))
+        .routes(routes!(credentials::update, credentials::delete))
+        .routes(routes!(credentials::set_secret))
+        .routes(routes!(credentials::sign_in))
+        .routes(routes!(credentials::finish_sign_in))
+        .routes(routes!(credentials::check))
         .merge(skills::routes())
-        .routes(routes!(deployments::list, deployments::create))
-        .routes(routes!(deployments::get, deployments::update))
-        .routes(routes!(deployments::archive))
-        .routes(routes!(sessions::list, sessions::create))
-        .routes(routes!(sessions::get, sessions::delete))
-        .routes(routes!(sessions::events, sessions::send))
-        .routes(routes!(sessions::archive))
+        .routes(routes!(memory::list, memory::create))
+        .routes(routes!(memory::get, memory::update, memory::delete))
+        .routes(routes!(memory::affected))
+        .routes(routes!(memory::memories))
+        .routes(routes!(
+            memory::memory,
+            memory::write_memory,
+            memory::delete_memory
+        ))
+        .routes(routes!(memory::versions))
+        .routes(routes!(crews::list, crews::start))
+        .routes(routes!(crews::get))
+        .routes(routes!(crews::set_budget))
+        .routes(routes!(agents::get, agents::update, agents::delete))
+        .routes(routes!(agents::setup))
+        .routes(routes!(agents::send))
+        .routes(routes!(agents::stop))
+        .routes(routes!(agents::events))
         .routes(routes!(stream::follow))
+        .routes(routes!(agents::loops))
+        .routes(routes!(agents::end_loop))
+        .routes(routes!(agents::cards))
+        .routes(routes!(agents::click))
+        .routes(routes!(agents::decide))
+        .routes(routes!(agents::places))
         .merge(files::routes())
 }
 
-/// Workspaces and who may do what in them.
+/// Workspaces and who may do what in them, channels, and what agents are told about the models.
 pub fn for_admins() -> ApiRouter {
     ApiRouter::new()
+        .routes(routes!(models::set_note))
+        .routes(routes!(channels::list))
+        .routes(routes!(channels::assign))
         .routes(routes!(spaces::create))
         .routes(routes!(spaces::update, spaces::delete))
         .routes(routes!(spaces::members))
@@ -109,7 +116,5 @@ pub fn for_admins() -> ApiRouter {
 
 /// Addresses other services call; each checks its caller itself. They are not part of the API's description.
 pub fn for_services() -> Router<Arc<AppState>> {
-    Router::new()
-        .merge(services::router())
-        .merge(oauth::router())
+    services::router()
 }

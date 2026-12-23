@@ -4,4 +4,4 @@ for file in "$session"/*/pid; do
   [ -s "$file" ] && leaders+=("$(<"$file")")
 done
 [ ${#leaders[@]} -gt 0 ] && stop_groups "${leaders[@]}"
-rm -f "$session"/*/pid "$session/env" "$session/cwd"
+rm -f "$session"/*/pid "$session/env"

@@ -22,10 +22,10 @@ use switchboard_core::{
 use crate::command::{bounded, check_time};
 use client::{Body, Call, CallError, Client};
 pub use config::{AcaConfig, DEFAULT_HOOK_HEADERS, DiskImage, HookRouting, Vnet};
-use policy::egress_policy;
+use policy::{egress_policy, open_policy};
 
 const OWNER_LABEL: &str = "owner";
-const SESSION_LABEL: &str = "session";
+const AGENT_LABEL: &str = "agent";
 
 /// For calls that only read or change the state of a sandbox. Stopping writes its memory to storage first.
 const STATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -69,12 +69,8 @@ impl AcaSandboxes {
 
     fn create_body(&self, spec: &SandboxSpec) -> Result<Value, SandboxError> {
         let config = &self.config;
-        let routing = config
-            .vnet
-            .as_ref()
-            .map_or(HookRouting::Default, |vnet| vnet.hook_routing);
         let mut body = json!({
-            "labels": { OWNER_LABEL: config.owner, SESSION_LABEL: spec.session_id },
+            "labels": { OWNER_LABEL: config.owner, AGENT_LABEL: spec.agent_id },
             "sourcesRef": { "diskImage": match &config.image {
                 DiskImage::Public(name) => json!({ "name": name, "isPublic": true }),
                 DiskImage::Private(id) => json!({ "id": id }),
@@ -103,15 +99,24 @@ impl AcaSandboxes {
         if let Some(vnet) = &config.vnet {
             body["vnetConnectionName"] = json!(vnet.connection);
         }
-        if let Some(policy) = egress_policy(
+        if let Some(policy) = self.policy(spec)? {
+            body["egressPolicy"] = policy;
+        }
+        Ok(body)
+    }
+
+    fn policy(&self, spec: &SandboxSpec) -> Result<Option<Value>, SandboxError> {
+        let config = &self.config;
+        let routing = config
+            .vnet
+            .as_ref()
+            .map_or(HookRouting::Default, |vnet| vnet.hook_routing);
+        egress_policy(
             &spec.network,
             spec.hook.as_ref(),
             routing,
             &config.hook_headers,
-        )? {
-            body["egressPolicy"] = policy;
-        }
-        Ok(body)
+        )
     }
 
     /// A call without content about the sandbox itself.
@@ -183,6 +188,20 @@ impl SandboxProvider for AcaSandboxes {
         Ok(sandbox.id)
     }
 
+    async fn set_network(&self, id: &str, spec: &SandboxSpec) -> Result<(), SandboxError> {
+        let policy = self.policy(spec)?.unwrap_or_else(open_policy);
+        let call = Call {
+            method: Method::POST,
+            path: &["sandboxes", id, "egresspolicy"],
+            query: &[],
+            body: Body::Json(&policy),
+            timeout: STATE_TIMEOUT,
+            limit: MAX_ANSWER_BYTES,
+        };
+        self.send_running(id, &call).await?;
+        Ok(())
+    }
+
     async fn ensure_running(&self, id: &str) -> Result<(), SandboxError> {
         let started = Instant::now();
         loop {
@@ -190,7 +209,7 @@ impl SandboxProvider for AcaSandboxes {
                 Ok(state) => match state.as_str() {
                     "Running" => return Ok(()),
                     "Deleting" => return Err(SandboxError::Gone),
-                    // it does not recover; the cleanup deletes it once no session uses it
+                    // it does not recover; the cleanup deletes it once no agent uses it
                     "Failed" => {
                         tracing::warn!(sandbox = id, "the sandbox is broken");
                         return Err(SandboxError::Gone);
@@ -270,16 +289,6 @@ impl SandboxProvider for AcaSandboxes {
         Ok(())
     }
 
-    async fn suspend(&self, id: &str) -> Result<(), SandboxError> {
-        match self
-            .send_plain(Method::POST, &["sandboxes", id, "stop"])
-            .await
-        {
-            Err(error) if error.is("SandboxNotRunning") => Ok(()),
-            result => Ok(result.map(drop)?),
-        }
-    }
-
     async fn delete(&self, id: &str) -> Result<(), SandboxError> {
         match self.send_plain(Method::DELETE, &["sandboxes", id]).await {
             Err(error) if error.is("SandboxNotFound") => Ok(()),
@@ -310,7 +319,7 @@ impl SandboxProvider for AcaSandboxes {
                 }
                 Some(SandboxRecord {
                     id: sandbox.id,
-                    session_id: labels.remove(SESSION_LABEL)?,
+                    agent_id: labels.remove(AGENT_LABEL)?,
                 })
             })
             .collect())

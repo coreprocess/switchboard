@@ -1,11 +1,7 @@
-//! Teams behind the platform port: posting through the Bot Framework, reading threads through Graph. What is
-//! particular to Teams (channel names, attachments of activities, answers to commands) is below.
-
-use std::sync::LazyLock;
+//! Teams behind the platform port: posting through the Bot Framework, reading threads through Graph.
 
 use async_trait::async_trait;
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use regex::Regex;
 use serde::Deserialize;
 use url::{Url, form_urlencoded};
 
@@ -14,26 +10,22 @@ use super::{
     connector::{Connector, message_activity},
     graph::{Graph, extended, within},
     graph_message::GraphMessage,
+    limits::{self, message_number as number},
 };
 use crate::{
-    moment::system_now,
     platform::{
-        ChannelPlatform, ChannelRef, Fetched, ImageRef, Outbound, PlatformError, PlatformResult,
-        PostedThread, ThreadMessages, ThreadPage, ThreadSummary,
+        CardJson, ChannelPlatform, ChannelRef, Fetched, ImageLimits, ImageRef, ListedChannel,
+        Outbound, PlatformError, PlatformResult, ThreadMessages, ThreadPage, ThreadSummary,
     },
-    store::{Store, bindings::Team},
+    store::{Store, teams::Team},
 };
 
 const THREADS_PER_PAGE: &str = "20";
 const REPLIES_PER_PAGE: &str = "50";
 
-static MESSAGE_ID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\d{1,20}$").expect("a valid pattern"));
-
 const READ_ACCESS_HELP: &str = "Teams no longer grants Switchboard the permission to read this team’s channel \
     messages (`ChannelMessage.Read.Group`); this happens, for example, when the app is updated in place. Until it \
-    is restored, messages without @Switchboard do not reach the agents, agents cannot list or read threads, and \
-    agents taking over a thread start without its earlier messages.\n\n\
+    is restored, messages without @Switchboard do not reach the agents, and agents cannot read threads.\n\n\
     **To fix it**, a team owner installs the app again: **Manage team → Apps**, remove Switchboard, then \
     **Upload a custom app** there, choose the app package, select **Add** and accept the permissions.";
 
@@ -53,14 +45,6 @@ struct TeamChannels {
 struct TeamChannel {
     id: String,
     name: Option<String>,
-}
-
-/// A channel as Teams lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChannelInfo {
-    pub name: Option<String>,
-    /// Private and shared channels are missing in the team's list.
-    pub listed: bool,
 }
 
 pub struct TeamsPlatform {
@@ -103,17 +87,15 @@ impl TeamsPlatform {
             })
     }
 
-    /// The channel's Graph URL, which every URL the bot's token goes to must lie within, and the team. The team's
-    /// group is looked up once through the Bot Framework and kept.
-    async fn channel_scope(&self, channel: &ChannelRef) -> PlatformResult<(Url, Team)> {
+    /// The channel's Graph URL, which every URL the bot's token goes to must lie within. The team's group is looked up
+    /// once through the Bot Framework and kept.
+    async fn channel_scope(&self, channel: &ChannelRef) -> PlatformResult<Url> {
         let mut team = self.team(&channel.team_id).await?;
         let group_id = match team.group_id.take() {
             Some(group_id) => group_id,
             None => self.look_up_group(&team).await?,
         };
-        let scope = self.graph.channel_url(&group_id, &channel.channel_id);
-        team.group_id = Some(group_id);
-        Ok((scope, team))
+        Ok(self.graph.channel_url(&group_id, &channel.channel_id))
     }
 
     async fn look_up_group(&self, team: &Team) -> PlatformResult<String> {
@@ -124,64 +106,40 @@ impl TeamsPlatform {
         let group_id = details
             .aad_group_id
             .ok_or_else(|| PlatformError::failed("the team’s group ID is not known"))?;
-        let known = Team {
-            group_id: Some(group_id.clone()),
-            name: details.name,
-            ..team.clone()
-        };
         self.store
-            .remember_team(&known, system_now())
+            .set_team_details(&team.team_id, &group_id, details.name.as_deref())
             .await
             .map_err(database)?;
         Ok(group_id)
     }
 
-    /// The channel's display name (the General channel has none in the API), and whether the team's list has it.
-    pub async fn channel_info(&self, channel: &ChannelRef) -> PlatformResult<ChannelInfo> {
-        let team = self.team(&channel.team_id).await?;
-        let path = ["v3", "teams", &channel.team_id, "conversations"];
-        let channels: TeamChannels = self.connector.get(&team.service_url, &path).await?;
-        let found = channels
-            .conversations
-            .into_iter()
-            .find(|known| known.id == channel.channel_id);
-        Ok(match found {
-            None => ChannelInfo {
-                name: None,
-                listed: false,
-            },
-            Some(found) => ChannelInfo {
-                name: found.name.or_else(|| {
-                    (channel.channel_id == channel.team_id).then(|| "General".to_owned())
-                }),
-                listed: true,
-            },
-        })
-    }
-
-    /// Answers an activity where it was sent, also outside of channels.
+    /// Answers an activity where it was sent, also outside of channels. A click is no message one could answer, so the
+    /// answer to it only comes into its thread.
     pub async fn answer(&self, activity: &Activity, content: &Outbound) -> PlatformResult<()> {
         let (Some(service_url), Some(conversation_id)) =
             (&activity.service_url, &activity.conversation.id)
         else {
             return Err(PlatformError::failed("the activity names no conversation"));
         };
+        let message_id = activity.id.as_deref().filter(|_| !activity.is_invoke());
         self.connector
             .send(
                 service_url,
                 conversation_id,
-                activity.id.as_deref(),
+                message_id,
                 &message_activity(content),
             )
             .await?;
         Ok(())
     }
 
-    /// A thread's replies, page by page until at least `max` are read; `true` when Graph has further pages.
+    /// A thread's replies, newest first, page by page until `max` of them are messages before `before`; `true` when
+    /// Graph has further pages.
     async fn replies(
         &self,
         scope: &Url,
         thread: &Url,
+        before: u64,
         max: usize,
     ) -> PlatformResult<(Vec<GraphMessage>, bool)> {
         let mut first = extended(thread, &["replies"]);
@@ -190,7 +148,9 @@ impl TeamsPlatform {
         let mut replies = Vec::new();
         while let Some(url) = next.take_if(|_| replies.len() < max) {
             let page = self.graph.page(scope, &url).await?;
-            replies.extend(page.value);
+            replies.extend(page.value.into_iter().filter(|reply| {
+                reply.is_message() && number(&reply.id).is_some_and(|id| id < before)
+            }));
             next = page.next_link.as_deref().map(parse_link).transpose()?;
         }
         Ok((replies, next.is_some()))
@@ -210,35 +170,32 @@ fn link(team: Option<&Team>, channel: &ChannelRef, root_id: &str, message_id: &s
             query.append_pair("groupId", group_id);
         }
     }
-    let channel_id: String =
-        form_urlencoded::byte_serialize(channel.channel_id.as_bytes()).collect();
     format!(
-        "https://teams.microsoft.com/l/message/{channel_id}/{message_id}?{}",
+        "https://teams.microsoft.com/l/message/{}/{message_id}?{}",
+        encoded(&channel.channel_id),
         query.finish()
     )
 }
 
+fn encoded(text: &str) -> String {
+    form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
 /// Graph lists threads with their replies; the latest of them all is the thread's activity.
-fn summary(
-    team: &Team,
-    channel: &ChannelRef,
-    mut root: GraphMessage,
-) -> PlatformResult<ThreadSummary> {
+fn summary(mut root: GraphMessage) -> PlatformResult<ThreadSummary> {
     let replies = root.replies.take().unwrap_or_default();
     let mut last_activity = root.created()?;
-    for reply in &replies {
+    for reply in replies.iter().filter(|reply| reply.is_message()) {
         last_activity = last_activity.max(reply.created()?);
     }
     Ok(ThreadSummary {
-        url: link(Some(team), channel, &root.id, &root.id),
         root_id: root.id.clone(),
-        reply_count: replies.iter().filter(|reply| reply.is_message()).count(),
         last_activity,
         root: root.into_thread_message()?,
     })
 }
 
-/// Opaque cursors for agents; they carry a Graph link that is checked against the channel before use.
+/// A cursor carries a Graph link, which is checked against the channel before use.
 fn decode_cursor(scope: &Url, cursor: &str) -> Option<Url> {
     let link = String::from_utf8(BASE64_URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
     Url::parse(&link).ok().filter(|url| within(scope, url))
@@ -246,23 +203,32 @@ fn decode_cursor(scope: &Url, cursor: &str) -> Option<Url> {
 
 #[async_trait]
 impl ChannelPlatform for TeamsPlatform {
+    fn check_card(&self, card: &CardJson) -> Result<(), String> {
+        limits::check_card(card)
+    }
+
+    fn split_text<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        limits::split_text(text)
+    }
+
+    fn picture_limits(&self) -> ImageLimits {
+        limits::PICTURES
+    }
+
     async fn post_thread(
         &self,
         channel: &ChannelRef,
         content: &Outbound,
-    ) -> PlatformResult<PostedThread> {
+    ) -> PlatformResult<String> {
         let team = self.team(&channel.team_id).await?;
         let conversation_id = self
             .connector
             .create_conversation(&team, &channel.channel_id, &message_activity(content))
             .await?;
         let (_, root_id) = split_conversation_id(&conversation_id);
-        let root_id = root_id
-            .ok_or_else(|| PlatformError::failed("Teams did not return the new thread’s ID"))?;
-        Ok(PostedThread {
-            root_id: root_id.to_owned(),
-            url: link(Some(&team), channel, root_id, root_id),
-        })
+        root_id
+            .map(str::to_owned)
+            .ok_or_else(|| PlatformError::failed("Teams did not return the new thread’s ID"))
     }
 
     async fn reply(
@@ -302,16 +268,62 @@ impl ChannelPlatform for TeamsPlatform {
             .await
     }
 
-    async fn delete(
+    async fn react(
         &self,
         channel: &ChannelRef,
         root_id: &str,
         message_id: &str,
+        reaction: &str,
+        remove: bool,
     ) -> PlatformResult<()> {
         let team = self.team(&channel.team_id).await?;
+        let conversation_id = thread_id(channel, root_id);
         self.connector
-            .delete(&team.service_url, &thread_id(channel, root_id), message_id)
+            .react(
+                &team.service_url,
+                &conversation_id,
+                message_id,
+                reaction,
+                remove,
+            )
             .await
+    }
+
+    async fn list_channels(&self, team_id: &str) -> PlatformResult<Vec<ListedChannel>> {
+        let team = self.team(team_id).await?;
+        // activities do not always name their team
+        if team.group_id.is_none() || team.name.is_none() {
+            self.look_up_group(&team).await?;
+        }
+        let path = ["v3", "teams", team_id, "conversations"];
+        let channels: TeamChannels = self.connector.get(&team.service_url, &path).await?;
+        Ok(channels
+            .conversations
+            .into_iter()
+            .map(|channel| ListedChannel {
+                name: channel.name.unwrap_or_else(|| {
+                    // the General channel has the team's ID, and no name in this list
+                    let is_general = channel.id == team_id;
+                    if is_general { "General" } else { "Channel" }.to_owned()
+                }),
+                channel_id: channel.id,
+            })
+            .collect())
+    }
+
+    async fn channel_url(&self, channel: &ChannelRef, name: &str) -> PlatformResult<String> {
+        let team = self.team(&channel.team_id).await?;
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        if let Some(group_id) = &team.group_id {
+            query.append_pair("groupId", group_id);
+        }
+        query.append_pair("tenantId", &team.tenant_id);
+        let name = encoded(name).replace('+', "%20");
+        Ok(format!(
+            "https://teams.microsoft.com/l/channel/{}/{name}?{}",
+            encoded(&channel.channel_id),
+            query.finish()
+        ))
     }
 
     async fn message_url(
@@ -329,9 +341,10 @@ impl ChannelPlatform for TeamsPlatform {
         channel: &ChannelRef,
         cursor: Option<&str>,
     ) -> PlatformResult<ThreadPage> {
-        let (scope, team) = self.channel_scope(channel).await?;
+        let scope = self.channel_scope(channel).await?;
         let url = match cursor {
-            Some(cursor) => decode_cursor(&scope, cursor).ok_or(PlatformError::InvalidCursor)?,
+            Some(cursor) => decode_cursor(&scope, cursor)
+                .ok_or_else(|| PlatformError::failed("the cursor is not valid"))?,
             None => {
                 let mut first = extended(&scope, &["messages"]);
                 first.set_query(Some(&format!("$top={THREADS_PER_PAGE}&$expand=replies")));
@@ -339,67 +352,56 @@ impl ChannelPlatform for TeamsPlatform {
             }
         };
         let page = self.graph.page(&scope, &url).await?;
-        let threads = page
-            .value
-            .into_iter()
-            .filter(GraphMessage::is_message)
-            .map(|root| summary(&team, channel, root))
-            .collect::<PlatformResult<_>>()?;
+        let (roots, others): (Vec<_>, Vec<_>) =
+            page.value.into_iter().partition(GraphMessage::is_message);
         Ok(ThreadPage {
-            threads,
+            threads: roots
+                .into_iter()
+                .map(summary)
+                .collect::<PlatformResult<_>>()?,
+            gone: others
+                .into_iter()
+                .filter(GraphMessage::is_deleted)
+                .map(|root| root.id)
+                .collect(),
             cursor: page
                 .next_link
                 .map(|link| BASE64_URL_SAFE_NO_PAD.encode(link)),
         })
     }
 
-    async fn thread(
-        &self,
-        channel: &ChannelRef,
-        root_id: &str,
-    ) -> PlatformResult<Option<ThreadSummary>> {
-        // Teams message IDs are numbers; anything else (other platforms' IDs, dot segments) is no thread here
-        if !MESSAGE_ID.is_match(root_id) {
-            return Ok(None);
-        }
-        let (scope, team) = self.channel_scope(channel).await?;
-        let thread = extended(&scope, &["messages", root_id]);
-        let root = self.graph.message(&scope, &thread).await?;
-        let Some(mut root) = root.filter(|root| root.is_message() && root.id == root_id) else {
-            return Ok(None);
-        };
-        // Graph expands replies only when listing threads; one message's replies come from their own endpoint
-        let (replies, _) = self.replies(&scope, &thread, usize::MAX).await?;
-        root.replies = Some(replies);
-        summary(&team, channel, root).map(Some)
-    }
-
     async fn read_thread(
         &self,
         channel: &ChannelRef,
         root_id: &str,
+        before: Option<&str>,
         limit: usize,
-    ) -> PlatformResult<ThreadMessages> {
-        let (scope, _) = self.channel_scope(channel).await?;
+    ) -> PlatformResult<Option<ThreadMessages>> {
+        let before = before.map_or(Some(u64::MAX), number);
+        let (Some(root_number), Some(before)) = (number(root_id), before) else {
+            return Ok(None);
+        };
+        let scope = self.channel_scope(channel).await?;
         let thread = extended(&scope, &["messages", root_id]);
-        let root = self
-            .graph
-            .message(&scope, &thread)
-            .await?
-            .ok_or_else(|| PlatformError::failed("the thread was not found"))?;
-        // system events and deleted messages are read too
-        let (replies, more) = self.replies(&scope, &thread, limit * 2).await?;
-        let mut messages = std::iter::once(root)
-            .chain(replies)
-            .filter(GraphMessage::is_message)
-            .map(GraphMessage::into_thread_message)
-            .collect::<PlatformResult<Vec<_>>>()?;
-        messages.sort_by_key(|message| message.at);
-        let surplus = messages.len().saturating_sub(limit);
-        Ok(ThreadMessages {
-            messages: messages.split_off(surplus),
-            truncated: surplus > 0 || more,
-        })
+        let root = self.graph.message(&scope, &thread).await?;
+        let Some(root) = root.filter(|root| root.is_message() && root.id == root_id) else {
+            return Ok(None);
+        };
+        let (mut found, has_more) = self.replies(&scope, &thread, before, limit).await?;
+        if !has_more && root_number < before {
+            found.push(root);
+        }
+        found.sort_by_key(|message| std::cmp::Reverse(number(&message.id)));
+        let has_earlier = has_more || found.len() > limit;
+        found.truncate(limit);
+        Ok(Some(ThreadMessages {
+            messages: found
+                .into_iter()
+                .rev()
+                .map(GraphMessage::into_thread_message)
+                .collect::<PlatformResult<_>>()?,
+            has_earlier,
+        }))
     }
 
     async fn fetch_image(
@@ -408,7 +410,7 @@ impl ChannelPlatform for TeamsPlatform {
         image: &ImageRef,
         max_bytes: usize,
     ) -> PlatformResult<Fetched> {
-        let (scope, _) = self.channel_scope(channel).await?;
+        let scope = self.channel_scope(channel).await?;
         let url = Url::parse(&image.reference)
             .map_err(|_| PlatformError::failed("the image has no valid address"))?;
         self.graph.bytes(&scope, &url, max_bytes).await
@@ -416,7 +418,7 @@ impl ChannelPlatform for TeamsPlatform {
 
     /// Reads the channel's latest thread, which needs the same permission as every other read.
     async fn can_read(&self, channel: &ChannelRef) -> PlatformResult<bool> {
-        let (scope, _) = self.channel_scope(channel).await?;
+        let scope = self.channel_scope(channel).await?;
         let mut url = extended(&scope, &["messages"]);
         url.set_query(Some("$top=1"));
         match self.graph.page(&scope, &url).await {

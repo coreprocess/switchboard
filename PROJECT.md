@@ -53,10 +53,10 @@ Squash-merge and direct-push commits to `main` MUST follow:
 **Example:**
 
 ```
-[feature] Archive inactive conversations after a configurable time
+[feature] Delete inactive agents after a configurable time
 
-Idle sessions never end on their own and kept their sandboxes;
-SESSION_ARCHIVE_AFTER_DAYS bounds it.
+Idle agents never end on their own and kept their sandboxes;
+each workspace sets how long they stay.
 ```
 
 ### Version tags
@@ -103,7 +103,7 @@ The configuration (environment variables), the HTTP API, the tools agents get (n
 | `db/migrations/` | The database schema |
 | `spec/` | Architecture, behaviour in Teams, the generated API description |
 | `sandbox/` | The sandbox image |
-| `prompt/` | What Switchboard adds to the prompts of sessions in Teams channels |
+| `prompt/` | What Switchboard adds to the system prompt of every agent |
 | `teams-app/` | The Teams app package |
 | `examples/kubernetes/` | Example manifests |
 | `dev/` | Local operation and development resources in Azure |

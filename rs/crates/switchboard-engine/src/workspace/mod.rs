@@ -1,53 +1,58 @@
-//! A session's sandbox: created when a tool first needs it, with skills, files and memory in place.
+//! The sandbox of an agent, and of those of its subagents that share it: created when a tool first needs it, with
+//! skills, files and memory in place, and kept in line with the setups of its users.
 
+mod access;
+mod desk;
+mod equipment;
 mod memory;
-mod setup;
-mod uploads;
+mod packages;
+mod paths;
+mod prepare;
+mod skills;
 
 use std::{
-    collections::BTreeMap,
+    collections::HashSet,
     future::Future,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 use switchboard_core::{
     Error,
-    memory::MemoryStore,
+    event::{EventBody, ProblemKind},
     sandbox::{ExecOutput, SandboxError},
-    session::{MemoryAccess, Resource, Session, SessionSkill},
-    vault::{CredentialAuth, GITHUB_HOSTS, GithubApp},
 };
 use switchboard_sandbox::shell::{Shell, ShellOutput};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, run::Halt};
+use crate::{Engine, flow::Halt};
+pub(crate) use desk::Desk;
+pub(crate) use equipment::{Mount, Variable};
 use memory::MemoryState;
-
-pub(crate) const WORKSPACE: &str = "/workspace";
-pub(crate) const SKILLS_ROOT: &str = "/workspace/skills";
-pub(crate) const MEMORY_ROOT: &str = "/mnt/memory";
-pub(crate) const UPLOADS_ROOT: &str = "/mnt/session/uploads";
+pub(crate) use memory::Note;
+pub(crate) use paths::{
+    FILES_ROOT, MEMORY_ROOT, SKILLS_ROOT, WORKSPACE, file_path, home_of, plain_name, shell_word,
+    skill_dir,
+};
 
 /// A sandbox that answered within this time still runs; after it, it may have been suspended.
 const SURELY_RUNNING: Duration = Duration::from_secs(60);
-
 /// How long a busy provider is asked again.
 const PATIENCE: Duration = Duration::from_secs(120);
-
 const SHORT_COMMAND: Duration = Duration::from_secs(50);
 
-/// What went wrong with a sandbox. The model hears about the first kind; the second ends the run.
+/// What went wrong with a sandbox. The model hears about the first kind; the second ends the call.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WorkspaceError {
     #[error(transparent)]
     Sandbox(#[from] SandboxError),
     #[error("{0}")]
-    Session(#[from] Error),
+    Internal(#[from] Error),
 }
 
 impl WorkspaceError {
-    /// What the model is told, or why the run ends.
+    /// What the model is told, or why nothing can be told.
     pub fn for_model(self) -> Result<String, Halt> {
         match self {
             Self::Sandbox(SandboxError::Gone) => Ok(format!(
@@ -55,176 +60,73 @@ impl WorkspaceError {
                  one."
             )),
             Self::Sandbox(error) => Ok(format!("{error}.")),
-            Self::Session(error) => Err(error.into()),
+            // what is noted about the sandbox and its memory is written only by the pod that runs the crew
+            Self::Internal(error) => Err(Halt::of_step(error)),
         }
     }
-}
-
-/// An environment variable with a credential.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Variable {
-    pub name: String,
-    pub credential_id: String,
-    pub hosts: Vec<String>,
-    /// Whose tokens it stands for, when it belongs to a GitHub App.
-    pub github: Option<GithubApp>,
-}
-
-/// A memory store as the session sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Mount {
-    pub store: MemoryStore,
-    pub access: MemoryAccess,
-    pub instructions: Option<String>,
 }
 
 pub(crate) struct Workspace {
     engine: Engine,
-    session_id: String,
-    vault_ids: Vec<String>,
-    resources: Vec<Resource>,
-    /// Of all agents of the session: they share the sandbox.
-    skills: Vec<SessionSkill>,
-    session: Session,
+    crew_id: String,
+    /// The agent the sandbox belongs to.
+    owner_id: String,
+    /// Held while the sandbox is created or changed.
     sandbox: Mutex<Option<Sandbox>>,
     memory: Mutex<MemoryState>,
-    mounts: OnceCell<Vec<Mount>>,
-    variables: OnceCell<Vec<Variable>>,
-    /// Held while a subagent is started, so that two calls don't take the same one.
-    pub starting: Mutex<()>,
-    /// Held while uploads are written into the sandbox.
+    /// Held while files of messages are written into the sandbox.
     placing: Mutex<()>,
+    /// The calls that use the sandbox now.
+    users: AtomicUsize,
 }
 
+/// What this pod knows about the running sandbox.
 struct Sandbox {
     id: String,
+    /// Directories and packages are in place, so somebody may have worked in it.
+    ready: bool,
     answered: Instant,
+    /// What it was made from.
+    fingerprint: String,
+    /// What it may reach.
+    access: String,
+    /// The skills in it; absent until this pod looked.
+    skills: Option<String>,
+    /// The working directories that are there.
+    homes: HashSet<String>,
 }
 
-/// The directory of a skill.
-pub(crate) fn skill_dir(name: &str) -> String {
-    format!("{SKILLS_ROOT}/{name}")
-}
+/// Counts one user of the sandbox for as long as it lives.
+pub(crate) struct Visit<'a>(&'a Workspace);
 
-/// Where an uploaded file is found. Its name comes from outside and must not lead elsewhere.
-pub(crate) fn upload_path(mount_path: Option<&str>, name: &str) -> String {
-    let parts: Vec<String> = mount_path
-        .unwrap_or(name)
-        .split('/')
-        .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
-        .filter(|part| !matches!(part.trim(), "" | "." | ".."))
-        .collect();
-    let inner = if parts.is_empty() {
-        "file".to_owned()
-    } else {
-        parts.join("/")
-    };
-    format!("{UPLOADS_ROOT}/{inner}")
-}
-
-/// A text as one word of a shell command.
-pub(crate) fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Workspace {
-    pub fn new(engine: Engine, session: &Session) -> Self {
-        let mut skills: Vec<SessionSkill> = Vec::new();
-        let agents = std::iter::once(&session.agent).chain(&session.agent.subagents);
-        for skill in agents.flat_map(|agent| &agent.skills) {
-            // one directory per name: the session's own agent comes first
-            if !skills.iter().any(|known| known.name == skill.name) {
-                skills.push(skill.clone());
-            }
-        }
+    pub fn new(engine: Engine, crew_id: &str, owner_id: &str) -> Self {
         Self {
             engine,
-            session_id: session.id.clone(),
-            vault_ids: session.vault_ids.clone(),
-            resources: session.resources.clone(),
-            skills,
-            session: session.clone(),
+            crew_id: crew_id.to_owned(),
+            owner_id: owner_id.to_owned(),
             sandbox: Mutex::default(),
             memory: Mutex::default(),
-            mounts: OnceCell::new(),
-            variables: OnceCell::new(),
-            starting: Mutex::default(),
             placing: Mutex::default(),
+            users: AtomicUsize::new(0),
         }
     }
 
-    /// The credentials the session's scripts may use; of two with the same name, the first vault's.
-    pub async fn variables(&self) -> Result<&[Variable], Error> {
-        let load = async {
-            let mut variables: BTreeMap<String, Variable> = BTreeMap::new();
-            for vault_id in &self.vault_ids {
-                for credential in self.engine.db.credentials(vault_id).await? {
-                    let (name, hosts, github) = match credential.auth {
-                        CredentialAuth::EnvironmentVariable {
-                            secret_name,
-                            allowed_hosts,
-                        } => (secret_name, allowed_hosts, None),
-                        CredentialAuth::GithubApp(app) => {
-                            let hosts = GITHUB_HOSTS.map(str::to_owned).into();
-                            (app.secret_name.clone(), hosts, Some(app))
-                        }
-                        CredentialAuth::StaticBearer { .. }
-                        | CredentialAuth::McpOauth { .. }
-                        | CredentialAuth::AzureIdentity { .. } => continue,
-                    };
-                    variables.entry(name.clone()).or_insert(Variable {
-                        name,
-                        credential_id: credential.id,
-                        hosts,
-                        github,
-                    });
-                }
-            }
-            Ok(variables.into_values().collect())
-        };
-        Ok(self.variables.get_or_try_init(|| load).await?)
-    }
-
-    pub fn has_memory(&self) -> bool {
-        self.resources
-            .iter()
-            .any(|resource| matches!(resource, Resource::MemoryStore { .. }))
-    }
-
-    pub async fn mounts(&self) -> Result<&[Mount], Error> {
-        let load = async {
-            let mut mounts: Vec<Mount> = Vec::new();
-            for resource in &self.resources {
-                let Resource::MemoryStore {
-                    memory_store_id,
-                    access,
-                    instructions,
-                } = resource
-                else {
-                    continue;
-                };
-                let store = self.engine.db.memory_store(memory_store_id).await?;
-                let Some(store) = store.filter(|store| store.archived_at.is_none()) else {
-                    tracing::warn!(session = %self.session_id, store = %memory_store_id, "the memory store is gone");
-                    continue;
-                };
-                if !mounts.iter().any(|mount| mount.store.id == store.id) {
-                    mounts.push(Mount {
-                        store,
-                        access: *access,
-                        instructions: instructions.clone(),
-                    });
-                }
-            }
-            Ok(mounts)
-        };
-        Ok(self.mounts.get_or_try_init(|| load).await?)
+    fn visit(&self) -> Visit<'_> {
+        self.users.fetch_add(1, Ordering::SeqCst);
+        Visit(self)
     }
 
     /// Runs a command of the model and waits for its end.
-    pub async fn run(
+    async fn run(
         &self,
-        thread_id: &str,
+        shell_id: &str,
         command: &str,
         timeout: Duration,
         output_limit: usize,
@@ -232,74 +134,44 @@ impl Workspace {
     ) -> Result<ShellOutput, WorkspaceError> {
         let id = self.id().await?;
         let shell = Shell::new(&*self.engine.sandboxes, &id, output_limit);
-        let output = shell.run(thread_id, command, timeout, cancel).await;
+        let output = shell.run(shell_id, command, timeout, cancel).await;
         self.seen(&id, output).await
     }
 
-    pub async fn restart_shell(&self, thread_id: &str) -> Result<(), WorkspaceError> {
+    async fn restart_shell(&self, shell_id: &str) -> Result<(), WorkspaceError> {
         let id = self.id().await?;
         let shell = Shell::new(&*self.engine.sandboxes, &id, 0);
-        self.seen(&id, shell.restart(thread_id).await).await
+        self.seen(&id, shell.restart(shell_id).await).await
     }
 
     /// Runs a short command of Switchboard itself.
-    pub async fn exec(&self, command: &str) -> Result<ExecOutput, WorkspaceError> {
+    async fn exec(&self, command: &str) -> Result<ExecOutput, WorkspaceError> {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
         let output = patiently(|| sandboxes.exec(&id, command, SHORT_COMMAND)).await;
         self.seen(&id, output).await
     }
 
-    /// Reads a file of at most `limit` bytes.
-    pub async fn read_file(&self, path: &str, limit: usize) -> Result<Vec<u8>, WorkspaceError> {
+    async fn read_file(&self, path: &str, limit: usize) -> Result<Vec<u8>, WorkspaceError> {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
         let content = patiently(|| sandboxes.read_file(&id, path, limit)).await;
         self.seen(&id, content).await
     }
 
-    pub async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), WorkspaceError> {
+    async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), WorkspaceError> {
         let id = self.id().await?;
         let sandboxes = &self.engine.sandboxes;
         let written = patiently(|| sandboxes.write_file(&id, path, content)).await;
         self.seen(&id, written).await
     }
 
-    /// Makes sure that the sandbox runs and has the latest uploads and the newest memory.
-    pub async fn ready(&self) -> Result<(), WorkspaceError> {
-        self.place_uploads().await?;
-        self.pull_memory().await
-    }
-
-    /// The running sandbox; created and filled when there is none yet.
+    /// The sandbox that was made ready.
     async fn id(&self) -> Result<String, WorkspaceError> {
-        let mut sandbox = self.sandbox.lock().await;
-        if let Some(known) = &mut *sandbox {
-            let id = known.id.clone();
-            if known.answered.elapsed() > SURELY_RUNNING {
-                if let Err(error) = self.wake(&id).await {
-                    // the next use looks at what is stored, and creates a new one when nothing is
-                    *sandbox = None;
-                    return Err(error);
-                }
-                known.answered = Instant::now();
-            }
-            return Ok(id);
-        }
-        let id = self.prepare().await?;
-        *sandbox = Some(Sandbox {
-            id: id.clone(),
-            answered: Instant::now(),
-        });
-        Ok(id)
-    }
-
-    async fn wake(&self, id: &str) -> Result<(), WorkspaceError> {
-        let woken = patiently(|| self.engine.sandboxes.ensure_running(id)).await;
-        if woken == Err(SandboxError::Gone) {
-            self.forget_stored().await?;
-        }
-        Ok(woken?)
+        let sandbox = self.sandbox.lock().await;
+        // another call lost it: this one does not go on in an empty one unnoticed
+        let known = sandbox.as_ref().ok_or(SandboxError::Gone)?;
+        Ok(known.id.clone())
     }
 
     /// Remembers what an answer says about the sandbox it came from.
@@ -310,32 +182,60 @@ impl Workspace {
     ) -> Result<T, WorkspaceError> {
         let mut sandbox = self.sandbox.lock().await;
         // a late answer says nothing about the sandbox that took the place of the lost one
-        if sandbox.as_ref().is_none_or(|known| known.id != id) {
+        let Some(known) = sandbox.as_mut().filter(|known| known.id == id) else {
             return Ok(result?);
-        }
+        };
         match &result {
             Err(SandboxError::Gone) => {
                 *sandbox = None;
-                self.forget_stored().await?;
+                self.forget_lost().await?;
             }
-            // the next use asks first whether it still runs
-            Err(SandboxError::Failed(_)) => *sandbox = None,
-            _ => {
-                if let Some(sandbox) = &mut *sandbox {
-                    sandbox.answered = Instant::now();
+            // the next call asks first whether it still runs
+            Err(SandboxError::Failed(_)) => {
+                if let Some(long_ago) = Instant::now().checked_sub(2 * SURELY_RUNNING) {
+                    known.answered = long_ago;
                 }
             }
+            _ => known.answered = Instant::now(),
         }
         Ok(result?)
     }
 
-    /// The session has no sandbox any more.
-    async fn forget_stored(&self) -> Result<(), WorkspaceError> {
-        tracing::warn!(session = %self.session_id, "the sandbox is gone");
+    /// The provider does not have the sandbox any more.
+    async fn forget_lost(&self) -> Result<(), WorkspaceError> {
         self.engine
             .db
-            .set_sandbox(&self.session_id, &self.engine.owner, None)
+            .remove_sandbox(&self.owner_id, &self.engine.owner)
             .await?;
+        self.report_replaced("The sandbox was lost; its files are gone.")
+            .await
+    }
+
+    /// Shows in the log of everyone who uses the sandbox that its files are gone. The agents themselves are told with
+    /// their next request, when they see that their sandbox is another one.
+    async fn report_replaced(&self, message: &str) -> Result<(), WorkspaceError> {
+        tracing::warn!(agent = %self.owner_id, "{message}");
+        let db = &self.engine.db;
+        let agents = db
+            .agents_of_crews(std::slice::from_ref(&self.crew_id))
+            .await?;
+        for agent in agents
+            .iter()
+            .filter(|agent| agent.sandbox_of == self.owner_id)
+        {
+            let mut step = match db.step(&agent.id, &self.engine.owner).await {
+                Ok(step) => step,
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            step.event(&EventBody::Problem {
+                kind: ProblemKind::SandboxReplaced,
+                message: message.to_owned(),
+                retrying: false,
+            })
+            .await?;
+            step.commit().await?;
+        }
         Ok(())
     }
 }
@@ -355,38 +255,5 @@ where
             }
             result => return result,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uploads_stay_in_their_directory() {
-        assert_eq!(
-            upload_path(None, "report 1.pdf"),
-            "/mnt/session/uploads/report 1.pdf"
-        );
-        assert_eq!(
-            upload_path(Some("in/data.csv"), "x"),
-            "/mnt/session/uploads/in/data.csv"
-        );
-        for bad in [
-            "../../etc/passwd",
-            "/etc/passwd",
-            "a/../../etc/passwd",
-            "..",
-            "",
-        ] {
-            let path = upload_path(None, bad);
-            assert!(path.starts_with("/mnt/session/uploads/"), "{path}");
-            assert!(!path.contains(".."), "{path}");
-        }
-    }
-
-    #[test]
-    fn words_carry_no_commands() {
-        assert_eq!(shell_word("a'; rm -rf / #"), r"'a'\''; rm -rf / #'");
     }
 }

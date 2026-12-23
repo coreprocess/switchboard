@@ -53,10 +53,13 @@ async fn the_provider_keeps_its_contract() {
     let containers = Containers(format!("test-{}", random_token(12)));
     let provider = containers.provider();
     let id = provider
-        .create(&support::spec("sesn_docker"))
+        .create(&support::spec("agent_docker"))
         .await
         .expect("a container");
-    support::check_provider(&provider, &id, "sesn_docker").await;
+    support::check_provider(&provider, &id, "agent_docker").await;
+    let paused = Command::new("docker").args(["pause", &id]).status();
+    assert!(paused.expect("docker runs").success());
+    support::check_waking(&provider, &id).await;
     support::check_gone(&provider, &id).await;
     assert_eq!(provider.list().await, Ok(Vec::new()));
 }
@@ -69,7 +72,7 @@ async fn the_shell_runs_commands() {
     let containers = Containers(format!("test-{}", random_token(12)));
     let provider = containers.provider();
     let id = provider
-        .create(&support::spec("sesn_shell"))
+        .create(&support::spec("agent_shell"))
         .await
         .expect("a container");
     support::check_shell(&provider, &id).await;

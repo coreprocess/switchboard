@@ -27,7 +27,7 @@ type Props = {
     onDraft: (hasDraft: boolean) => void;
 };
 
-/** Shows and changes one file. What a session writes meanwhile is never overwritten unseen. */
+/** Shows and changes one file. What an agent writes meanwhile is never overwritten unseen. */
 export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: Props) {
     const { column, rowCentered, small } = useLayoutStyles();
     const notify = useNotify();
@@ -114,7 +114,7 @@ export function MemoryEditor({ storeId, memory, isDeleted, canEdit, onDraft }: P
                     </Button>
                 </div>
             )}
-            <LeaveGuard isDirty={isDirty && canEdit && !saving.isPending} />
+            <LeaveGuard isDirty={isDirty && canEdit} />
         </EditingContext>
     );
 }

@@ -2,14 +2,14 @@
 //! them, so the servers need not be reachable from the sandbox.
 
 use serde::Deserialize;
-use switchboard_core::agent::McpServer;
+use switchboard_core::environment::McpServer;
 use url::Url;
 
-use super::{ToolError, ToolResult, absolute, files::load, refused};
+use super::{ToolError, ToolResult, files::load, refused};
 use crate::{
     calls::CallEnd,
     mcp::{McpError, McpHttp},
-    workspace::Workspace,
+    workspace::Desk,
 };
 
 /// A file is held in memory on its way.
@@ -23,18 +23,18 @@ pub(super) struct TransferInput {
 }
 
 pub(super) async fn download(
-    workspace: &Workspace,
+    desk: &Desk,
     http: &McpHttp,
     servers: &[McpServer],
     input: TransferInput,
 ) -> ToolResult {
     let url = link(servers, &input.url)?;
-    let path = absolute(&input.file_path);
+    let path = desk.absolute(&input.file_path);
     let file = http
         .download(&url, MAX_TRANSFER_BYTES)
         .await
         .map_err(|error| refused(format!("The file was not downloaded: {error}.")))?;
-    workspace.write_file(&path, &file.content).await?;
+    desk.write_file(&path, &file.content).await?;
     let size = file.content.len();
     Ok(CallEnd::text(match file.media_type {
         Some(media_type) => format!("{path} was written ({size} bytes, {media_type})."),
@@ -43,14 +43,14 @@ pub(super) async fn download(
 }
 
 pub(super) async fn upload(
-    workspace: &Workspace,
+    desk: &Desk,
     http: &McpHttp,
     servers: &[McpServer],
     input: TransferInput,
 ) -> ToolResult {
     let url = link(servers, &input.url)?;
-    let path = absolute(&input.file_path);
-    let content = load(workspace, &path, MAX_TRANSFER_BYTES).await?;
+    let path = desk.absolute(&input.file_path);
+    let content = load(desk, &path, MAX_TRANSFER_BYTES).await?;
     let size = content.len();
     let said = http
         .upload(&url, content)
@@ -100,6 +100,8 @@ fn link(servers: &[McpServer], text: &str) -> Result<Url, ToolError> {
 
 #[cfg(test)]
 mod tests {
+    use switchboard_core::tool::ToolRules;
+
     use super::*;
 
     fn servers() -> Vec<McpServer> {
@@ -111,6 +113,7 @@ mod tests {
         .map(|url| McpServer {
             name: "s".to_owned(),
             url: (*url).to_owned(),
+            tools: ToolRules::default(),
         })
         .collect()
     }

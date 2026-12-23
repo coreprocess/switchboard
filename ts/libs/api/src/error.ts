@@ -21,12 +21,30 @@ export class ApiError extends Error {
     }
 }
 
+/** A request that got no answer. */
+export class UnreachableError extends Error {
+    constructor(cause: unknown) {
+        super('The server cannot be reached.', { cause });
+        this.name = 'UnreachableError';
+    }
+}
+
 /** No request can be sent before the person signs in again. */
 export class SignInEndedError extends Error {
     constructor() {
         super('Your sign-in has ended.');
         this.name = 'SignInEndedError';
     }
+}
+
+/** Whether the person has to sign in again: the browser has no sign-in left, or the server refuses it. */
+export function isSignInEnded(error: unknown): boolean {
+    return error instanceof SignInEndedError || (error instanceof ApiError && error.status === 401);
+}
+
+/** Whether what was asked for does not exist, or not for the person who asks. */
+export function isNotFound(error: unknown): boolean {
+    return error instanceof ApiError && error.status === 404;
 }
 
 /** Whether asking again cannot help. Everything else, like a lost network in any form, may pass. */

@@ -148,19 +148,12 @@ type SwitchProps = {
     value: boolean;
     onChange: (value: boolean) => void;
     hint?: string;
-    /** Shown, but not for this person to change. */
-    isDisabled?: boolean;
 };
 
-export function SwitchField({ label, value, onChange, hint, isDisabled }: SwitchProps) {
+export function SwitchField({ label, value, onChange, hint }: SwitchProps) {
     const isEditing = useIsEditing();
     const field = (
-        <Switch
-            label={label}
-            disabled={!isEditing || isDisabled}
-            checked={value}
-            onChange={(_, data) => onChange(data.checked)}
-        />
+        <Switch label={label} disabled={!isEditing} checked={value} onChange={(_, data) => onChange(data.checked)} />
     );
     return hint === undefined ? field : <Field hint={hint}>{field}</Field>;
 }

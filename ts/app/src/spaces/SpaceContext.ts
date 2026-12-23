@@ -1,4 +1,4 @@
-import type { Rights, Session, SpaceView } from '@this/switchboard-api/types.ts';
+import type { Agent, Rights, SpaceView } from '@this/switchboard-api/types.ts';
 import { createContext, useContext } from 'react';
 import { usePerson } from '../signin/SignInContext.ts';
 
@@ -36,10 +36,27 @@ export function useCan(right: Right): boolean {
     return useSpace().rights[right] === true;
 }
 
-/** People write to the sessions they started where they may run agents, and to all of them with `continue_all`. */
-export function useCanContinue(session: Session): boolean {
+type Started = Pick<Agent, 'started_by'>;
+
+/** People who may start agents do with their own ones what they like; for those of others they need the right. */
+function useOwnOr(right: Right, { started_by }: Started): boolean {
     const { identity } = usePerson();
+    const canStart = useCanStart();
+    const canAll = useCan(right);
+    return canAll || (canStart && started_by?.id === identity.id);
+}
+
+export function useCanStart(): boolean {
     const canRun = useCan('run');
-    const canContinueAll = useCan('continue_all');
-    return canContinueAll || (canRun && session.metadata.created_by_id === identity.id);
+    const canConfigure = useCan('configure');
+    return canRun || canConfigure;
+}
+
+/** Messages, stopping, answers to cards, decisions about calls, ending loops. */
+export function useCanWrite(agent: Started): boolean {
+    return useOwnOr('continue_all', agent);
+}
+
+export function useCanDelete(agent: Started): boolean {
+    return useOwnOr('configure', agent);
 }

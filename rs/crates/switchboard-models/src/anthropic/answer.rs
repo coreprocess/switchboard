@@ -4,8 +4,8 @@ use serde_json::{Map, Value, json};
 use switchboard_core::{
     content::Block,
     model::{ModelError, ModelResponse, ModelStop, Provider, TextSink},
-    session::Usage,
     tool_input,
+    usage::Usage,
 };
 
 use crate::{

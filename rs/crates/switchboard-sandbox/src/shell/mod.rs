@@ -237,8 +237,8 @@ mod tests {
     #[test]
     fn a_session_name_is_one_directory() {
         assert_eq!(
-            session_dir("sthr_01AB").as_deref(),
-            Ok("/tmp/switchboard/sthr_01AB")
+            session_dir("agent_01AB").as_deref(),
+            Ok("/tmp/switchboard/agent_01AB")
         );
         for bad in ["", "..", "a/b", "a b", "$(id)", "ä"] {
             assert!(session_dir(bad).is_err(), "{bad}");

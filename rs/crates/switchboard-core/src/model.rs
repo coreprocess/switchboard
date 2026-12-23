@@ -7,11 +7,13 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 use crate::{
-    agent::Effort,
     content::{Block, Message},
     money::Usd,
-    session::Usage,
+    setup::Effort,
+    usage::Usage,
 };
+
+const MAX_STRENGTHS_CHARS: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +82,37 @@ pub struct ModelInfo {
     /// Absent when Switchboard knows no price: such a model cannot be used with a budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
+}
+
+/// What an admin says about a model; agents see it when they choose one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ModelNote {
+    /// 1 is the strongest league.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub league: Option<i32>,
+    /// What the model is good at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strengths: Option<String>,
+}
+
+impl ModelNote {
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.league.is_some_and(|league| !(1..=9).contains(&league)) {
+            return Err(crate::Error::invalid("league: 1 (strongest) to 9"));
+        }
+        let chars = self
+            .strengths
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .count();
+        if chars > MAX_STRENGTHS_CHARS {
+            return Err(crate::Error::invalid(format!(
+                "strengths: at most {MAX_STRENGTHS_CHARS} characters"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// A tool as a model sees it.

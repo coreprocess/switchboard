@@ -13,10 +13,10 @@ use reqwest::{Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use switchboard_core::{
+    credential::{Credential, CredentialAuth},
     sse::Parser,
-    vault::{Credential, CredentialAuth},
 };
-use tokio::sync::Mutex;
+use tokio::{runtime::Handle, sync::Mutex};
 use tokio_util::sync::CancellationToken;
 
 use super::{CLIENT_NAME, McpError, McpHttp, describe};
@@ -30,6 +30,8 @@ const VERSION_HEADER: &str = "mcp-protocol-version";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Queries over large databases and documents take minutes.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// For what a server is told without waiting for an answer.
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// An answer beyond this is an error of the server, not something to read.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOOL_PAGES: usize = 50;
@@ -69,25 +71,12 @@ enum Answer {
 }
 
 impl McpHttp {
-    /// Opens a session with the server, with the credential the vaults hold for it.
+    /// Opens a session with the server. It ends when nobody holds the connection any more.
     pub(crate) async fn connect(
         &self,
         url: &str,
-        vault_ids: &[String],
-    ) -> Result<McpConnection, McpError> {
-        let credential = self
-            .db
-            .credential_for_server(vault_ids, url)
-            .await
-            .map_err(|error| McpError::Failed(error.to_string()))?;
-        self.connect_with(url, credential).await
-    }
-
-    pub(crate) async fn connect_with(
-        &self,
-        url: &str,
         credential: Option<Credential>,
-    ) -> Result<McpConnection, McpError> {
+    ) -> Result<Arc<McpConnection>, McpError> {
         let connection = McpConnection {
             client: self.clone(),
             url: url.to_owned(),
@@ -99,8 +88,69 @@ impl McpHttp {
         tokio::time::timeout(SETUP_TIMEOUT, connection.start_session())
             .await
             .map_err(|_| too_slow())??;
-        Ok(connection)
+        Ok(Arc::new(connection))
     }
+}
+
+/// A request the server works on. When it is dropped before the answer came, because somebody cancelled it or its time
+/// was over, the server is told, so that it does not go on for nobody.
+struct Pending {
+    connection: Arc<McpConnection>,
+    id: i64,
+    negotiated: Negotiated,
+    is_over: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.is_over {
+            return;
+        }
+        let (connection, negotiated) = (self.connection.clone(), self.negotiated.clone());
+        let body = json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": self.id, "reason": "nobody waits for the answer any more"},
+        });
+        in_background(async move { connection.post(&body, &negotiated).await.map(drop) });
+    }
+}
+
+/// Many servers hold memory for a session until they are told that it is over.
+impl Drop for McpConnection {
+    fn drop(&mut self) {
+        let negotiated = self.negotiated();
+        if negotiated.session.is_none() {
+            return;
+        }
+        let (client, url) = (self.client.clone(), self.url.clone());
+        let credential = self.credential.clone();
+        in_background(async move {
+            let token = match &credential {
+                Some(credential) => Some(client.bearer(credential, None).await?),
+                None => None,
+            };
+            let request = client.http.delete(&url);
+            let request = with_headers(request, token.as_deref(), &negotiated);
+            let sent = request.send().await;
+            sent.map(drop)
+                .map_err(|error| McpError::Failed(describe(&error)))
+        });
+    }
+}
+
+/// Tells a server something nobody waits for.
+fn in_background(message: impl Future<Output = Result<(), McpError>> + Send + 'static) {
+    // without a runtime the process ends
+    let Ok(runtime) = Handle::try_current() else {
+        return;
+    };
+    runtime.spawn(async move {
+        match tokio::time::timeout(FAREWELL_TIMEOUT, message).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!(%error, "an MCP server was not told"),
+            Err(_) => tracing::debug!("an MCP server was not told in time"),
+        }
+    });
 }
 
 impl McpConnection {
@@ -145,7 +195,7 @@ impl McpConnection {
         Ok(())
     }
 
-    pub async fn tools(&self) -> Result<Vec<McpTool>, McpError> {
+    pub async fn tools(self: &Arc<Self>) -> Result<Vec<McpTool>, McpError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
@@ -191,25 +241,9 @@ impl McpConnection {
         }
     }
 
-    /// Ends the session with the server; many servers hold memory for it.
-    pub async fn close(&self) {
-        let negotiated = self.negotiated();
-        if negotiated.session.is_none() {
-            return;
-        }
-        let Ok(token) = self.bearer(None).await else {
-            return;
-        };
-        let request = self.client.http.delete(&self.url);
-        let request = with_headers(request, token.as_deref(), &negotiated);
-        if let Err(error) = request.timeout(Duration::from_secs(5)).send().await {
-            tracing::debug!(error = describe(&error), "an MCP session was not closed");
-        }
-    }
-
     /// Sends a request and waits for its answer, once more in a new session when the server forgot the old one.
     async fn request(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
         account: Option<&str>,
@@ -232,19 +266,30 @@ impl McpConnection {
     }
 
     async fn attempt(
-        &self,
+        self: &Arc<Self>,
         id: i64,
         body: &Value,
         account: Option<&str>,
         negotiated: &Negotiated,
     ) -> Result<Answer, McpError> {
-        let response = self.send(body, account, negotiated).await?;
-        if response.status() == StatusCode::NOT_FOUND && negotiated.session.is_some() {
-            return Ok(Answer::SessionLost);
-        }
-        let response = checked(response).await?;
-        let result = self.read_answer(response, id, negotiated).await?;
-        Ok(Answer::Result(result))
+        let mut pending = Pending {
+            connection: Arc::clone(self),
+            id,
+            negotiated: negotiated.clone(),
+            is_over: false,
+        };
+        let answer = async {
+            let response = self.send(body, account, negotiated).await?;
+            if response.status() == StatusCode::NOT_FOUND && negotiated.session.is_some() {
+                return Ok(Answer::SessionLost);
+            }
+            let response = checked(response).await?;
+            let result = self.read_answer(response, id, negotiated).await?;
+            Ok(Answer::Result(result))
+        };
+        let answer = answer.await;
+        pending.is_over = true;
+        answer
     }
 
     async fn post(&self, body: &Value, negotiated: &Negotiated) -> Result<Response, McpError> {
@@ -265,7 +310,7 @@ impl McpConnection {
         }
         let (Some(credential), Some(token)) = (&self.credential, token) else {
             return Err(McpError::Unauthorized(
-                "the server wants a sign-in, and the session's vaults hold no credential for it"
+                "the server wants a sign-in, and the environment holds no credential for it"
                     .to_owned(),
             ));
         };

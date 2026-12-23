@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::{ToolResult, input, refused};
-use crate::{calls::CallEnd, workspace::Workspace};
+use crate::{calls::CallEnd, workspace::Desk};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LONGEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -22,14 +22,9 @@ pub(super) struct BashInput {
     restart: bool,
 }
 
-pub(super) async fn bash(
-    workspace: &Workspace,
-    thread_id: &str,
-    input: BashInput,
-    cancel: &CancellationToken,
-) -> ToolResult {
+pub(super) async fn bash(desk: &Desk, input: BashInput, cancel: &CancellationToken) -> ToolResult {
     if input.restart {
-        workspace.restart_shell(thread_id).await?;
+        desk.restart_shell().await?;
     }
     let command = input.command.unwrap_or_default();
     if command.trim().is_empty() {
@@ -43,9 +38,7 @@ pub(super) async fn bash(
         .timeout_ms
         .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
         .clamp(Duration::from_secs(1), LONGEST_TIMEOUT);
-    let result = workspace
-        .run(thread_id, &command, timeout, OUTPUT_LIMIT, cancel)
-        .await?;
+    let result = desk.run(&command, timeout, OUTPUT_LIMIT, cancel).await?;
 
     let output = result.output.trim_end();
     let end = match result.exit_code {
@@ -56,7 +49,7 @@ pub(super) async fn bash(
             "[stopped after {} seconds: the time was over]",
             timeout.as_secs()
         )),
-        None if cancel.is_cancelled() => Some("[stopped: the user interrupted it]".to_owned()),
+        None if cancel.is_cancelled() => Some("[stopped before it ended]".to_owned()),
         None => Some("[the command did not end by itself]".to_owned()),
     };
     let parts: Vec<&str> = [Some(output), end.as_deref()]

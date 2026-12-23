@@ -33,17 +33,10 @@
                     "scopes": ["team"],
                     "commands": [
                         {
-                            "title": "settings",
-                            "description": "Admins: connect this channel to a deployment and set up its job"
-                        },
-                        {
                             "title": "status",
-                            "description": "Show the channel's deployments, job and active conversations"
+                            "description": "Show which agent has this channel and whether it works"
                         },
-                        { "title": "pause", "description": "Admins: turn the channel's job off" },
-                        { "title": "resume", "description": "Admins: turn the channel's job on" },
-                        { "title": "run", "description": "Admins: start a job run now" },
-                        { "title": "disconnect", "description": "Admins: disconnect Switchboard from this channel" }
+                        { "title": "help", "description": "Show how to talk to the agent of this channel" }
                     ]
                 }
             ]

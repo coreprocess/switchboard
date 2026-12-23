@@ -1,19 +1,19 @@
 //! One pod's part of Switchboard in a chat platform: the shared parts every module works with, and the loops in
-//! the background. Pods share nothing but the database and the sessions.
+//! the background. Pods share nothing but the database.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
-use switchboard_core::{id::random_token, service::SessionService};
+use switchboard_core::service::AgentService;
 use time::OffsetDateTime;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use url::Url;
 
 use crate::{
-    config::TeamsConfig, error::Result, moment::system_now, platform::ChannelPlatform,
-    relay::Followers, store::Store,
+    config::TeamsConfig, error::Result, followers::Followers, moment::system_now,
+    platform::ChannelPlatform, store::Store,
 };
 
 /// How often a step is repeated that should not be lost.
@@ -23,71 +23,54 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// How long a session lease lasts without being renewed, and how often it is renewed.
-    pub lease: Duration,
-    pub renew: Duration,
-    /// How often a followed session is looked at although nothing was reported.
-    pub drain: Duration,
-    /// How often sessions nobody follows are looked at.
+    /// How often agents with waiting people are looked at although nothing was signalled, and what was left behind is
+    /// tidied.
     pub sweep: Duration,
-    pub scheduler: Duration,
-    /// How long a delivery may take to create a session, and how long others wait for it.
-    pub claim: Duration,
-    pub claim_wait: Duration,
-    pub claim_poll: Duration,
-    /// The pause before a step of a delivery is repeated; it doubles every time.
+    /// How long one attempt to handle an activity may take.
+    pub activity: Duration,
+    /// The pause before a step is repeated; it doubles every time.
     pub repeat: Duration,
-    pub wait_tick: Duration,
-    /// How often one pod checks that the bound channels can be read.
-    pub access_check: Duration,
+    /// How often one pod looks at all teams and channels.
+    pub channel_check: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            lease: Duration::from_secs(60),
-            renew: Duration::from_secs(20),
-            drain: Duration::from_secs(15),
             sweep: Duration::from_secs(60),
-            scheduler: Duration::from_secs(15),
-            claim: Duration::from_secs(90),
-            claim_wait: Duration::from_secs(30),
-            claim_poll: Duration::from_millis(500),
+            activity: Duration::from_secs(2 * 60),
             repeat: Duration::from_secs(1),
-            wait_tick: Duration::from_secs(10),
-            access_check: Duration::from_secs(15 * 60),
+            channel_check: Duration::from_secs(15 * 60),
         }
     }
 }
 
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
-/// What a pod is made of; the clock, the timing and the pod's name are only set by tests.
+/// What a pod is made of; the clock and the timing are only set by tests.
 pub struct Parts {
     pub config: Arc<TeamsConfig>,
     pub store: Store,
-    pub sessions: Arc<dyn SessionService>,
+    pub agents: Arc<dyn AgentService>,
     pub platform: Arc<dyn ChannelPlatform>,
     pub clock: Clock,
     pub timing: Timing,
-    pub pod_id: String,
 }
 
 impl Parts {
     pub fn new(
         config: Arc<TeamsConfig>,
         store: Store,
-        sessions: Arc<dyn SessionService>,
+        agents: Arc<dyn AgentService>,
         platform: Arc<dyn ChannelPlatform>,
     ) -> Self {
         Self {
             config,
             store,
-            sessions,
+            agents,
             platform,
             clock: Arc::new(system_now),
             timing: Timing::default(),
-            pod_id: format!("pod-{}", random_token(16)),
         }
     }
 }
@@ -96,15 +79,10 @@ impl Parts {
 pub struct Switchboard {
     pub config: Arc<TeamsConfig>,
     pub store: Store,
-    pub sessions: Arc<dyn SessionService>,
-    /// Reads go through `read`, so a refused one is noticed.
+    pub agents: Arc<dyn AgentService>,
     pub platform: Arc<dyn ChannelPlatform>,
     pub timing: Timing,
-    /// Names this pod in leases and claims.
-    pub pod_id: String,
     pub followers: Followers,
-    /// When this pod last looked at each job.
-    pub job_checks: Mutex<HashMap<String, OffsetDateTime>>,
     /// Asks everything in the background to finish.
     pub stopping: CancellationToken,
     pub tasks: TaskTracker,
@@ -118,12 +96,10 @@ impl Switchboard {
         Arc::new_cyclic(|this| Self {
             config: parts.config,
             store: parts.store,
-            sessions: parts.sessions,
+            agents: parts.agents,
             platform: parts.platform,
             timing: parts.timing,
-            pod_id: parts.pod_id,
             followers: Followers::default(),
-            job_checks: Mutex::default(),
             stopping: CancellationToken::new(),
             tasks: TaskTracker::new(),
             clock: parts.clock,
@@ -135,13 +111,19 @@ impl Switchboard {
         (self.clock)()
     }
 
-    /// Starts following sessions, the sweep (with the daily cleanup and the check of read access), the scheduler
-    /// of jobs and the timer of waits.
+    /// An address people open.
+    pub fn public_url(&self, path: &[&str]) -> Url {
+        let mut url = self.config.public_url.clone();
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.pop_if_empty().extend(path);
+        }
+        url
+    }
+
+    /// Starts following agents and the sweep.
     pub fn start(&self) {
-        self.spawn(Self::watch_sessions);
+        self.spawn(Self::watch_agents);
         self.spawn(Self::sweep_loop);
-        self.spawn(Self::job_loop);
-        self.spawn(Self::wait_loop);
     }
 
     /// Runs work in the background; `stop` waits for it.
@@ -154,8 +136,7 @@ impl Switchboard {
         }
     }
 
-    /// Stops the background work and releases this pod's leases, so another pod takes over at once. Steps that
-    /// have begun are finished, within limits.
+    /// Stops the background work. Steps that have begun are finished, within limits.
     pub async fn stop(&self) {
         self.stopping.cancel();
         self.tasks.close();
@@ -165,11 +146,10 @@ impl Switchboard {
         {
             tracing::warn!("background work did not finish in time");
         }
-        self.release_followed().await;
     }
 
-    /// Repeats a step that fails for a passing reason, for about half a minute. A step that fails must not have had
-    /// its effect.
+    /// Repeats a step that fails for a passing reason, for about half a minute. The step has to be one that may be done
+    /// twice: after an error nobody knows whether it had its effect.
     pub async fn persistently<T, F>(&self, step: impl Fn() -> F) -> Result<T>
     where
         F: Future<Output = Result<T>>,
@@ -178,7 +158,7 @@ impl Switchboard {
         for _ in 0..REPEATS {
             match step().await {
                 Err(error) if error.is_passing() => {
-                    tracing::warn!(%error, "a step of a delivery failed; it is repeated");
+                    tracing::warn!(%error, "a step failed; it is repeated");
                 }
                 done => return done,
             }

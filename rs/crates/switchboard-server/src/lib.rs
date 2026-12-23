@@ -12,7 +12,10 @@ use axum::{
     extract::{MatchedPath, Request},
     middleware::from_fn_with_state,
 };
-use switchboard_core::model::Models;
+use switchboard_core::{
+    model::Models,
+    service::{ChannelService, Integration},
+};
 use switchboard_db::{Db, wake::Wake};
 use switchboard_engine::Engine;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
@@ -43,6 +46,10 @@ pub struct AppState {
     pub engine: Engine,
     pub models: Arc<dyn Models>,
     pub authenticator: Authenticator,
+    /// What adds tools and places to agents, such as Teams.
+    pub integrations: Vec<Arc<dyn Integration>>,
+    /// Assigns channels; absent without an integration that has some.
+    pub channels: Option<Arc<dyn ChannelService>>,
 }
 
 type ApiRouter = OpenApiRouter<Arc<AppState>>;
@@ -51,8 +58,7 @@ type ApiRouter = OpenApiRouter<Arc<AppState>>;
 #[openapi(
     info(
         title = "Switchboard",
-        description = "Agents, their definitions and their sessions. Every answer that is not a success carries an \
-                       `ErrorBody`.",
+        description = "Agents and what they work with. Every answer that is not a success carries an `ErrorBody`.",
         version = "1"
     ),
     components(schemas(
@@ -100,23 +106,21 @@ pub fn openapi_json() -> String {
     json
 }
 
-/// The whole application. `teams` answers the address of the bot.
-pub fn app(state: Arc<AppState>, teams: Option<Router>) -> Router {
+/// The whole application. `hooks` answers the addresses the services of integrations call.
+pub fn app(state: Arc<AppState>, hooks: Router) -> Router {
     let users = routes::for_users().route_layer(from_fn_with_state(state.clone(), require_user));
     let admins = routes::for_admins().route_layer(from_fn_with_state(state.clone(), require_admin));
     let (api, _) = describe(users, admins);
-    let mut app = api
-        .merge(routes::for_services())
+    api.merge(routes::for_services())
         .merge(mcp::router(&state))
-        .with_state(state.clone());
-    if let Some(teams) = teams {
-        app = app.merge(teams);
-    }
-    app.fallback_service(web::app(&state.config)).layer(
-        TraceLayer::new_for_http()
-            .make_span_with(request_span)
-            .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
-    )
+        .with_state(state.clone())
+        .merge(hooks)
+        .fallback_service(web::app(&state.config))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(request_span)
+                .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
+        )
 }
 
 /// The method and the route as declared: an address as sent can carry codes and tokens.

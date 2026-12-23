@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 use switchboard_core::{
     Result,
-    vault::{CredentialAuth, GITHUB_HOSTS, GithubApp},
+    credential::{CredentialAuth, GITHUB_HOSTS, GithubApp},
 };
 use switchboard_db::credentials::Secret;
 use switchboard_sandbox::hook::{self, HookRequest, HookResponse, OutboundRequest};
@@ -25,11 +25,11 @@ impl Engine {
         token: &str,
         request: &HookRequest,
     ) -> Result<Option<HookResponse>> {
-        let Some(session) = self.db.session_by_hook_token(&token_hash(token)).await? else {
+        let Some(sandbox) = self.db.sandbox_by_hook_token(&token_hash(token)).await? else {
             return Ok(None);
         };
-        let mut secrets = Vec::with_capacity(session.placeholders.len());
-        for (placeholder, credential_id) in session.placeholders {
+        let mut secrets = Vec::with_capacity(sandbox.placeholders.len());
+        for (placeholder, credential_id) in sandbox.placeholders {
             let Some(credential) = self.db.credential(&credential_id).await? else {
                 continue;
             };
@@ -48,7 +48,7 @@ impl Engine {
                         Ok(secret) => secrets.extend(secret),
                         Err(reason) => {
                             tracing::warn!(
-                                session = session.session_id,
+                                agent = sandbox.agent_id,
                                 credential = credential_id,
                                 reason,
                                 "a request to GitHub got no token"

@@ -1,8 +1,8 @@
-// Follows a session over the event stream, across broken connections and the regular end of streams.
+// Follows an agent over the event stream, across broken connections and the regular end of streams.
 
 import { isFinalError } from './error.ts';
 import { StreamParser } from './sse.ts';
-import type { SessionEvent, TextPreview } from './types.ts';
+import type { AgentEvent, TextPreview } from './types.ts';
 
 /** The server sends a sign of life every 15 seconds; a connection that is silent for longer is dead. */
 const SILENCE_MS = 45_000;
@@ -19,7 +19,7 @@ export type Follower = {
     signal: AbortSignal;
     /** Opens a stream that begins after the given event. */
     open: (afterSeq: number, signal: AbortSignal) => Promise<Response>;
-    onEvent: (event: SessionEvent) => void;
+    onEvent: (event: AgentEvent) => void;
     onText: (text: TextPreview) => void;
     onConnection: (connection: Connection) => void;
     pause?: Pause;
@@ -45,8 +45,8 @@ export async function untilAnswered<T>(request: () => Promise<T>, persistence: P
     }
 }
 
-/** Runs until the signal ends it. Throws when the server refuses, for example because the session was deleted. */
-export async function followSession(follower: Follower): Promise<void> {
+/** Runs until the signal ends it. Throws when the server refuses, for example because the agent was deleted. */
+export async function followAgent(follower: Follower): Promise<void> {
     const { signal, open, onEvent, onText, onConnection, pause = sleep } = follower;
     let seq = follower.afterSeq;
     let failures = 0;
@@ -60,7 +60,7 @@ export async function followSession(follower: Follower): Promise<void> {
             for await (const message of messages(response, connection)) {
                 hasReceived = true;
                 if (message.event === 'event') {
-                    const event: SessionEvent = JSON.parse(message.data);
+                    const event: AgentEvent = JSON.parse(message.data);
                     if (event.seq > seq) {
                         seq = event.seq;
                         onEvent(event);

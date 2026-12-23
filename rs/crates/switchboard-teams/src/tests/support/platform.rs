@@ -3,9 +3,13 @@
 use async_trait::async_trait;
 
 use super::world::{Post, Reading, World};
-use crate::platform::{
-    Author, ChannelPlatform, ChannelRef, Fetched, ImageRef, Outbound, PlatformError,
-    PlatformResult, PostedThread, ThreadMessage, ThreadMessages, ThreadPage, ThreadSummary,
+use crate::{
+    platform::{
+        Author, CardJson, ChannelPlatform, ChannelRef, Fetched, ImageLimits, ImageRef,
+        ListedChannel, Outbound, PlatformError, PlatformResult, ThreadMessage, ThreadMessages,
+        ThreadPage, ThreadSummary,
+    },
+    teams::limits,
 };
 
 const PAGE: usize = 20;
@@ -41,9 +45,7 @@ fn summary(thread: &[Post]) -> Option<ThreadSummary> {
     let root = visible.iter().find(|post| post.is_root())?;
     Some(ThreadSummary {
         root_id: root.id.clone(),
-        url: url(&root.id, &root.id),
         root: message(root),
-        reply_count: visible.len() - 1,
         last_activity: visible.last()?.at,
     })
 }
@@ -56,21 +58,45 @@ impl World {
             Reading::Down => Err(PlatformError::failed("the platform does not answer")),
         }
     }
+
+    fn try_reply(
+        &self,
+        channel: &ChannelRef,
+        root_id: &str,
+        content: &Outbound,
+    ) -> PlatformResult<String> {
+        self.try_post(Some(root_id), content)?;
+        let thread = self.thread(&channel.channel_id, root_id);
+        if thread.iter().all(|post| post.deleted) {
+            return Err(PlatformError::MessageGone);
+        }
+        Ok(self.posted(&channel.channel_id, Some(root_id), content).id)
+    }
 }
 
 #[async_trait]
 impl ChannelPlatform for World {
+    fn check_card(&self, card: &CardJson) -> Result<(), String> {
+        limits::check_card(card)
+    }
+
+    fn split_text<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        limits::split_text(text)
+    }
+
+    fn picture_limits(&self) -> ImageLimits {
+        limits::PICTURES
+    }
+
     async fn post_thread(
         &self,
         channel: &ChannelRef,
         content: &Outbound,
-    ) -> PlatformResult<PostedThread> {
-        self.try_post(None, content)?;
-        let post = self.posted(&channel.channel_id, None, content);
-        Ok(PostedThread {
-            url: url(&post.id, &post.id),
-            root_id: post.id,
-        })
+    ) -> PlatformResult<String> {
+        let posted = self.try_post(None, content);
+        let posted = posted.map(|()| self.posted(&channel.channel_id, None, content).id);
+        self.meanwhile.happen().await;
+        posted
     }
 
     async fn reply(
@@ -79,11 +105,9 @@ impl ChannelPlatform for World {
         root_id: &str,
         content: &Outbound,
     ) -> PlatformResult<String> {
-        self.try_post(Some(root_id), content)?;
-        if matches!(content, Outbound::Text { text, .. } if self.refuses(text)) {
-            return Err(PlatformError::failed("the platform does not answer"));
-        }
-        Ok(self.posted(&channel.channel_id, Some(root_id), content).id)
+        let posted = self.try_reply(channel, root_id, content);
+        self.meanwhile.happen().await;
+        posted
     }
 
     async fn update(
@@ -93,21 +117,34 @@ impl ChannelPlatform for World {
         message_id: &str,
         content: &Outbound,
     ) -> PlatformResult<()> {
-        self.try_post(Some(root_id), content)?;
-        self.changed(message_id, content)
+        let updated = self.try_post(Some(root_id), content).and_then(|()| {
+            self.changed(message_id, content)
+                .then_some(())
+                .ok_or(PlatformError::MessageGone)
+        });
+        self.meanwhile.happen().await;
+        updated
+    }
+
+    async fn react(
+        &self,
+        _channel: &ChannelRef,
+        root_id: &str,
+        message_id: &str,
+        reaction: &str,
+        remove: bool,
+    ) -> PlatformResult<()> {
+        Self::react(self, root_id, message_id, reaction, remove)
             .then_some(())
             .ok_or(PlatformError::MessageGone)
     }
 
-    async fn delete(
-        &self,
-        _channel: &ChannelRef,
-        _root_id: &str,
-        message_id: &str,
-    ) -> PlatformResult<()> {
-        Self::delete(self, message_id)
-            .then_some(())
-            .ok_or(PlatformError::MessageGone)
+    async fn list_channels(&self, _team_id: &str) -> PlatformResult<Vec<ListedChannel>> {
+        Ok(self.listed.lock().expect("no poison").clone())
+    }
+
+    async fn channel_url(&self, channel: &ChannelRef, _name: &str) -> PlatformResult<String> {
+        Ok(format!("https://chat.example.com/{}", channel.channel_id))
     }
 
     async fn message_url(
@@ -128,46 +165,42 @@ impl ChannelPlatform for World {
         let start: usize = cursor
             .unwrap_or("0")
             .parse()
-            .map_err(|_| PlatformError::InvalidCursor)?;
+            .map_err(|_| PlatformError::Rejected("the cursor is not valid".to_owned()))?;
         let all = self.threads(&channel.channel_id);
+        let page = all.iter().skip(start).take(PAGE);
         Ok(ThreadPage {
-            cursor: (start + PAGE < all.len()).then(|| (start + PAGE).to_string()),
-            threads: all
-                .iter()
-                .skip(start)
-                .take(PAGE)
-                .filter_map(|thread| summary(thread))
+            gone: page
+                .clone()
+                .filter(|thread| summary(thread).is_none())
+                .map(|thread| thread[0].root_id.clone())
                 .collect(),
+            cursor: (start + PAGE < all.len()).then(|| (start + PAGE).to_string()),
+            threads: page.filter_map(|thread| summary(thread)).collect(),
         })
-    }
-
-    async fn thread(
-        &self,
-        channel: &ChannelRef,
-        root_id: &str,
-    ) -> PlatformResult<Option<ThreadSummary>> {
-        self.try_read()?;
-        Ok(summary(&self.thread(&channel.channel_id, root_id)))
     }
 
     async fn read_thread(
         &self,
         channel: &ChannelRef,
         root_id: &str,
+        before: Option<&str>,
         limit: usize,
-    ) -> PlatformResult<ThreadMessages> {
+    ) -> PlatformResult<Option<ThreadMessages>> {
         self.try_read()?;
+        if summary(&self.thread(&channel.channel_id, root_id)).is_none() {
+            return Ok(None);
+        }
         let all: Vec<ThreadMessage> = self
             .thread(&channel.channel_id, root_id)
             .iter()
-            .filter(|post| !post.deleted)
+            .filter(|post| !post.deleted && before.is_none_or(|before| post.id.as_str() < before))
             .map(message)
             .collect();
         let start = all.len().saturating_sub(limit);
-        Ok(ThreadMessages {
-            truncated: start > 0,
+        Ok(Some(ThreadMessages {
+            has_earlier: start > 0,
             messages: all.into_iter().skip(start).collect(),
-        })
+        }))
     }
 
     async fn fetch_image(

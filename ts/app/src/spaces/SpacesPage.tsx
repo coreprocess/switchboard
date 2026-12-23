@@ -13,10 +13,13 @@ import { TextField } from '../ui/fields.tsx';
 import { ListPage } from '../ui/ListPage.tsx';
 import { Moment } from '../ui/Moment.tsx';
 import { AdminsOnly } from './AdminsOnly.tsx';
+import { withSpace } from './chosenSpace.ts';
+import { retentionText } from './spaceForm.ts';
 
 const columns: Column<SpaceView>[] = [
     { label: 'Name', render: ({ name }) => name },
     { label: 'Allowed MCP servers', isNumber: true, render: ({ mcp_servers }) => mcp_servers?.length ?? 0 },
+    { label: 'Deletes agents after', render: ({ retention_days }) => retentionText(retention_days) },
     { label: 'Changed', render: ({ updated_at }) => <Moment time={updated_at} /> },
 ];
 
@@ -28,7 +31,8 @@ function NewSpaceDialog({ onClose }: { onClose: () => void }) {
             title="New workspace"
             submitLabel="Create"
             submit={() => answer(api.POST('/v1/spaces', { body: { name, mcp_servers: [] } }))}
-            onDone={({ id }) => navigate(`/workspaces/${id}`)}
+            // whoever creates a workspace goes on by filling it
+            onDone={({ id }) => navigate(`/workspaces/${id}`, { state: withSpace(id) })}
             onClose={onClose}
         >
             <TextField label="Name" isRequired value={name} onChange={setName} />
@@ -42,7 +46,7 @@ function Spaces() {
         <>
             <ListPage
                 title="Workspaces"
-                about="A workspace holds agents with everything they need, and their sessions. People see and do in it what you allow them."
+                about="A workspace holds agents and everything they need. People see and do in it what you allow them."
                 actions={
                     <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsCreating(true)}>
                         New workspace
@@ -62,7 +66,7 @@ function Spaces() {
 
 export function SpacesPage() {
     return (
-        <AdminsOnly>
+        <AdminsOnly title="Workspaces">
             <Spaces />
         </AdminsOnly>
     );

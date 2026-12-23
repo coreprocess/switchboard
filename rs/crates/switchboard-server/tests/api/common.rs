@@ -1,6 +1,7 @@
-//! A server without a port: requests go straight into its router.
+//! A server without a port: requests go straight into its router. No engine runs behind it: `pod` plays that part, so
+//! that a test decides what agents do.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -11,15 +12,13 @@ use axum::{
 };
 use serde_json::{Value, json};
 use switchboard_core::{
+    Timestamp,
     azure::{TokenError, TokenSource},
-    content::{Block, Message},
     model::{
-        ModelError, ModelInfo, ModelRequest, ModelResponse, ModelStop, Models, Processing,
-        Provider, TextSink,
+        ModelError, ModelInfo, ModelRequest, ModelResponse, Models, Processing, Provider, TextSink,
     },
-    session::Usage,
 };
-use switchboard_db::{testing::TestDb, wake::Wake};
+use switchboard_db::{Db, testing::TestDb, wake::Wake};
 use switchboard_engine::{Engine, EngineConfig};
 use switchboard_sandbox::docker::{DockerConfig, DockerSandboxes};
 use switchboard_server::{
@@ -30,91 +29,44 @@ use switchboard_server::{
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-/// Repeats what it was told last. Some words make it do something else: `work` says so and uses a tool, `integrate`
-/// calls a custom tool, `hand back` shares the files that came with it, `recall` repeats the conversation's first message, `hang` goes on until it is interrupted.
-struct Echo;
+use crate::teams::Teams;
 
-fn echo(messages: &[Message]) -> (Vec<Block>, ModelStop) {
-    let text = messages.last().expect("a message").text();
-    let calls = |name: &str, input: Value| Block::ToolUse {
-        id: format!("call_{}", messages.len()),
-        name: name.to_owned(),
-        input,
-    };
-    let says = |text: &str| Block::Text {
-        text: text.to_owned(),
-    };
-    if text.starts_with("hand back") {
-        let paths = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("- ")?.rsplit_once(" ("))
-            .enumerate();
-        let content = paths.map(|(index, (path, _))| Block::ToolUse {
-            id: format!("call_{}_{index}", messages.len()),
-            name: "share_file".to_owned(),
-            input: json!({"file_path": path}),
-        });
-        return (content.collect(), ModelStop::ToolUse);
-    }
-    match text.as_str() {
-        "" => (vec![says("Done.")], ModelStop::EndTurn),
-        "work" => {
-            let content = vec![
-                says("Let me look."),
-                calls("bash", json!({"command": "true"})),
-            ];
-            (content, ModelStop::ToolUse)
-        }
-        "integrate" => (vec![calls("order", json!({}))], ModelStop::ToolUse),
-        "recall" => (vec![says(&messages[0].text())], ModelStop::EndTurn),
-        _ => (vec![says(&text)], ModelStop::EndTurn),
-    }
-}
+/// Two models nobody asks anything.
+struct Deployed;
 
 #[async_trait]
-impl Models for Echo {
+impl Models for Deployed {
     async fn list(&self) -> Result<Vec<ModelInfo>, ModelError> {
-        Ok(vec![ModelInfo {
-            id: "echo".to_owned(),
+        let model = |id: &str, processing| ModelInfo {
+            id: id.to_owned(),
             provider: Provider::Openai,
-            model: "echo".to_owned(),
+            model: id.to_owned(),
             version: "1".to_owned(),
             resource: "test".to_owned(),
-            processing: Processing::Eu,
+            processing,
             context_window: 100_000,
             max_output_tokens: 1_000,
             price: None,
-        }])
+        };
+        let region = Processing::Region {
+            name: "swedencentral".to_owned(),
+        };
+        Ok(vec![model("sol", Processing::Eu), model("luna", region)])
     }
 
     async fn respond(
         &self,
-        request: ModelRequest,
-        sink: &dyn TextSink,
-        cancel: &CancellationToken,
+        _request: ModelRequest,
+        _sink: &dyn TextSink,
+        _cancel: &CancellationToken,
     ) -> Result<ModelResponse, ModelError> {
-        let text = request.messages.last().expect("a message").text();
-        if text == "hang" {
-            cancel.cancelled().await;
-            return Err(ModelError::Cancelled);
-        }
-        let (content, stop) = echo(&request.messages);
-        if let Some(Block::Text { text }) = content.first() {
-            sink.text(text);
-        }
-        Ok(ModelResponse {
-            content,
-            thinking_summary: None,
-            stop,
-            usage: Usage::default(),
-        })
+        panic!("no engine runs");
     }
 }
 
 pub struct Server {
     app: Router,
     pub token: Option<String>,
-    stop: CancellationToken,
     pub test_db: Arc<TestDb>,
 }
 
@@ -155,7 +107,7 @@ impl Server {
         .expect("a configuration");
         let db = test_db.db.clone();
         let wake = Wake::start(&db);
-        let models: Arc<dyn Models> = Arc::new(Echo);
+        let models: Arc<dyn Models> = Arc::new(Deployed);
         let engine_config = EngineConfig {
             mcp_identity_servers: config.mcp_identity_servers.clone(),
             ..EngineConfig::default()
@@ -168,8 +120,7 @@ impl Server {
             Arc::new(NoAzure),
             engine_config,
         );
-        let stop = CancellationToken::new();
-        tokio::spawn(engine.clone().run(stop.clone()));
+        let teams = Arc::new(Teams { db: db.clone() });
         let state = AppState {
             authenticator: authenticator(&config.sign_in),
             config,
@@ -177,11 +128,12 @@ impl Server {
             wake,
             engine,
             models,
+            integrations: vec![teams.clone()],
+            channels: Some(teams),
         };
         Self {
-            app: app(Arc::new(state), None),
+            app: app(Arc::new(state), Router::new()),
             token: None,
-            stop,
             test_db,
         }
     }
@@ -215,51 +167,67 @@ impl Server {
         value
     }
 
-    /// An agent that repeats everything, ready to start; returns the deployment's ID.
-    pub async fn deploy(&self) -> String {
-        self.deploy_agent(json!({"name": "echo", "model": {"id": "echo"}}))
-            .await
+    pub fn db(&self) -> &Db {
+        &self.test_db.db
     }
 
-    /// The same, for local agents to talk to.
-    pub async fn deploy_open(&self) -> String {
-        self.deploy_agent_open(json!({"name": "echo", "model": {"id": "echo"}}))
-            .await
-    }
-
-    pub async fn deploy_agent_open(&self, agent: Value) -> String {
-        let deployment = self.deploy_agent(agent).await;
-        self.open_to_local_agents(&deployment, true).await;
-        deployment
-    }
-
-    pub async fn deploy_agent(&self, agent: Value) -> String {
-        let space = self.space().await;
-        self.deploy_in(&space, agent).await
-    }
-
-    /// The same in a workspace of one's choice.
-    pub async fn deploy_in(&self, space: &str, agent: Value) -> String {
-        let create = |path: &'static str, mut body: Value| async move {
-            body["space_id"] = json!(space);
-            self.ok("POST", path, Some(body)).await
-        };
-        let agent = create("/v1/agents", agent).await;
+    /// A new environment in the workspace; returns its ID.
+    pub async fn environment(&self, space: &str, name: &str) -> String {
         let environment =
-            json!({"name": agent["name"], "config": {"networking": {"type": "unrestricted"}}});
-        let environment = create("/v1/environments", environment).await;
-        let deployment = json!({
-            "name": agent["name"], "agent": {"id": agent["id"]}, "environment_id": environment["id"],
-        });
-        let deployment = create("/v1/deployments", deployment).await;
-        deployment["id"].as_str().expect("an ID").to_owned()
+            json!({"space_id": space, "name": name, "networking": {"type": "limited"}});
+        id_of(&self.ok("POST", "/v1/environments", Some(environment)).await)
     }
 
-    /// Lets local agents reach the deployment, which only an admin's request does.
-    pub async fn open_to_local_agents(&self, deployment: &str, is_open: bool) {
-        let path = format!("/v1/deployments/{deployment}");
+    /// A new environment in the first workspace; returns the path of its credentials.
+    pub async fn credentials(&self) -> String {
+        let environment = self.environment(&self.space().await, "main").await;
+        format!("/v1/environments/{environment}/credentials")
+    }
+
+    /// Lets a person begin a sign-in to the credential's MCP server.
+    pub async fn begin_sign_in(&self, state: &str, credential_id: &str, person_id: &str) {
+        let flow = json!({
+            "verifier": "x", "redirect_uri": "x", "issuer": "x", "issuer_in_response": false,
+            "token_endpoint": "https://mcp.example.com/token", "client_id": "x", "resource": "x",
+        });
+        let soon = Timestamp::now() + Duration::from_secs(60);
+        let started = self
+            .db()
+            .start_flow(state, credential_id, person_id, &flow, soon)
+            .await;
+        started.expect("started");
+    }
+
+    /// A profession in the first workspace, with an environment of its own; returns its ID.
+    pub async fn profession(&self, name: &str, extra: Value) -> String {
+        let space = self.space().await;
+        self.profession_in(&space, name, extra).await
+    }
+
+    pub async fn profession_in(&self, space: &str, name: &str, extra: Value) -> String {
+        let environment = self.environment(space, name).await;
+        let mut profession = json!({
+            "space_id": space, "name": name, "environment_id": environment, "model": {"id": "sol"},
+            "system": "Be brief.",
+        });
+        for (field, value) in extra.as_object().expect("an object") {
+            profession[field] = value.clone();
+        }
+        id_of(&self.ok("POST", "/v1/professions", Some(profession)).await)
+    }
+
+    /// Starts an agent from a profession of the first workspace; returns its ID.
+    pub async fn start(&self, profession: &str, text: &str) -> String {
+        let start = start_of(&self.space().await, profession, text);
+        id_of(&self.ok("POST", "/v1/crews", Some(start)).await)
+    }
+
+    /// Opens a profession to MCP clients, or closes it.
+    pub async fn set_reachable(&self, profession: &str, is_reachable: bool) {
+        let path = format!("/v1/professions/{profession}");
         let mut spec = self.ok("GET", &path, None).await;
-        spec["for_local_agents"] = json!(is_open);
+        spec["based_on"] = spec["version"].clone();
+        spec["reachable_over_mcp"] = json!(is_reachable);
         self.ok("PUT", &path, Some(spec)).await;
     }
 
@@ -275,10 +243,27 @@ impl Server {
     }
 }
 
-/// An MCP tool's result: Switchboard's facts and the agent's words.
+pub fn id_of(thing: &Value) -> String {
+    thing["id"].as_str().expect("an ID").to_owned()
+}
+
+/// The body that starts a crew from a profession.
+pub fn start_of(space: &str, profession: &str, text: &str) -> Value {
+    json!({
+        "space_id": space, "source": {"type": "profession", "profession_id": profession},
+        "message": {"text": text},
+    })
+}
+
+/// The entries of a list.
+pub fn data_of(list: &Value) -> &Vec<Value> {
+    list["data"].as_array().expect("a list")
+}
+
+/// An MCP tool's result: Switchboard's facts, and what was said.
 pub struct ToolResult {
     pub facts: Value,
-    pub words: String,
+    pub said: Vec<Value>,
 }
 
 impl Server {
@@ -318,9 +303,14 @@ impl Server {
         let (mut texts, is_error) = self.tool_texts(name, arguments).await;
         assert!(!is_error, "{name}: {texts:?}");
         let facts = serde_json::from_str(&texts.remove(0)).expect("facts");
+        let said = texts.first().map(|text| {
+            let (warning, entries) = text.split_once("\n\n").expect("a warning first");
+            assert!(warning.contains("another program"), "{warning}");
+            serde_json::from_str(entries).expect("entries")
+        });
         ToolResult {
             facts,
-            words: texts.join("\n"),
+            said: said.unwrap_or_default(),
         }
     }
 
@@ -341,12 +331,6 @@ pub async fn read(response: Response) -> (StatusCode, Value) {
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
 }
 
 struct NoAzure;

@@ -3,14 +3,14 @@ import { useIsAdmin } from '../signin/SignInContext.ts';
 import { EmptyNote } from '../ui/EmptyNote.tsx';
 import { Page } from '../ui/Page.tsx';
 
-/** Workspaces and their members are managed by administrators; the server refuses everyone else. */
-export function AdminsOnly({ children }: { children: ReactNode }) {
+/** A page for administrators; the server refuses everyone else. */
+export function AdminsOnly({ title, children }: { title: string; children: ReactNode }) {
     if (useIsAdmin()) {
         return children;
     }
     return (
-        <Page title="Workspaces">
-            <EmptyNote>Only administrators of Switchboard manage workspaces.</EmptyNote>
+        <Page title={title}>
+            <EmptyNote>Only administrators of Switchboard can use this page.</EmptyNote>
         </Page>
     );
 }

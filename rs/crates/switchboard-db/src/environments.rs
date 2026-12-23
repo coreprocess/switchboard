@@ -8,7 +8,10 @@ use switchboard_core::{
 };
 use time::OffsetDateTime;
 
-use crate::{Db, db_error};
+use crate::{
+    Db, commit, db_error,
+    setups::{Used, affected, change_definitions},
+};
 
 #[derive(FromRow)]
 struct Row {
@@ -17,7 +20,6 @@ struct Row {
     spec: Json<EnvironmentSpec>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
-    archived_at: Option<OffsetDateTime>,
 }
 
 impl From<Row> for Environment {
@@ -28,20 +30,20 @@ impl From<Row> for Environment {
             spec: row.spec.0,
             created_at: row.created_at.into(),
             updated_at: row.updated_at.into(),
-            archived_at: row.archived_at.map(Into::into),
         }
     }
 }
 
+fn no_environment() -> Error {
+    Error::not_found("the environment")
+}
+
 impl Db {
-    pub async fn environments(&self, with_archived: bool) -> Result<Vec<Environment>> {
-        let rows: Vec<Row> = sqlx::query_as(
-            "select * from environments where $1 or archived_at is null order by lower(name)",
-        )
-        .bind(with_archived)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Error::internal)?;
+    pub async fn environments(&self) -> Result<Vec<Environment>> {
+        let rows: Vec<Row> = sqlx::query_as("select * from environments order by lower(name)")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::internal)?;
         Ok(rows.into_iter().map(Environment::from).collect())
     }
 
@@ -59,8 +61,7 @@ impl Db {
         space_id: &str,
         spec: &EnvironmentSpec,
     ) -> Result<Environment> {
-        spec.validate()?;
-        self.space_for(space_id).await?;
+        self.check_environment(space_id, spec).await?;
         let id = new_id(Kind::Environment);
         let row: Row = sqlx::query_as(
             "insert into environments (id, space_id, name, spec) values ($1, $2, $3, $4) returning *",
@@ -75,47 +76,62 @@ impl Db {
         Ok(row.into())
     }
 
-    /// Replaces the environment; when `expected` is given, only if it was last changed at that moment.
+    /// Replaces the environment, if it was last changed at the moment `expected`. Agents that work with it follow.
     pub async fn update_environment(
         &self,
         id: &str,
-        expected: Option<Timestamp>,
+        expected: Timestamp,
         spec: &EnvironmentSpec,
     ) -> Result<Environment> {
-        spec.validate()?;
+        let current = self.environment(id).await?.ok_or_else(no_environment)?;
+        self.check_environment(&current.space_id, spec).await?;
         let row: Option<Row> = sqlx::query_as(
             "update environments set name = $2, spec = $3, updated_at = now()
-             where id = $1 and archived_at is null and ($4::timestamptz is null or updated_at = $4)
-             returning *",
+             where id = $1 and updated_at = $4 returning *",
         )
         .bind(id)
         .bind(&spec.name)
         .bind(Json(spec))
-        .bind(expected.map(OffsetDateTime::from))
+        .bind(OffsetDateTime::from(expected))
         .fetch_optional(&self.pool)
         .await
         .map_err(db_error("an environment"))?;
-        match row {
-            Some(row) => Ok(row.into()),
-            None => Err(self
-                .refused_update("environments", id, "the environment")
-                .await),
-        }
+        row.map(Environment::from)
+            .ok_or_else(|| Error::conflict("the environment was changed meanwhile; load it again"))
     }
 
-    pub async fn archive_environment(&self, id: &str) -> Result<()> {
-        let used: Option<(String,)> = sqlx::query_as(
-            "select name from deployments where environment_id = $1 and archived_at is null limit 1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::internal)?;
-        if let Some((name,)) = used {
+    async fn check_environment(&self, space_id: &str, spec: &EnvironmentSpec) -> Result<()> {
+        spec.validate()?;
+        let space = self.space_for(space_id).await?;
+        spec.mcp_servers
+            .iter()
+            .try_for_each(|server| space.spec.check_server(&server.url))
+    }
+
+    /// Deletes an environment nobody works with, and its credentials with it.
+    pub async fn delete_environment(&self, id: &str) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let space_id: Option<String> =
+            sqlx::query_scalar("select space_id from environments where id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::internal)?;
+        let space_id = space_id.ok_or_else(no_environment)?;
+        change_definitions(&mut tx, &space_id).await?;
+        let users = affected(&mut tx, &space_id, Used::Environment(id)).await?;
+        if !users.is_nobody() {
             return Err(Error::conflict(format!(
-                "the deployment '{name}' still uses the environment"
+                "{} professions and {} agents still work with the environment",
+                users.professions.len(),
+                users.agents
             )));
         }
-        self.archive("environments", id, "the environment").await
+        sqlx::query("delete from environments where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+        commit(tx).await
     }
 }

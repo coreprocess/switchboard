@@ -1,29 +1,29 @@
 //! In-memory stand-ins for everything around Switchboard, and the bench that puts pods between them.
 
-pub mod agent;
+pub mod agents;
 pub mod bench;
-pub mod database;
-pub mod platform;
-mod service;
-pub mod sessions;
+pub mod cards;
+mod platform;
 pub mod world;
 
 use std::{
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicI64, Ordering},
     },
     time::Duration,
 };
 
+use switchboard_core::space::Person;
 use time::OffsetDateTime;
 
 use crate::{
     config::TeamsConfig,
     moment::system_now,
     platform::ChannelRef,
+    store::teams::Team,
     switchboard::{Clock, Timing},
-    text::Person,
 };
 
 pub const APP_ID: &str = "00000000-0000-0000-0000-0000000000bb";
@@ -34,35 +34,35 @@ pub const TEAM: &str = "19:team-general@thread.tacv2";
 pub const CHANNEL: &str = "19:ops-channel@thread.tacv2";
 pub const OTHER_CHANNEL: &str = "19:other-channel@thread.tacv2";
 
-pub const AGENT: &str = "agent_00000001";
-pub const CONVERSATION_DEPLOYMENT: &str = "depl_00000001";
-pub const JOB_DEPLOYMENT: &str = "depl_00000002";
-
 pub const FAST: Timing = Timing {
-    lease: Duration::from_millis(1_500),
-    renew: Duration::from_millis(300),
-    drain: Duration::from_millis(250),
     sweep: Duration::from_millis(400),
-    scheduler: Duration::from_millis(150),
-    claim: Duration::from_secs(4),
-    claim_wait: Duration::from_secs(8),
-    claim_poll: Duration::from_millis(50),
+    activity: Duration::from_millis(4_000),
     repeat: Duration::from_millis(20),
-    wait_tick: Duration::from_millis(100),
-    access_check: Duration::from_secs(15 * 60),
+    channel_check: Duration::from_secs(15 * 60),
 };
 
-pub fn channel() -> ChannelRef {
+pub fn address(channel_id: &str) -> ChannelRef {
     ChannelRef {
         team_id: TEAM.to_owned(),
-        channel_id: CHANNEL.to_owned(),
+        channel_id: channel_id.to_owned(),
+    }
+}
+
+pub fn team() -> Team {
+    Team {
+        team_id: TEAM.to_owned(),
+        tenant_id: TENANT.to_owned(),
+        service_url: "https://smba.trafficmanager.net/emea/".to_owned(),
+        bot_id: "28:switchboard-bot".to_owned(),
+        group_id: None,
+        name: Some("Dev Agents".to_owned()),
     }
 }
 
 pub fn jane() -> Person {
     Person {
-        name: Some("Jane Doe".to_owned()),
-        aad_object_id: USER.to_owned(),
+        id: USER.to_owned(),
+        name: "Jane Doe".to_owned(),
     }
 }
 
@@ -90,6 +90,25 @@ pub async fn settle() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
+type Work = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Something that happens once, exactly when Switchboard comes by.
+#[derive(Default)]
+pub struct Meanwhile(Mutex<Option<Work>>);
+
+impl Meanwhile {
+    pub fn set(&self, work: impl Future<Output = ()> + Send + 'static) {
+        *self.0.lock().expect("no poison") = Some(Box::pin(work));
+    }
+
+    pub async fn happen(&self) {
+        let work = self.0.lock().expect("no poison").take();
+        if let Some(work) = work {
+            work.await;
+        }
+    }
+}
+
 /// The pods' clock: it runs, and tests move it.
 #[derive(Clone, Default)]
 pub struct MovedClock(Arc<AtomicI64>);
@@ -102,15 +121,6 @@ impl MovedClock {
 
     pub fn now(&self) -> OffsetDateTime {
         system_now() + time::Duration::milliseconds(self.0.load(Ordering::Relaxed))
-    }
-
-    /// Starts at the given moment instead of now.
-    pub fn start_at(&self, moment: OffsetDateTime) {
-        let offset = (moment - system_now()).whole_milliseconds();
-        self.0.store(
-            i64::try_from(offset).expect("not that long"),
-            Ordering::Relaxed,
-        );
     }
 
     pub fn as_clock(&self) -> Clock {
@@ -130,6 +140,7 @@ pub fn config(extra: &[(&str, &str)]) -> TeamsConfig {
             "TEAMS_APP_ID" => Some(APP_ID),
             "SWITCHBOARD_TENANTS" => Some(&tenants),
             "SWITCHBOARD_ADMINS" => Some(&admins),
+            "PUBLIC_URL" => Some("https://agents.example.com"),
             _ => None,
         });
         value.map(str::to_owned)
@@ -147,4 +158,13 @@ pub fn init_log() {
             .with_test_writer()
             .try_init();
     }
+}
+
+/// A picture of this size.
+pub fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .expect("encodes");
+    data.into_inner()
 }

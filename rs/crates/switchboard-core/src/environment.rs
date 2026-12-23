@@ -1,11 +1,17 @@
-//! Environments: what a sandbox has installed and which hosts it reaches.
+//! Environments: what a sandbox has installed, which hosts it reaches, and which tools and MCP servers the agents have.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 use utoipa::ToSchema;
 
-use crate::{Error, Result, Timestamp};
+use crate::{
+    Error, Result, Timestamp,
+    tool::{BUILT_IN_TOOLS, SERVER_SEPARATOR, ToolRules, is_tool_name},
+};
+
+const MAX_SERVER_NAME_CHARS: usize = 40;
 
 /// The hosts package managers load from; `allow_package_managers` opens them.
 pub const PACKAGE_HOSTS: [&str; 10] = [
@@ -43,17 +49,19 @@ pub enum Networking {
         /// Also the hosts package managers load from.
         #[serde(default)]
         allow_package_managers: bool,
-        /// Also the hosts of the agent's MCP servers.
+        /// Also the hosts of the environment's MCP servers.
         #[serde(default)]
         allow_mcp_servers: bool,
     },
 }
 
+/// An MCP server and the switches of its tools. Switchboard calls it with the environment's credential for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct EnvironmentConfig {
+pub struct McpServer {
+    pub name: String,
+    pub url: String,
     #[serde(default)]
-    pub packages: Packages,
-    pub networking: Networking,
+    pub tools: ToolRules,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -61,9 +69,14 @@ pub struct EnvironmentSpec {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub config: EnvironmentConfig,
     #[serde(default)]
-    pub metadata: BTreeMap<String, String>,
+    pub packages: Packages,
+    pub networking: Networking,
+    /// The switches of the built-in tools.
+    #[serde(default)]
+    pub tools: ToolRules,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -75,8 +88,6 @@ pub struct Environment {
     pub spec: EnvironmentSpec,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
 }
 
 /// Whether the text names a host or, with `*.` in front, every host below a domain.
@@ -117,7 +128,7 @@ impl EnvironmentSpec {
         if self.name.trim().is_empty() {
             return Err(Error::invalid("name: it is empty"));
         }
-        let Packages { apt, npm, pip } = &self.config.packages;
+        let Packages { apt, npm, pip } = &self.packages;
         if let Some(bad) = apt
             .iter()
             .chain(npm)
@@ -133,18 +144,60 @@ impl EnvironmentSpec {
             && let Networking::Limited {
                 allow_package_managers: false,
                 ..
-            } = &self.config.networking
+            } = &self.networking
         {
             return Err(Error::invalid(
                 "the packages cannot be installed: allow the hosts of package managers",
             ));
         }
-        if let Networking::Limited { allowed_hosts, .. } = &self.config.networking
+        if let Networking::Limited { allowed_hosts, .. } = &self.networking
             && let Some(bad) = allowed_hosts.iter().find(|host| !is_host_pattern(host))
         {
             return Err(Error::invalid(format!(
                 "'{bad}' is not a host name (example.com, or *.example.com for every name below it)"
             )));
+        }
+        self.validate_tools()
+    }
+
+    fn validate_tools(&self) -> Result<()> {
+        self.tools.validate()?;
+        let unknown = self
+            .tools
+            .tools
+            .iter()
+            .find(|rule| !BUILT_IN_TOOLS.contains(&rule.name.as_str()));
+        if let Some(unknown) = unknown {
+            return Err(Error::invalid(format!(
+                "there is no built-in tool '{}'",
+                unknown.name
+            )));
+        }
+        let mut names = HashSet::new();
+        for server in &self.mcp_servers {
+            let name = &server.name;
+            let fits = is_tool_name(name)
+                && name.len() <= MAX_SERVER_NAME_CHARS
+                && !name.contains(SERVER_SEPARATOR);
+            if !fits {
+                return Err(Error::invalid(format!(
+                    "MCP server '{name}': the name takes 1 to {MAX_SERVER_NAME_CHARS} letters, digits, '-' and \
+                     single '_'"
+                )));
+            }
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(Error::invalid(format!(
+                    "MCP server '{name}' is listed twice"
+                )));
+            }
+            let is_address = Url::parse(&server.url)
+                .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host());
+            if !is_address {
+                return Err(Error::invalid(format!(
+                    "MCP server '{name}': not a web address"
+                )));
+            }
+            server.tools.validate()?;
         }
         Ok(())
     }
@@ -152,7 +205,36 @@ impl EnvironmentSpec {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
+
+    fn check(value: Value) -> Result<()> {
+        let mut spec = json!({"name": "Ops", "networking": {"type": "limited"}});
+        for (key, value) in value.as_object().expect("an object") {
+            spec[key] = value.clone();
+        }
+        serde_json::from_value::<EnvironmentSpec>(spec)
+            .expect("an environment")
+            .validate()
+    }
+
+    #[test]
+    fn tools_and_servers_are_checked() {
+        let server = |name: &str, url: &str| json!({"mcp_servers": [{"name": name, "url": url}]});
+        let url = "https://logs.example.com/mcp";
+        assert!(check(server("logs", url)).is_ok());
+        assert!(check(json!({"tools": {"tools": [{"name": "bash", "enabled": false}]}})).is_ok());
+        for bad in [
+            json!({"tools": {"tools": [{"name": "nothing"}]}}),
+            server("logs", "logs.example.com"),
+            server("lo__gs", url),
+            server("lo gs", url),
+            json!({"mcp_servers": [{"name": "logs", "url": url}, {"name": "Logs", "url": url}]}),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn host_patterns() {

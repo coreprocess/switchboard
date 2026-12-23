@@ -20,7 +20,8 @@ const queryClient: QueryClient = new QueryClient({
     },
     mutationCache: new MutationCache({
         // whoever changed something sees the result when the change is reported as done
-        onSuccess: () => queryClient.invalidateQueries(),
+        onSuccess: (_data, _variables, _result, { meta }) =>
+            meta?.changesNothing ? undefined : queryClient.invalidateQueries(),
         // a conflict says that what the page shows is out of date
         onError: (error) => (isConflict(error) ? queryClient.invalidateQueries() : undefined),
     }),

@@ -1,30 +1,33 @@
-//! The agent loop: everything between a message to a session and the agent's answer.
+//! The agent loop: everything between a message to an agent and what it does.
 //!
-//! A session is run by the pod that holds its lease. Nothing about a run is kept only in memory: what to do next
-//! follows from the open tool calls and the last message of each thread, so any pod can go on where another stopped.
+//! A crew is run by the pod that holds its lease. Nothing about a run is kept only in memory: what to do next follows
+//! from the open tool calls, the unread messages and the last message of each agent's transcript, so any pod can go on
+//! where another stopped.
 
-mod advisor;
 mod calls;
 mod check;
 mod compaction;
+mod crew;
 pub mod egress;
 mod files;
+mod flow;
 mod github;
+mod housekeeping;
+mod inbox;
+mod live;
 pub mod mcp;
 mod media;
 mod model_call;
-mod prompt;
-mod resolve;
-mod run;
+mod platform;
+mod record;
 mod runner;
 mod service;
-mod subagents;
-mod toolbox;
 mod tools;
 mod transcript;
+mod turn;
 mod workspace;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use switchboard_core::{
     azure::TokenSource, id::random_token, model::Models, sandbox::SandboxProvider,
@@ -33,14 +36,38 @@ use switchboard_db::{Db, wake::Wake};
 
 use crate::{github::GithubApps, mcp::McpHttp};
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// How long an agent waits for the calls of one answer before it goes on without their results.
+const CALL_GRACE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
-    /// Where sandboxes' egress proxies reach `POST /hooks/egress`. Without it, sessions whose vaults hold
-    /// environment variables get no sandbox from a provider that supports the hook.
+    /// Where people reach the web app, for the links agents pass on.
+    pub public_url: String,
+    /// Where sandboxes' egress proxies reach `POST /hooks/egress`. Without it, agents whose environments hold
+    /// variables with secrets get no sandbox from a provider that supports the hook.
     pub egress_hook_url: Option<String>,
     /// The MCP servers that may get tokens of Switchboard's own identity: their addresses, and the client ID of the
     /// app registration each takes tokens for.
     pub mcp_identity_servers: BTreeMap<String, String>,
+    /// How often a loop may come back at most.
+    pub min_loop_minutes: u32,
+    /// The time zone agents are told the time in and loops follow, unless they name another one.
+    pub timezone: String,
+    /// How long an agent waits for its tool calls before it goes on without their results.
+    pub call_grace: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            public_url: "http://localhost".to_owned(),
+            egress_hook_url: None,
+            mcp_identity_servers: BTreeMap::new(),
+            min_loop_minutes: 1,
+            timezone: "UTC".to_owned(),
+            call_grace: CALL_GRACE,
+        }
+    }
 }
 
 /// The engine of one pod. Cheap to clone.

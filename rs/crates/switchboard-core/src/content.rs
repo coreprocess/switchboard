@@ -6,6 +6,7 @@ use utoipa::ToSchema;
 
 /// Where the bytes of an image or a document come from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ContentSource)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Source {
     Base64 {

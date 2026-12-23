@@ -1,15 +1,15 @@
 import { Button, makeStyles, Subtitle2, Tab, TabList } from '@fluentui/react-components';
-import { AddRegular, ArchiveRegular, EditRegular } from '@fluentui/react-icons';
+import { AddRegular, DeleteRegular, EditRegular } from '@fluentui/react-icons';
 import { useQuery } from '@tanstack/react-query';
 import { answer } from '@this/switchboard-api/client.ts';
 import type { MemoryStore } from '@this/switchboard-api/types.ts';
 import { useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { useParams, useSearchParams } from 'react-router';
+import { AffectedNote, affectedNote } from '../affected/AffectedNote.tsx';
 import { api } from '../api.ts';
 import { memoriesQuery, memoryQuery, memoryStoreQuery } from '../queries.ts';
 import { useCan } from '../spaces/SpaceContext.ts';
 import { OfSpace } from '../spaces/SpaceProvider.tsx';
-import { ArchivedBadge } from '../ui/ArchivedBadge.tsx';
 import { ConfirmButton } from '../ui/ConfirmButton.tsx';
 import { CopyableId } from '../ui/CopyableId.tsx';
 import { FilePanes } from '../ui/FilePanes.tsx';
@@ -21,6 +21,8 @@ import { MemoryEditor } from './MemoryEditor.tsx';
 import { MemoryHistory } from './MemoryHistory.tsx';
 import { NewFileDialog } from './NewFileDialog.tsx';
 import { StoreDialog } from './StoreDialog.tsx';
+
+const parent = { label: 'Memory', to: '/memory' };
 
 const useStyles = makeStyles({
     path: { margin: 0, overflowWrap: 'anywhere' },
@@ -89,41 +91,49 @@ function FileView({ storeId, path, exists, canEdit }: FileProps) {
 }
 
 function StoreView({ store }: { store: MemoryStore }) {
-    const navigate = useNavigate();
     const { quiet } = useLayoutStyles();
     const [params, setParams] = useSearchParams();
     const path = params.get('path') ?? undefined;
-    const canEdit = useCan('configure') && !store.archived_at;
-    const [dialog, setDialog] = useState<'edit' | 'file'>();
+    const canEdit = useCan('configure');
+    const [isAdding, setIsAdding] = useState(false);
+    // the store as it was when the person began to change it
+    const [edited, setEdited] = useState<MemoryStore>();
     const files = useQuery(memoriesQuery(store.id));
     const id = { path: { id: store.id } };
     const show = (chosen: string) => setParams({ path: chosen });
     return (
         <Page
             title={store.name}
-            parent={{ label: 'Memory', to: '/memory' }}
+            parent={parent}
             about={
                 <>
                     {store.description && <div>{store.description}</div>}
-                    <ArchivedBadge archivedAt={store.archived_at} /> <CopyableId id={store.id} />
+                    <CopyableId id={store.id} />
                 </>
             }
             actions={
                 canEdit && (
                     <>
-                        <Button appearance="primary" icon={<AddRegular />} onClick={() => setDialog('file')}>
+                        <Button appearance="primary" icon={<AddRegular />} onClick={() => setIsAdding(true)}>
                             New file
                         </Button>
-                        <Button icon={<EditRegular />} onClick={() => setDialog('edit')}>
+                        <Button icon={<EditRegular />} onClick={() => setEdited(store)}>
                             Change
                         </Button>
                         <ConfirmButton
-                            label="Archive"
-                            icon={<ArchiveRegular />}
-                            question={`Archive the memory store “${store.name}”?`}
-                            consequence="No new session can use it, and its files can no longer be changed here. They stay readable."
-                            action={() => answer(api.POST('/v1/memory_stores/{id}/archive', { params: id }))}
-                            onDone={() => navigate('/memory')}
+                            label="Delete"
+                            icon={<DeleteRegular />}
+                            question={`Delete the memory store “${store.name}”?`}
+                            consequence={(queries) =>
+                                affectedNote(
+                                    queries,
+                                    'memory-stores',
+                                    store.id,
+                                    'They lose it at once and are told so. All of its files are removed for good.'
+                                )
+                            }
+                            action={() => answer(api.DELETE('/v1/memory-stores/{id}', { params: id }))}
+                            leaveTo={parent.to}
                         />
                     </>
                 )
@@ -157,20 +167,28 @@ function StoreView({ store }: { store: MemoryStore }) {
                     );
                 }}
             </Loaded>
-            {dialog === 'file' && (
+            {isAdding && (
                 <NewFileDialog
                     storeId={store.id}
                     onDone={(memory) => show(memory.path)}
-                    onClose={() => setDialog(undefined)}
+                    onClose={() => setIsAdding(false)}
                 />
             )}
-            {dialog === 'edit' && (
+            {edited !== undefined && (
                 <StoreDialog
-                    title={`Change “${store.name}”`}
+                    title={`Change “${edited.name}”`}
                     submitLabel="Save"
-                    store={store}
-                    submit={(body) => answer(api.PUT('/v1/memory_stores/{id}', { params: id, body }))}
-                    onClose={() => setDialog(undefined)}
+                    store={edited}
+                    notice={
+                        <AffectedNote kind="memory-stores" id={store.id}>
+                            Agents that have it see the new name and description from their next step on.
+                        </AffectedNote>
+                    }
+                    submit={(spec) => {
+                        const body = { ...spec, expected_updated_at: edited.updated_at };
+                        return answer(api.PUT('/v1/memory-stores/{id}', { params: id, body }));
+                    }}
+                    onClose={() => setEdited(undefined)}
                 />
             )}
         </Page>
@@ -180,7 +198,7 @@ function StoreView({ store }: { store: MemoryStore }) {
 export function MemoryStorePage() {
     const { id = '' } = useParams();
     return (
-        <Loaded query={useQuery(memoryStoreQuery(id))}>
+        <Loaded query={useQuery(memoryStoreQuery(id))} parent={parent}>
             {(store) => (
                 <OfSpace spaceId={store.space_id}>
                     <StoreView key={store.id} store={store} />

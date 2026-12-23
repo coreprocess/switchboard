@@ -26,7 +26,7 @@ async fn sent_with(bench: &TeamsBench, header: &str) -> Reply {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_of_the_bot_framework_opens_the_endpoint() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     let claims = claims(bench.server.url.as_str());
     let reply = sent_with(&bench, &MICROSOFT.bearer(KEY_ID, &claims)).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -36,7 +36,7 @@ async fn a_token_of_the_bot_framework_opens_the_endpoint() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_other_token_is_refused() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     let good = claims(bench.server.url.as_str());
     let now = system_now().unix_timestamp();
     let changed = |changes: Value| MICROSOFT.bearer(KEY_ID, &with(good.clone(), changes));
@@ -98,7 +98,7 @@ async fn every_other_token_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn clocks_may_differ_by_some_minutes() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     let now = system_now().unix_timestamp();
     for changes in [json!({ "exp": now - 120 }), json!({ "nbf": now + 120 })] {
         let claims = with(claims(bench.server.url.as_str()), changes);
@@ -109,7 +109,7 @@ async fn clocks_may_differ_by_some_minutes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn keys_of_other_channels_do_not_vouch_for_teams() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     bench
         .server
         .publish(vec![MICROSOFT.published(KEY_ID, &["webchat"])]);
@@ -119,7 +119,7 @@ async fn keys_of_other_channels_do_not_vouch_for_teams() {
         StatusCode::UNAUTHORIZED
     );
 
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     bench
         .server
         .publish(vec![MICROSOFT.published(KEY_ID, &["msteams", "webchat"])]);
@@ -134,7 +134,7 @@ async fn keys_of_other_channels_do_not_vouch_for_teams() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_signing_keys_teams_is_asked_to_try_again() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     bench.server.publish(Vec::new());
     let token = MICROSOFT.bearer(KEY_ID, &claims(bench.server.url.as_str()));
     assert_eq!(
@@ -145,7 +145,7 @@ async fn without_the_signing_keys_teams_is_asked_to_try_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn new_signing_keys_are_fetched_when_a_token_names_one() {
-    let bench = teams_bench(false).await;
+    let bench = teams_bench().await;
     let service_url = bench.server.url.as_str();
     let activity: Activity =
         serde_json::from_value(bench.mention(CHANNEL, "status")).expect("an activity");

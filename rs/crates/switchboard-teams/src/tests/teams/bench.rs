@@ -4,10 +4,16 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
 };
-use serde_json::{Map, Value, json};
-use switchboard_core::azure::{TokenError, TokenSource};
+use serde_json::{Value, json};
+use switchboard_core::{
+    agent::Agent,
+    azure::{TokenError, TokenSource},
+    channel::Channel,
+    service::ChannelService,
+};
+use switchboard_db::testing::TestDb;
 use tower::ServiceExt;
 
 use super::{
@@ -17,16 +23,13 @@ use super::{
 use crate::{
     moment::{iso, parse_iso},
     platform::ChannelPlatform,
-    store::bindings::Binding,
     switchboard::Switchboard,
     teams::{Endpoints, Teams, hosts::Hosts, http::Retries},
     tests::support::{
-        ADMIN, CHANNEL, CONVERSATION_DEPLOYMENT, FAST, MovedClock, TEAM, TENANT, USER,
-        bench::add_deployments,
-        config,
-        database::TestDatabase,
-        eventually, init_log,
-        sessions::FakeSessions,
+        ADMIN, CHANNEL, FAST, MovedClock, TEAM, TENANT, USER,
+        agents::Agents,
+        bench::{Received, lead, profession, received},
+        config, eventually, init_log, jane as jane_as_person,
         world::{Post, World},
     },
 };
@@ -50,10 +53,12 @@ impl TokenSource for ScopeTokens {
 pub struct TeamsBench {
     pub server: Arc<TeamsServer>,
     pub world: Arc<World>,
-    pub sessions: Arc<FakeSessions>,
+    pub agents: Arc<Agents>,
     pub clock: MovedClock,
     pub teams: Teams,
-    _database: TestDatabase,
+    pub test: TestDb,
+    space_id: String,
+    profession_id: String,
 }
 
 #[derive(Debug)]
@@ -73,17 +78,7 @@ impl Reply {
     }
 }
 
-/// Not bound yet; without background work unless `running`.
-pub async fn teams_bench(running: bool) -> TeamsBench {
-    init_log();
-    let database = TestDatabase::new().await;
-    let clock = MovedClock::default();
-    let world_clock = clock.clone();
-    let world = Arc::new(World::new(move || world_clock.now()));
-    let server = TeamsServer::start(Arc::clone(&world)).await;
-    server.publish(vec![MICROSOFT.published(KEY_ID, &["msteams"])]);
-    let sessions = FakeSessions::new();
-    add_deployments(&sessions);
+fn pod(server: &TeamsServer, test: &TestDb, agents: &Arc<Agents>, clock: &MovedClock) -> Teams {
     let endpoints = Endpoints {
         openid_metadata: server.at("openid"),
         graph: server.at("graph"),
@@ -92,26 +87,39 @@ pub async fn teams_bench(running: bool) -> TeamsBench {
     };
     let teams = Teams::with(
         config(&[]),
-        database.pool.clone(),
-        Arc::clone(&sessions) as _,
+        test.db.clone(),
+        Arc::clone(agents) as _,
         Arc::new(ScopeTokens),
         endpoints,
         |parts| {
             parts.clock = clock.as_clock();
             parts.timing = FAST;
         },
-    )
-    .expect("a client");
-    if running {
-        teams.start();
-    }
+    );
+    teams.expect("a client")
+}
+
+/// Knows no team yet; without background work.
+pub async fn teams_bench() -> TeamsBench {
+    init_log();
+    let test = TestDb::new().await;
+    let clock = MovedClock::default();
+    let world_clock = clock.clone();
+    let world = Arc::new(World::new(move || world_clock.now()));
+    let server = TeamsServer::start(Arc::clone(&world)).await;
+    server.publish(vec![MICROSOFT.published(KEY_ID, &["msteams"])]);
+    let agents = Arc::new(Agents::new(test.db.clone()));
+    let teams = pod(&server, &test, &agents, &clock);
+    let space_id = test.space().await;
     TeamsBench {
         server,
         world,
-        sessions,
+        agents,
         clock,
         teams,
-        _database: database,
+        profession_id: profession(&test.db, &space_id).await,
+        space_id,
+        test,
     }
 }
 
@@ -132,17 +140,74 @@ pub fn with(mut value: Value, changes: Value) -> Value {
     value
 }
 
+pub fn id(activity: &Value) -> &str {
+    activity["id"].as_str().expect("an ID")
+}
+
 impl TeamsBench {
     pub fn sb(&self) -> &Arc<Switchboard> {
         self.teams.switchboard()
+    }
+
+    /// Another pod over the same database, whose agents can always be reached.
+    pub fn other_pod(&self) -> Teams {
+        let agents = Arc::new(Agents::new(self.test.db.clone()));
+        pod(&self.server, &self.test, &agents, &self.clock)
     }
 
     pub fn platform(&self) -> &Arc<dyn ChannelPlatform> {
         &self.sb().platform
     }
 
+    /// The team's news when the app was added to it.
+    pub async fn installed(&self) {
+        let news = with(
+            self.activity(CHANNEL, None),
+            json!({ "type": "installationUpdate", "action": "add" }),
+        );
+        assert_eq!(self.deliver(&news).await.status, StatusCode::OK);
+    }
+
+    pub async fn channels(&self) -> Vec<Channel> {
+        self.test.db.channels().await.expect("read")
+    }
+
+    pub async fn channel(&self, name: &str) -> Channel {
+        let mut channels = self.channels().await.into_iter();
+        channels
+            .find(|channel| channel.name == name)
+            .expect("a channel")
+    }
+
+    /// A lead that has the ops channel, and has been told so.
+    pub async fn assigned(&self) -> Agent {
+        self.installed().await;
+        let otto = lead(&self.test.db, &self.space_id, &self.profession_id, "Otto").await;
+        let ops = self.channel("ops").await;
+        let assigned = self
+            .teams
+            .assign(&ops.id, Some(&otto.id), &jane_as_person())
+            .await;
+        assigned.expect("assigned");
+        self.told(&otto, 1).await;
+        otto
+    }
+
+    pub async fn received(&self, agent: &Agent) -> Vec<Received> {
+        received(&self.test.db, &agent.id).await
+    }
+
+    /// Waits until the agent has got so many messages from Teams.
+    pub async fn told(&self, agent: &Agent, count: usize) -> Received {
+        eventually(&format!("{count} messages"), async || {
+            self.received(agent).await.len() >= count
+        })
+        .await;
+        self.received(agent).await.swap_remove(count - 1)
+    }
+
     /// What activities from this thread have in common.
-    fn activity(&self, channel_id: &str, root_id: Option<&str>) -> Value {
+    pub fn activity(&self, channel_id: &str, root_id: Option<&str>) -> Value {
         let id = self.world.new_id();
         let root_id = root_id.unwrap_or(&id);
         json!({
@@ -165,6 +230,17 @@ impl TeamsBench {
                 "channel": { "id": channel_id },
             },
         })
+    }
+
+    /// News of the team, as `conversationUpdate` brings them.
+    pub fn news(&self, event: &str, channel: Value) -> Value {
+        let mut news = with(
+            self.activity(TEAM, None),
+            json!({ "type": "conversationUpdate" }),
+        );
+        news["channelData"]["eventType"] = event.into();
+        news["channelData"]["channel"] = channel;
+        news
     }
 
     /// A post in the ops channel, or a reply in one of its threads.
@@ -200,23 +276,25 @@ impl TeamsBench {
         click
     }
 
-    /// Sends a request as it is.
+    /// Sends a request to the bot's address as it is.
     pub async fn request(&self, authorization: Option<&str>, body: impl Into<Body>) -> Reply {
         let mut request = Request::post("/api/messages").header("content-type", "application/json");
         if let Some(value) = authorization {
             request = request.header(AUTHORIZATION, value);
         }
         let request = request.body(body.into()).expect("a request");
-        let response = self.teams.router().oneshot(request).await;
-        let response = response.expect("answered");
-        let status = response.status();
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read");
+        let (status, _, body) = self.answered(request).await;
         Reply {
             status,
             body: serde_json::from_slice(&body).unwrap_or_default(),
         }
+    }
+
+    pub async fn answered(&self, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let response = self.teams.router().oneshot(request).await;
+        let (parts, body) = response.expect("answered").into_parts();
+        let body = to_bytes(body, usize::MAX).await.expect("read");
+        (parts.status, parts.headers, body.to_vec())
     }
 
     /// Delivers an activity with Microsoft's token. A message in a channel shows in Teams before the bot hears of
@@ -249,58 +327,17 @@ impl TeamsBench {
             text: text("/text"),
             mentions: Vec::new(),
             card: None,
+            pictures: Vec::new(),
             images: Vec::new(),
             at: parse_iso(&text("/timestamp")).expect("a time"),
             deleted: false,
         });
     }
 
-    /// A command in the ops channel; returns what Switchboard answered in its thread.
-    pub async fn command(&self, from: Value, word: &str) -> String {
-        let command = with(self.mention(CHANNEL, word), json!({ "from": from }));
-        let reply = self.deliver(&command).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        let root_id = command["id"].as_str().expect("an ID");
-        self.world.shown(root_id).pop().unwrap_or_default()
+    /// A mention with this text in the ops channel; returns what Switchboard answered in its thread.
+    pub async fn asked(&self, text: &str) -> String {
+        let mention = self.mention(CHANNEL, text);
+        assert_eq!(self.deliver(&mention).await.status, StatusCode::OK);
+        self.world.shown(id(&mention)).join("\n")
     }
-
-    /// Save on the settings card, by the admin.
-    pub async fn save(&self, inputs: Value) -> Reply {
-        let data = json!({
-            "switchboard_settings": CHANNEL,
-            "conversation_deployment": CONVERSATION_DEPLOYMENT,
-            "job_deployment": "",
-            "job_enabled": "true",
-            "job_cron": "",
-            "job_timezone": "Europe/Berlin",
-        });
-        let click = self.click("1", "switchboard.settings.save", with(data, inputs));
-        self.deliver(&with(click, json!({ "from": ada() }))).await
-    }
-
-    pub async fn bind(&self) {
-        let reply = self.save(json!({})).await;
-        assert!(reply.shown().contains("Saved by Ada Admin"), "{reply:?}");
-    }
-
-    pub async fn binding(&self) -> Option<Binding> {
-        let bindings = self.sb().store.bindings().await.expect("read");
-        bindings.into_iter().next()
-    }
-
-    pub async fn shows(&self, root_id: &str, text: &str) {
-        eventually(&format!("\"{text}\" in the thread"), async || {
-            self.world
-                .shown(root_id)
-                .iter()
-                .any(|shown| shown.contains(text))
-        })
-        .await;
-    }
-}
-
-/// The data of a card's first action.
-pub fn first_action_data(post: &Post) -> Value {
-    let card: &Map<String, Value> = post.card.as_ref().expect("a card");
-    card["actions"][0]["data"].clone()
 }

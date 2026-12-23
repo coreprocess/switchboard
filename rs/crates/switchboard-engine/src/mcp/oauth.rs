@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use switchboard_core::{
-    Error, Result, Timestamp, id::random_token, vault::Credential, vault::CredentialAuth,
+    Error, Result, Timestamp, credential::Credential, credential::CredentialAuth, id::random_token,
 };
 use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
 use url::Url;
+use utoipa::ToSchema;
 
 use super::{McpHttp, describe};
 
@@ -76,8 +77,8 @@ struct OauthError {
     error_description: String,
 }
 
-/// What the browser brings back from a sign-in.
-#[derive(Deserialize)]
+/// What the browser brings back from a sign-in, as the server put it into the address.
+#[derive(Deserialize, ToSchema)]
 pub struct SignInResult {
     pub state: String,
     pub code: Option<String>,
@@ -94,8 +95,13 @@ pub(super) enum RefreshError {
 }
 
 impl McpHttp {
-    /// Prepares a sign-in for the credential and returns the page the person has to open.
-    pub async fn start_sign_in(&self, credential_id: &str, redirect_uri: &str) -> Result<Url> {
+    /// Prepares a sign-in for the credential and returns the page the person has to open; only they can finish it.
+    pub async fn start_sign_in(
+        &self,
+        credential_id: &str,
+        person_id: &str,
+        redirect_uri: &str,
+    ) -> Result<Url> {
         let credential = self
             .db
             .credential(credential_id)
@@ -140,17 +146,22 @@ impl McpHttp {
         };
         let expires_at = OffsetDateTime::now_utc() + FLOW_LIFETIME;
         self.db
-            .start_flow(&state, credential_id, &flow, expires_at.into())
+            .start_flow(&state, credential_id, person_id, &flow, expires_at.into())
             .await?;
         Ok(page)
     }
 
     /// Exchanges the code the browser brought back for tokens and stores them with the credential.
-    pub async fn finish_sign_in(&self, result: SignInResult) -> Result<Credential> {
-        let (credential_id, flow): (String, Flow) =
-            self.db.take_flow(&result.state).await?.ok_or_else(|| {
-                Error::invalid("the sign-in is unknown or has expired; start it again")
-            })?;
+    pub async fn finish_sign_in(
+        &self,
+        person_id: &str,
+        result: SignInResult,
+    ) -> Result<Credential> {
+        let (credential_id, flow): (String, Flow) = self
+            .db
+            .take_flow(&result.state, person_id)
+            .await?
+            .ok_or_else(unknown_sign_in)?;
         if let Some(error) = result.error {
             let detail = result.error_description.unwrap_or(error);
             return Err(Error::invalid(format!("the sign-in was refused: {detail}")));
@@ -285,10 +296,20 @@ impl McpHttp {
             places.push(endpoint(server, &hint)?);
         }
         places.extend(well_known(server, "oauth-protected-resource"));
+        let mut other = None;
         for place in places {
-            if let Some(metadata) = self.get_json(place).await? {
-                return Ok(metadata);
+            let metadata: Option<ResourceMetadata> = self.get_json(place).await?;
+            let Some(metadata) = metadata else { continue };
+            match &metadata.resource {
+                Some(resource) if !covers(resource, server) => other = Some(resource.clone()),
+                _ => return Ok(metadata),
             }
+        }
+        // a token for something else must not be asked for in this server's name
+        if let Some(resource) = other {
+            return Err(Error::invalid(format!(
+                "the server names '{resource}' as what is protected, which is not its own address"
+            )));
         }
         // servers older than this discovery are their own authorization server
         Ok(ResourceMetadata {
@@ -312,10 +333,19 @@ impl McpHttp {
         // OpenID providers put it behind the issuer's path
         let path = issuer.path().trim_end_matches('/');
         places.extend(issuer.join(&format!("{path}/.well-known/openid-configuration")));
+        let mut other = None;
         for place in places {
-            if let Some(metadata) = self.get_json(place).await? {
-                return Ok(metadata);
+            let metadata: Option<ServerMetadata> = self.get_json(place).await?;
+            match metadata {
+                Some(metadata) if is_issuer(&metadata.issuer, &issuer) => return Ok(metadata),
+                Some(metadata) => other = Some(metadata.issuer),
+                None => {}
             }
+        }
+        if let Some(other) = other {
+            return Err(Error::invalid(format!(
+                "the authorization server {issuer} calls itself '{other}'; Switchboard does not sign in where names differ"
+            )));
         }
         Err(Error::invalid(
             "the server does not say how to sign in (no authorization server metadata)",
@@ -384,6 +414,11 @@ impl McpHttp {
     }
 }
 
+/// For who comes too late, twice, or with a sign-in somebody else began.
+pub fn unknown_sign_in() -> Error {
+    Error::invalid("the sign-in is unknown or has expired; start it again")
+}
+
 /// The address a server names. It must be encrypted, unless the MCP server itself is not (development).
 fn endpoint(server: &Url, address: &str) -> Result<Url> {
     let url = Url::parse(address).map_err(|_| {
@@ -395,6 +430,25 @@ fn endpoint(server: &Url, address: &str) -> Result<Url> {
     Err(Error::invalid(format!(
         "the server names '{address}', which is not encrypted"
     )))
+}
+
+/// Whether what a server says it protects includes the server: the same address, or one above it.
+fn covers(resource: &str, server: &Url) -> bool {
+    let Ok(resource) = Url::parse(resource) else {
+        return false;
+    };
+    let above = resource.path().trim_end_matches('/');
+    let rest = server.path().strip_prefix(above);
+    resource.origin() == server.origin()
+        && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether the metadata is of the authorization server that was asked (RFC 8414, section 3.3): another one could collect
+/// codes that are meant for it. A trailing slash makes no difference.
+fn is_issuer(named: &str, asked: &Url) -> bool {
+    Url::parse(named).is_ok_and(|named| {
+        named.as_str().trim_end_matches('/') == asked.as_str().trim_end_matches('/')
+    })
 }
 
 /// The places of a well-known document: with the URL's path behind it, then without.
@@ -446,6 +500,34 @@ mod tests {
                 "https://mcp.example.com/.well-known/oauth-protected-resource",
             ]
         );
+    }
+
+    #[test]
+    fn metadata_is_of_the_server_that_was_asked() {
+        let url = |url: &str| Url::parse(url).expect("a URL");
+        let server = url("https://mcp.example.com/tools/mcp");
+        for own in [
+            "https://mcp.example.com",
+            "https://mcp.example.com/",
+            "https://mcp.example.com/tools",
+            "https://mcp.example.com/tools/mcp/",
+        ] {
+            assert!(covers(own, &server), "{own}");
+        }
+        for other in [
+            "https://other.example.com/tools/mcp",
+            "http://mcp.example.com/tools/mcp",
+            "https://mcp.example.com/too",
+            "https://mcp.example.com/tools/mcp/more",
+            "mcp",
+        ] {
+            assert!(!covers(other, &server), "{other}");
+        }
+        let asked = url("https://login.example.com");
+        assert!(is_issuer("https://login.example.com", &asked));
+        assert!(is_issuer("https://login.example.com/", &asked));
+        assert!(!is_issuer("https://login.example.com/other", &asked));
+        assert!(!is_issuer("https://evil.example.com", &asked));
     }
 
     #[test]

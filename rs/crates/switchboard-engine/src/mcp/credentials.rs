@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use switchboard_core::{
     Error, Timestamp,
-    vault::{Credential, CredentialAuth, GithubApp, is_same_server},
+    credential::{Credential, CredentialAuth, GithubApp, is_same_server},
 };
 use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
@@ -160,7 +160,7 @@ fn does_not_work(credential: &Credential, reason: &str) -> McpError {
 
 fn needs_attention(credential: &Credential, reason: &str) -> McpError {
     McpError::Unauthorized(format!(
-        "the credential '{}' has to be renewed by an admin: {reason}",
+        "the credential '{}' has to be renewed in the web app by somebody who configures the workspace: {reason}",
         credential.display_name
     ))
 }

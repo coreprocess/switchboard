@@ -1,82 +1,130 @@
-//! Agents, credentials, memory, skills and files over HTTP.
+//! Professions, environments, credentials, memory, skills and files over HTTP.
 
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json};
-
 use switchboard_server::identity::Authenticator;
 
-use crate::common::Server;
+use crate::common::{Server, data_of, id_of};
+
+/// "---\nname: ops\ndescription: Looks at logs\n---\n"
+const SKILL: &str = "LS0tCm5hbWU6IG9wcwpkZXNjcmlwdGlvbjogTG9va3MgYXQgbG9ncwotLS0K";
 
 #[tokio::test]
-async fn an_agent_is_changed_on_the_version_one_has_seen() {
+async fn a_profession_is_changed_on_the_version_one_has_seen() {
     let server = Server::open().await;
-    let spec = json!({"name": "ops", "model": {"id": "echo"}});
-    let agent = server.create("/v1/agents", spec).await;
-    let path = format!("/v1/agents/{}", agent["id"].as_str().expect("an ID"));
-
-    let change =
-        json!({"version": 1, "name": "ops", "model": {"id": "echo"}, "system": "Be brief."});
-    let second = server.ok("PUT", &path, Some(change.clone())).await;
+    let id = server.profession("ops", json!({})).await;
+    let path = format!("/v1/professions/{id}");
+    let first = server.ok("GET", &path, None).await;
+    let change = |based_on: i64, system: &str| {
+        let mut change = first.clone();
+        change["based_on"] = json!(based_on);
+        change["system"] = json!(system);
+        Some(change)
+    };
+    let second = server.ok("PUT", &path, change(1, "Be kind.")).await;
     assert_eq!(second["version"], 2);
-    let stale = json!({"version": 1, "name": "other", "model": {"id": "echo"}});
-    let (status, body) = server.call("PUT", &path, Some(stale)).await;
+    assert_eq!(second["updated_by"]["id"], "developer");
+    let (status, body) = server.call("PUT", &path, change(1, "Be loud.")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let first = server.ok("GET", &format!("{path}?version=1"), None).await;
-    assert!(first.get("system").is_none());
-    let versions = server.ok("GET", &format!("{path}/versions"), None).await;
-    assert_eq!(versions["data"].as_array().expect("a list").len(), 2);
+    let same = server.ok("PUT", &path, change(2, "Be kind.")).await;
+    assert_eq!(same["version"], 2, "nothing changed");
 
-    server.ok("POST", &format!("{path}/archive"), None).await;
-    let all = server.ok("GET", "/v1/agents", None).await;
-    assert_eq!(all["data"], json!([]));
-    let all = server
-        .ok("GET", "/v1/agents?include_archived=true", None)
-        .await;
-    assert_eq!(all["data"].as_array().expect("a list").len(), 1);
+    // going back is saving the old content again
+    let versions = server.ok("GET", &format!("{path}/versions"), None).await;
+    let oldest = data_of(&versions).last().expect("a version");
+    assert_eq!(oldest["system"], "Be brief.");
+    let mut back = oldest.clone();
+    back["based_on"] = json!(2);
+    let third = server.ok("PUT", &path, Some(back)).await;
+    assert_eq!(
+        (&third["version"], &third["system"]),
+        (&json!(3), &json!("Be brief."))
+    );
 }
 
 #[tokio::test]
-async fn deployments_and_environments_are_changed_on_the_state_one_has_seen() {
+async fn one_is_warned_before_a_change_reaches_others() {
     let server = Server::open().await;
-    server.deploy().await;
-    for list in ["/v1/deployments", "/v1/environments"] {
-        let listed = server.ok("GET", list, None).await;
-        let seen = &listed["data"][0];
-        let path = format!("{list}/{}", seen["id"].as_str().expect("an ID"));
-        let change = |description: &str, expected: &Value| {
-            let mut body = seen.clone();
-            body["description"] = json!(description);
-            body["expected_updated_at"] = expected.clone();
-            Some(body)
-        };
-        let first = change("first", &seen["updated_at"]);
-        let first = server.ok("PUT", &path, first).await;
-        let stale = change("stale", &seen["updated_at"]);
-        let (status, body) = server.call("PUT", &path, stale).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"]["type"], "conflict_error");
-        let kept = server.ok("GET", &path, None).await;
-        assert_eq!(kept, first);
-
-        let second = change("second", &first["updated_at"]);
-        server.ok("PUT", &path, second).await;
-        server
-            .ok("PUT", &path, change("whatever", &Value::Null))
-            .await;
-        let (status, _) = server
-            .call("PUT", &path, change("x", &json!("yesterday")))
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-
-        server.ok("POST", &format!("{path}/archive"), None).await;
-        let late = server
-            .call("PUT", &path, change("late", &Value::Null))
-            .await;
-        assert_eq!(late.0, StatusCode::CONFLICT, "it is archived");
+    let store = server
+        .create("/v1/memory-stores", json!({"name": "notes"}))
+        .await;
+    let files = json!({"files": [{"path": "SKILL.md", "content": SKILL}]});
+    let skill = server.create("/v1/skills", files).await;
+    let setup = json!({
+        "memory": [{"memory_store_id": store["id"]}], "skill_ids": [skill["id"]],
+    });
+    let profession = server.profession("ops", setup).await;
+    let boss = json!({"profession_ids": [profession]});
+    server.profession("boss", boss).await;
+    let agent = server.start(&profession, "Go").await;
+    let path = format!("/v1/professions/{profession}");
+    let environment = server.ok("GET", &path, None).await["environment_id"].clone();
+    let environment = environment.as_str().expect("an ID");
+    for (thing, named_by) in [
+        (format!("/v1/memory-stores/{}", id_of(&store)), "ops"),
+        (format!("/v1/skills/{}", id_of(&skill)), "ops"),
+        (format!("/v1/environments/{environment}"), "ops"),
+        (path.clone(), "boss"),
+    ] {
+        let affected = format!("{thing}/affected");
+        let affected = server.ok("GET", &affected, None).await;
+        assert_eq!(
+            affected,
+            json!({"agents": 1, "professions": [named_by]}),
+            "{thing}"
+        );
     }
+
+    // an environment that is used stays; everything else is taken out of the setups
+    let environment = format!("/v1/environments/{environment}");
+    let (status, _) = server.call("DELETE", &environment, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    for thing in [
+        format!("/v1/memory-stores/{}", id_of(&store)),
+        format!("/v1/skills/{}", id_of(&skill)),
+        path,
+    ] {
+        server.ok("DELETE", &thing, None).await;
+        let (status, _) = server.call("GET", &thing, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{thing}");
+    }
+    let setup = format!("/v1/agents/{agent}/setup");
+    let setup = server.ok("GET", &setup, None).await;
+    assert_eq!(setup["setup"]["system"], "Be brief.", "it keeps the rest");
+    assert_eq!(setup["setup"]["skill_ids"], json!([]));
+}
+
+#[tokio::test]
+async fn environments_are_changed_on_the_state_one_has_seen() {
+    let server = Server::open().await;
+    let environment = json!({
+        "name": "main", "networking": {"type": "limited"}, "tools": {"default": {"enabled": false}},
+    });
+    let seen = &server.create("/v1/environments", environment).await;
+    let path = format!("/v1/environments/{}", id_of(seen));
+    let change = |description: &str, expected: &Value| {
+        let mut body = seen.clone();
+        body["description"] = json!(description);
+        body["expected_updated_at"] = expected.clone();
+        Some(body)
+    };
+    let first = change("first", &seen["updated_at"]);
+    let first = server.ok("PUT", &path, first).await;
+    let stale = change("stale", &seen["updated_at"]);
+    let (status, body) = server.call("PUT", &path, stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["type"], "conflict_error");
+    assert_eq!(server.ok("GET", &path, None).await, first);
+    for unseen in [Value::Null, json!("yesterday")] {
+        let (status, _) = server.call("PUT", &path, change("x", &unseen)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unseen}");
+    }
+    server.ok("DELETE", &path, None).await;
+    let (status, _) = server.call("GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -86,8 +134,8 @@ async fn mistakes_are_explained() {
     let (status, body) = server
         .call(
             "POST",
-            "/v1/agents",
-            Some(json!({"space_id": space, "name": "ops"})),
+            "/v1/professions",
+            Some(json!({"space_id": space, "name": "ops", "environment_id": "env_1"})),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -105,13 +153,7 @@ async fn mistakes_are_explained() {
 #[tokio::test]
 async fn secrets_go_in_and_never_come_out() {
     let server = Server::open().await;
-    let vault = server
-        .create("/v1/vaults", json!({"display_name": "main"}))
-        .await;
-    let path = format!(
-        "/v1/vaults/{}/credentials",
-        vault["id"].as_str().expect("an ID")
-    );
+    let path = server.credentials().await;
     let spec = json!({
         "display_name": "Token",
         "auth": {"type": "environment_variable", "secret_name": "TOKEN", "allowed_hosts": ["api.example.com"]},
@@ -123,11 +165,19 @@ async fn secrets_go_in_and_never_come_out() {
         credential["id"].as_str().expect("an ID")
     );
     let (status, _) = server
-        .call("PUT", &secret, Some(json!({"token": "two\nlines"})))
+        .call(
+            "PUT",
+            &secret,
+            Some(json!({"based_on": 1, "token": "two\nlines"})),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     server
-        .ok("PUT", &secret, Some(json!({"token": "very-secret"})))
+        .ok(
+            "PUT",
+            &secret,
+            Some(json!({"based_on": 1, "token": "very-secret"})),
+        )
         .await;
     let listed = server.ok("GET", &path, None).await;
     assert_eq!(listed["data"][0]["status"], "active");
@@ -144,34 +194,104 @@ async fn secrets_go_in_and_never_come_out() {
         credential["id"].as_str().expect("an ID")
     );
     let (status, _) = server
-        .call("PUT", &secret, Some(json!({"token": "x"})))
+        .call("PUT", &secret, Some(json!({"based_on": 1, "token": "x"})))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a sign-in takes no token");
 }
 
 #[tokio::test]
-async fn a_failed_sign_in_comes_back_to_the_web_app() {
+async fn a_new_host_gets_only_what_is_entered_for_it() {
     let server = Server::open().await;
-    let response = server
-        .send("GET", "/oauth/callback?state=unknown&code=x", None)
+    let path = server.credentials().await;
+    let spec = |based_on: i32, name: &str, hosts: &[&str]| {
+        json!({
+            "based_on": based_on, "display_name": name,
+            "auth": {"type": "environment_variable", "secret_name": "TOKEN", "allowed_hosts": hosts},
+        })
+    };
+    let both = ["api.example.com", "files.example.com"];
+    let created = server
+        .ok("POST", &path, Some(spec(0, "Token", &both)))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let target = response.headers()[header::LOCATION]
-        .to_str()
-        .expect("an address");
-    assert!(
-        target.starts_with("http://localhost:8080/vaults?sign_in_error="),
-        "{target}"
+    let credential = format!("/v1/credentials/{}", id_of(&created));
+    let secret = format!("{credential}/secret");
+    let token = |based_on: i32| Some(json!({"based_on": based_on, "token": "very-secret"}));
+    server.ok("PUT", &secret, token(1)).await;
+
+    let fewer = Some(spec(1, "Files", &both[1..]));
+    let fewer = server.ok("PUT", &credential, fewer).await;
+    assert_eq!(
+        (&fewer["status"], &fewer["revision"]),
+        (&json!("active"), &json!(2))
     );
+    let more = Some(spec(2, "Files", &both));
+    let more = server.ok("PUT", &credential, more).await;
+    assert_eq!(more["status"], "needs_attention", "{more}");
+    let why = more["status_reason"].as_str().expect("a reason");
+    assert!(why.contains("a host was added"), "{why}");
+    let stored = server.db().secret(&id_of(&created)).await.expect("read");
+    assert!(stored.is_none());
+
+    // neither a change nor a secret goes to what somebody else made of it meanwhile
+    let stale = Some(spec(2, "Mine", &both[1..]));
+    for (path, body) in [(&credential, stale), (&secret, token(2))] {
+        let (status, body) = server.call("PUT", path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+    }
+    server.ok("PUT", &secret, token(3)).await;
+    let listed = server.ok("GET", &path, None).await;
+    let listed = &listed["data"][0];
+    // connections with the old secret notice by this
+    assert_ne!(listed["updated_at"], more["updated_at"]);
+    assert_eq!(
+        (&listed["status"], &listed["display_name"]),
+        (&json!("active"), &json!("Files"))
+    );
+}
+
+#[tokio::test]
+async fn nobody_finishes_the_sign_in_of_somebody_else() {
+    let server = Server::open().await;
+    server
+        .test_db
+        .allow_servers(&["https://mcp.example.com"])
+        .await;
+    let path = server.credentials().await;
+    let spec = json!({
+        "display_name": "Data", "auth": {"type": "mcp_oauth", "mcp_server_url": "https://mcp.example.com"},
+    });
+    let credential = id_of(&server.ok("POST", &path, Some(spec)).await);
+    let me = server.ok("GET", "/v1/me", None).await;
+    let me = me["id"].as_str().expect("an ID");
+    let result = |state: &str| {
+        let result =
+            json!({"state": state, "error": "access_denied", "error_description": "Not today"});
+        server.call("POST", "/v1/credential_sign_ins", Some(result))
+    };
+    for (person, told) in [
+        (me, "Not today"),
+        ("somebody else", "unknown or has expired"),
+    ] {
+        server.begin_sign_in(person, &credential, person).await;
+        let (status, body) = result(person).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let message = body["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(told), "{message}");
+    }
+    // it is left for who began it
+    let left = server
+        .db()
+        .flow_credential("somebody else", "somebody else");
+    assert_eq!(left.await.expect("read"), Some(credential));
 }
 
 #[tokio::test]
 async fn memories_are_not_overwritten_by_accident() {
     let server = Server::open().await;
     let store = server
-        .create("/v1/memory_stores", json!({"name": "notes"}))
+        .create("/v1/memory-stores", json!({"name": "notes"}))
         .await;
-    let store = format!("/v1/memory_stores/{}", store["id"].as_str().expect("an ID"));
+    let store = format!("/v1/memory-stores/{}", store["id"].as_str().expect("an ID"));
     let file = format!("{store}/memory?path=a%2Fb.md");
     let new = json!({"content": "one", "expected_sha256": ""});
     let first = server.ok("PUT", &file, Some(new.clone())).await;
@@ -195,33 +315,85 @@ async fn memories_are_not_overwritten_by_accident() {
         )
         .await;
     assert_eq!(versions["data"][0]["actor"]["name"], "Developer");
+    assert_eq!(versions["next"], Value::Null);
     server.ok("DELETE", &file, None).await;
     let files = server.ok("GET", &format!("{store}/memories"), None).await;
     assert_eq!(files["data"], json!([]));
 }
 
 #[tokio::test]
-async fn skills_are_versioned_folders() {
+async fn a_memory_store_is_changed_as_it_was_seen() {
     let server = Server::open().await;
-    // "---\nname: ops\ndescription: Looks at logs\n---\n"
-    let main = "LS0tCm5hbWU6IG9wcwpkZXNjcmlwdGlvbjogTG9va3MgYXQgbG9ncwotLS0K";
-    let files = json!({"files": [{"path": "SKILL.md", "content": main}]});
-    let skill = server.create("/v1/skills", files.clone()).await;
-    assert_eq!(skill["name"], "ops");
-    let path = format!("/v1/skills/{}", skill["id"].as_str().expect("an ID"));
-    let same = server.ok("PUT", &path, Some(files.clone())).await;
-    assert_eq!(same["latest_version"], 1, "nothing changed");
-    let read = server.ok("GET", &format!("{path}/versions/1"), None).await;
-    assert_eq!(read, files);
-    let more = json!({"files": [{"path": "SKILL.md", "content": main}, {"path": "x/y.md", "content": "eA=="}]});
-    let second = server.ok("PUT", &path, Some(more)).await;
-    assert_eq!(second["latest_version"], 2);
+    let store = server
+        .create("/v1/memory-stores", json!({"name": "notes"}))
+        .await;
+    let path = format!("/v1/memory-stores/{}", id_of(&store));
+    let change =
+        |name: &str| Some(json!({"name": name, "expected_updated_at": store["updated_at"]}));
+    server.ok("PUT", &path, change("journal")).await;
+    let (status, _) = server.call("PUT", &path, change("diary")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "somebody was faster");
+    assert_eq!(server.ok("GET", &path, None).await["name"], "journal");
 }
 
 #[tokio::test]
-async fn files_come_back_as_downloads_of_the_session_that_knows_them() {
+async fn every_change_of_a_memory_is_found() {
     let server = Server::open().await;
-    let deployment = server.deploy().await;
+    let store = server
+        .create("/v1/memory-stores", json!({"name": "notes"}))
+        .await;
+    let store = format!("/v1/memory-stores/{}", id_of(&store));
+    for number in 0..65 {
+        let content = Some(json!({"content": number.to_string()}));
+        server
+            .ok("PUT", &format!("{store}/memory?path=a.md"), content)
+            .await;
+    }
+    let mut address = format!("{store}/memory_versions?path=a.md");
+    let mut found = Vec::new();
+    let mut pages = 0;
+    loop {
+        let page = server.ok("GET", &address, None).await;
+        pages += 1;
+        for version in page["data"].as_array().expect("a list") {
+            found.push(version["content"].as_str().expect("text").to_owned());
+        }
+        let Some(next) = page["next"].as_str() else {
+            break;
+        };
+        address = format!("{store}/memory_versions?path=a.md&before={next}");
+    }
+    let written: Vec<String> = (0..65).rev().map(|number| number.to_string()).collect();
+    assert_eq!((found, pages), (written, 3));
+}
+
+#[tokio::test]
+async fn skills_are_versioned_folders() {
+    let server = Server::open().await;
+    let files = json!({"files": [{"path": "SKILL.md", "content": SKILL}]});
+    let skill = server.create("/v1/skills", files.clone()).await;
+    assert_eq!(skill["name"], "ops");
+    let path = format!("/v1/skills/{}", skill["id"].as_str().expect("an ID"));
+    let save = |based_on: i32, files: &Value| {
+        let mut body = files.clone();
+        body["based_on"] = json!(based_on);
+        Some(body)
+    };
+    let same = server.ok("PUT", &path, save(1, &files)).await;
+    assert_eq!(same["latest_version"], 1, "nothing changed");
+    let read = server.ok("GET", &format!("{path}/versions/1"), None).await;
+    assert_eq!(read, files);
+    let more = json!({"files": [{"path": "SKILL.md", "content": SKILL}, {"path": "x/y.md", "content": "eA=="}]});
+    let second = server.ok("PUT", &path, save(1, &more)).await;
+    assert_eq!(second["latest_version"], 2);
+    let (status, _) = server.call("PUT", &path, save(1, &files)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "somebody was faster");
+}
+
+#[tokio::test]
+async fn files_come_back_as_downloads_of_the_agent_that_has_them() {
+    let server = Server::open().await;
+    let profession = server.profession("ops", json!({})).await;
     let upload = Request::post("/v1/files?name=page.html")
         .header(header::CONTENT_TYPE, "text/html")
         .body(Body::from("<script>alert(1)</script>"))
@@ -231,22 +403,29 @@ async fn files_come_back_as_downloads_of_the_session_that_knows_them() {
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("a body");
-    let stored: serde_json::Value = serde_json::from_slice(&body).expect("json");
-    let file = stored["id"].as_str().expect("an ID");
-    let attached = json!([{"type": "document", "source": {"type": "file", "file_id": file}}]);
-    let mut sessions = Vec::new();
-    for content in [attached, json!([])] {
-        let start = json!({"deployment_id": deployment, "content": content});
-        let session = server.ok("POST", "/v1/sessions", Some(start)).await;
-        let id = session["id"].as_str().expect("an ID");
-        sessions.push(format!("/v1/sessions/{id}/files/{file}/content"));
-    }
-    let (status, _) = server.call("GET", &sessions[1], None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "another session's file");
-    let old = format!("/v1/files/{file}/content");
-    let (status, _) = server.call("GET", &old, None).await;
+    let stored: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(
+        (
+            &stored["name"],
+            &stored["media_type"],
+            &stored["size_bytes"]
+        ),
+        (&json!("page.html"), &json!("text/html"), &json!(25))
+    );
+    let file = id_of(&stored);
+    let agent = server.start(&profession, "Look").await;
+    let other = server.start(&profession, "Look").await;
+    let message = Some(json!({"file_ids": [file]}));
+    let messages = format!("/v1/agents/{agent}/messages");
+    server.ok("POST", &messages, message).await;
+    let elsewhere = format!("/v1/agents/{other}/files/{file}");
+    let (status, _) = server.call("GET", &elsewhere, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another agent's file");
+    let alone = format!("/v1/files/{file}");
+    let (status, _) = server.call("GET", &alone, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a file alone is not read");
-    let response = server.send("GET", &sessions[0], None).await;
+    let path = format!("/v1/agents/{agent}/files/{file}");
+    let response = server.send("GET", &path, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_DISPOSITION],
@@ -268,13 +447,7 @@ async fn a_github_app_needs_no_secret() {
     let server = Server::open().await;
     let allowed = ["https://mcp.example.com", "https://mcp.example.com/v2"];
     server.test_db.allow_servers(&allowed).await;
-    let vault = server
-        .create("/v1/vaults", json!({"display_name": "main"}))
-        .await;
-    let path = format!(
-        "/v1/vaults/{}/credentials",
-        vault["id"].as_str().expect("an ID")
-    );
+    let path = server.credentials().await;
     let mut spec = json!({
         "display_name": "GitHub",
         "auth": {
@@ -295,6 +468,7 @@ async fn a_github_app_needs_no_secret() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    spec["based_on"] = json!(1);
     spec["auth"]["accounts"] = json!(["acme", "acme-labs"]);
     spec["auth"]["mcp_server_url"] = json!("https://mcp.example.com/v2");
     let changed = server.ok("PUT", &credential, Some(spec)).await;
@@ -328,13 +502,7 @@ async fn the_own_identity_signs_in_to_configured_servers_only() {
         "https://other.example.com/mcp",
     ];
     server.test_db.allow_servers(&allowed).await;
-    let vault = server
-        .create("/v1/vaults", json!({"display_name": "main"}))
-        .await;
-    let path = format!(
-        "/v1/vaults/{}/credentials",
-        vault["id"].as_str().expect("an ID")
-    );
+    let path = server.credentials().await;
     let spec = |url: &str| {
         json!({
             "display_name": "Data",
@@ -352,6 +520,8 @@ async fn the_own_identity_signs_in_to_configured_servers_only() {
         "/v1/credentials/{}",
         credential["id"].as_str().expect("an ID")
     );
+    let mut other = other;
+    other["based_on"] = json!(1);
     let (status, _) = server.call("PUT", &credential, Some(other)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let secret = json!({"token": "x"});

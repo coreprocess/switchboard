@@ -37,7 +37,7 @@ impl Cipher {
     }
 
     /// A cipher with a key of its own. What is encrypted for anyone who asks must not wear out the key of the
-    /// vaults: random nonces are safe only for a limited number of values.
+    /// credentials: random nonces are safe only for a limited number of values.
     #[must_use]
     pub fn derive(&self, purpose: &str) -> Self {
         let key = Sha256::new()
@@ -98,15 +98,15 @@ mod tests {
 
     #[test]
     fn only_the_owner_and_the_key_open_a_secret() {
-        let sealed = cipher(1).seal("vcrd_a", &"token").expect("sealed");
+        let sealed = cipher(1).seal("cred_a", &"token").expect("sealed");
         assert!(!sealed.windows(5).any(|window| window == b"token"));
         assert_eq!(
-            cipher(1).open::<String>("vcrd_a", &sealed).expect("opened"),
+            cipher(1).open::<String>("cred_a", &sealed).expect("opened"),
             "token"
         );
-        assert!(cipher(1).open::<String>("vcrd_b", &sealed).is_err());
-        assert!(cipher(2).open::<String>("vcrd_a", &sealed).is_err());
-        assert!(cipher(1).open::<String>("vcrd_a", &sealed[..5]).is_err());
+        assert!(cipher(1).open::<String>("cred_b", &sealed).is_err());
+        assert!(cipher(2).open::<String>("cred_a", &sealed).is_err());
+        assert!(cipher(1).open::<String>("cred_a", &sealed[..5]).is_err());
     }
 
     #[test]

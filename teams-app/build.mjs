@@ -1,7 +1,7 @@
 /**
  * Builds the Teams app package (manifest.json + icons, zipped) for upload as a custom app.
  *
- *   node teams-app/build.mjs --bot-id <app id> [--app-id <guid>] [--version 3.0.0] [--name Switchboard]
+ *   node teams-app/build.mjs --bot-id <app id> [--app-id <guid>] [--version 5.0.0] [--name Switchboard]
  *       [--short-description …] [--full-description …] [--developer-name …] [--website-url …]
  *       [--privacy-url …] [--terms-url …] [--out teams-app/build/switchboard.zip]
  */
@@ -18,15 +18,15 @@ const { values } = parseArgs({
     options: {
         'bot-id': { type: 'string' },
         'app-id': { type: 'string' },
-        version: { type: 'string', default: '3.0.0' },
+        version: { type: 'string', default: '5.0.0' },
         name: { type: 'string', default: 'Switchboard' },
         'short-description': { type: 'string', default: 'Talk to agents in this channel.' },
         'full-description': {
             type: 'string',
             default:
-                'Connects this channel to agents. Every new post starts a conversation with the channel’s ' +
-                'agent, replies in the thread reach the same session, and agents post updates and cards here. ' +
-                'Admins set the channel up with @Switchboard settings.',
+                'Brings agents into the channels of this team. A channel can have an agent: it reads what people ' +
+                'write there, answers in the thread, and asks with cards. ' +
+                'Mention @Switchboard with the word status to see who has the channel.',
         },
         'developer-name': { type: 'string', default: 'Switchboard' },
         'website-url': { type: 'string', default: REPO },

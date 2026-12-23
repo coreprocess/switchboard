@@ -2,7 +2,13 @@
 
 use std::{sync::Arc, time::Duration};
 
-use switchboard_core::{azure::TokenSource, model::Models, sandbox::SandboxProvider};
+use axum::Router;
+use switchboard_core::{
+    azure::TokenSource,
+    model::Models,
+    sandbox::SandboxProvider,
+    service::{ChannelService, Integration},
+};
 use switchboard_db::{Cipher, Db, wake::Wake};
 use switchboard_engine::{Engine, EngineConfig};
 use switchboard_models::{azure, catalog::config::CatalogConfig, models::AzureModels};
@@ -24,7 +30,6 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub async fn run() -> Result<(), Failure> {
     let config = Config::from_env()?;
     let catalog = CatalogConfig::from_env()?;
-    let teams = TeamsConfig::from_env()?;
     if config.sign_in == SignIn::Open {
         tracing::warn!("SIGN_IN=open: everyone who reaches this server is an admin");
     }
@@ -33,7 +38,8 @@ pub async fn run() -> Result<(), Failure> {
         &config.database_url,
         Cipher::from_base64(&config.master_key)?,
     )
-    .await?;
+    .await?
+    .with_timezone(&config.timezone);
     db.migrate().await?;
     let wake = Wake::start(&db);
     let tokens = azure::from_env()?;
@@ -45,20 +51,15 @@ pub async fn run() -> Result<(), Failure> {
         sandboxes(&config, &tokens)?,
         Arc::clone(&tokens),
         EngineConfig {
+            public_url: config.public_url.to_string(),
             egress_hook_url: Some(config.egress_hook_url.to_string()),
             mcp_identity_servers: config.mcp_identity_servers.clone(),
+            min_loop_minutes: config.min_loop_minutes,
+            timezone: config.timezone.clone(),
+            ..EngineConfig::default()
         },
     );
-    let teams = teams
-        .map(|teams| {
-            Teams::new(
-                teams,
-                db.pool().clone(),
-                Arc::new(engine.clone()),
-                Arc::clone(&tokens),
-            )
-        })
-        .transpose()?;
+    let teams = teams(&db, &engine, &tokens)?;
 
     let listener = TcpListener::bind(config.listen).await?;
     if !mcp::is_offered(&config) {
@@ -66,6 +67,13 @@ pub async fn run() -> Result<(), Failure> {
     }
     let version = config::version();
     tracing::info!(version, address = %config.listen, url = %config.public_url, "listening");
+    let integrations: Vec<Arc<dyn Integration>> = teams
+        .iter()
+        .map(|teams| Arc::clone(teams) as Arc<dyn Integration>)
+        .collect();
+    let hooks = teams
+        .as_ref()
+        .map_or_else(Router::new, |teams| teams.router());
     let state = Arc::new(AppState {
         authenticator: Authenticator::new(&config.sign_in)?,
         config,
@@ -73,19 +81,21 @@ pub async fn run() -> Result<(), Failure> {
         wake,
         engine: engine.clone(),
         models,
+        integrations: integrations.clone(),
+        channels: teams.clone().map(|teams| teams as Arc<dyn ChannelService>),
     });
     let stop = CancellationToken::new();
-    let worker = tokio::spawn(engine.run(stop.clone()));
+    let worker = tokio::spawn(engine.run(integrations, stop.clone()));
     if let Some(teams) = &teams {
         teams.start();
     }
-    let app = app(state, teams.as_ref().map(Teams::router));
+    let app = app(state, hooks);
     let mut server = Box::pin(axum::serve(listener, app).into_future());
     let farewell = tokio::select! {
         ended = &mut server => return Ok(ended?),
         farewell = told_to_stop() => farewell,
     };
-    tracing::info!("stopping: sessions are handed over to other pods");
+    tracing::info!("stopping: crews are handed over to other pods");
     stop.cancel();
     tokio::select! {
         ended = &mut server => ended?,
@@ -93,11 +103,30 @@ pub async fn run() -> Result<(), Failure> {
     }
     // a connection that is refused goes to another pod, one that nobody accepts waits
     drop(server);
-    if let Some(teams) = &teams {
+    if let Some(teams) = teams {
         teams.stop().await;
     }
     worker.await?;
     Ok(())
+}
+
+/// Microsoft Teams, when it is configured.
+fn teams(
+    db: &Db,
+    engine: &Engine,
+    tokens: &Arc<dyn TokenSource>,
+) -> Result<Option<Arc<Teams>>, Failure> {
+    let Some(config) = TeamsConfig::from_env()? else {
+        tracing::info!("Teams is off: TEAMS_APP_ID is not set");
+        return Ok(None);
+    };
+    let teams = Teams::new(
+        config,
+        db.clone(),
+        Arc::new(engine.clone()),
+        Arc::clone(tokens),
+    )?;
+    Ok(Some(Arc::new(teams)))
 }
 
 fn sandboxes(

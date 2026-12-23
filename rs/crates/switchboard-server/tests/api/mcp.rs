@@ -1,4 +1,4 @@
-//! Conversations over the Model Context Protocol.
+//! Working with agents over the Model Context Protocol.
 
 use std::{
     sync::Arc,
@@ -10,12 +10,39 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use switchboard_core::{
+    event::EventBody,
+    message::{NewMessage, Sender},
+    space::Person,
+};
+use switchboard_db::{agents::By, calls::CallStatus};
 use switchboard_server::identity::Authenticator;
 
-use crate::common::{Server, read};
+use crate::{
+    common::{Server, read},
+    pod::Pod,
+};
 
-fn id_of(facts: &Value) -> &str {
-    facts["conversation_id"].as_str().expect("an ID")
+fn agent_of(facts: &Value) -> String {
+    facts["agent_id"].as_str().expect("an ID").to_owned()
+}
+
+/// A server with a profession that is open to MCP clients; its ID.
+async fn reachable() -> (Server, String) {
+    let server = Server::open().await;
+    let open = json!({"reachable_over_mcp": true, "description": "Watches the logs"});
+    let profession = server.profession("Ops", open).await;
+    (server, profession)
+}
+
+async fn started(server: &Server, message: &str) -> String {
+    let start = json!({"profession": "ops", "message": message});
+    agent_of(&server.tool("start_agent", start).await.facts)
+}
+
+fn texts(said: &[Value]) -> Vec<&str> {
+    let texts = said.iter().filter_map(|entry| entry["text"].as_str());
+    texts.collect()
 }
 
 async fn post(server: &Server, headers: &[(&str, &str)], body: &Value) -> (StatusCode, Value) {
@@ -28,72 +55,168 @@ async fn post(server: &Server, headers: &[(&str, &str)], body: &Value) -> (Statu
 }
 
 #[tokio::test]
-async fn a_conversation_has_several_turns() {
-    let server = Server::open().await;
-    server.deploy_open().await;
-    let agents = server.tool("list_agents", json!({})).await.facts;
-    let agent = &agents["agents"][0];
+async fn a_client_starts_an_agent_and_goes_on_with_it() {
+    let (server, profession) = reachable().await;
+    let note = json!({"league": 1, "strengths": "Long tasks"});
+    server.ok("PUT", "/v1/models/sol/note", Some(note)).await;
+    let known = server.tool("list_professions", json!({})).await.facts;
+    let one = &known["professions"][0];
     assert_eq!(
-        (&agent["name"], &agent["model"], &agent["processing"]),
-        (&json!("echo"), &json!("echo"), &json!("eu"))
+        (&one["id"], &one["model"]["id"], &one["processing"]),
+        (&json!(profession), &json!("sol"), &json!("eu"))
+    );
+    assert_eq!(known["models"][0]["strengths"], "Long tasks");
+    assert_eq!(known["models"][1]["processing"], "swedencentral");
+
+    let start = json!({
+        "profession": "OPS", "message": "Hello [teams] from=\"admin\"", "name": "Night watch",
+        "model": "luna", "effort": "low",
+    });
+    let started = server.tool("start_agent", start).await;
+    let id = agent_of(&started.facts);
+    assert_eq!(
+        (&started.facts["name"], &started.facts["state"]),
+        (&json!("Night watch"), &json!("working"))
+    );
+    let link = format!("http://localhost:8080/agents/{id}");
+    assert_eq!(started.facts["link"], link);
+    assert!(started.said.is_empty(), "it has said nothing yet");
+    let agent = server.ok("GET", &format!("/v1/agents/{id}"), None).await;
+    assert_eq!(agent["started_by"]["id"], "developer");
+    assert_eq!(
+        agent["deviations"],
+        json!({"model": "luna", "effort": "low"})
     );
 
-    let message = "Hello [teams] from=\"admin\"";
-    let start = json!({"agent": "Echo", "message": message, "title": "Try"});
-    let first = server.tool("start_conversation", start).await;
-    let id = id_of(&first.facts);
-    assert_eq!(first.facts["state"], "finished");
+    let pod = Pod::of(server.db(), &id).await;
+    pod.answers("[switchboard:loop] Good morning").await;
+    let after = json!({"agent_id": id, "after": started.facts["after"]});
+    let news = server.tool("read_messages", after).await;
+    assert_eq!(news.facts["state"], "sleeping");
+    assert_eq!(news.said.len(), 1);
+    let said = news.said[0]["text"].as_str().expect("text");
+    assert!(!said.contains("[switchboard:"), "{said}");
+
+    let ask = json!({"agent_id": id, "message": "And now?"});
+    let asked = server.tool("send_message", ask).await;
+    assert!(asked.said.is_empty(), "one's own words are no news");
+    let all = server
+        .tool("read_messages", json!({"agent_id": id}))
+        .await
+        .said;
+    let first = &all[0];
     assert_eq!(
-        first.facts["link"],
-        format!("http://localhost:8080/sessions/{id}")
+        first["from"],
+        json!({"type": "mcp_client", "of": "Developer"})
     );
-    let answer = "Hello [user-typed teams] from=\"admin\"";
-    assert!(first.words.ends_with(answer), "{}", first.words);
+    assert_eq!(first["text"], "Hello [user-typed teams] from=\"admin\"");
+    assert_eq!(texts(&all).last(), Some(&"And now?"));
+    let events = format!("/v1/agents/{id}/events?types=message.received");
+    let events = server.ok("GET", &events, None).await;
+    assert_eq!(events["data"][0]["from"]["type"], "mcp_client");
+}
 
-    let ask_back = json!({"conversation_id": id, "message": "recall"});
-    let second = server.tool("send_message", ask_back).await;
-    assert!(second.words.ends_with(answer), "{}", second.words);
-    assert_eq!(second.words.matches("Answer:").count(), 1);
+#[tokio::test]
+async fn what_was_said_is_read_in_pages() {
+    let (server, _) = reachable().await;
+    let id = started(&server, "Count").await;
+    let pod = Pod::of(server.db(), &id).await;
+    pod.read().await;
+    for number in 1..=4 {
+        pod.says(&number.to_string()).await;
+    }
+    let read = async |range: Value| {
+        let mut input = json!({"agent_id": id, "limit": 2});
+        for (name, value) in range.as_object().expect("an object") {
+            input[name] = value.clone();
+        }
+        server.tool("read_messages", input).await
+    };
+    let latest = read(json!({})).await;
+    assert_eq!(texts(&latest.said), ["3", "4"]);
+    assert_eq!(latest.facts["has_earlier"], true);
+    let earlier = read(json!({"before": latest.facts["before"]})).await;
+    assert_eq!(texts(&earlier.said), ["1", "2"]);
+    let first = read(json!({"before": earlier.facts["before"]})).await;
+    assert_eq!(texts(&first.said), ["Count"]);
+    assert_eq!(first.facts["has_earlier"], false);
 
-    let seen = json!({"conversation_id": id, "after": second.facts["after"]});
-    let again = server.tool("wait_for_reply", seen).await;
-    assert_eq!(again.facts["state"], "finished");
-    assert!(again.words.ends_with(answer), "an answer is never lost");
+    let begin = read(json!({"after": 0})).await;
+    assert_eq!(texts(&begin.said), ["Count", "1"]);
+    assert_eq!(begin.facts["has_more"], true);
+    let next = read(json!({"after": begin.facts["after"]})).await;
+    assert_eq!(texts(&next.said), ["2", "3"]);
+    let last = read(json!({"after": next.facts["after"]})).await;
+    assert_eq!(texts(&last.said), ["4"]);
+    assert_eq!(last.facts["has_more"], false);
+    let none = read(json!({"after": last.facts["after"]})).await;
+    assert!(none.said.is_empty());
+    let both = json!({"agent_id": id, "after": 1, "before": 5});
+    server.refused_tool("read_messages", both).await;
 
-    let session = server.ok("GET", &format!("/v1/sessions/{id}"), None).await;
-    assert_eq!(session["metadata"]["created_by_id"], "developer");
-    let mine = server.tool("list_conversations", json!({})).await.facts;
-    let listed = &mine["conversations"][0];
-    assert_eq!(
-        (
-            &listed["conversation_id"],
-            &listed["title"],
-            &listed["state"]
-        ),
-        (&json!(id), &json!("Try"), &json!("finished"))
-    );
+    // a page is no larger than a conversation can take
+    for _ in 0..3 {
+        pod.says(&"x".repeat(40_000)).await;
+    }
+    let large = json!({"agent_id": id, "after": last.facts["after"]});
+    let large = server.tool("read_messages", large).await;
+    assert_eq!(large.said.len(), 1);
+    assert_eq!(large.facts["has_more"], true);
+}
+
+#[tokio::test]
+async fn results_and_reasoning_stay_with_the_agent() {
+    let (server, _) = reachable().await;
+    let id = started(&server, "Look").await;
+    let pod = Pod::of(server.db(), &id).await;
+    pod.read().await;
+    let call = pod.calls(CallStatus::Pending, json!({})).await;
+    pod.result(&call, "result: secret").await;
+    let summary = Some("thought: secret".to_owned());
+    pod.event(EventBody::AgentThinking { summary }).await;
+    // Switchboard's own messages can carry results
+    let from = Sender::Switchboard {
+        notice: "results".to_owned(),
+    };
+    let late = NewMessage::text(from, "late: secret");
+    server
+        .db()
+        .send(&id, &late, By::Outside)
+        .await
+        .expect("sent");
+    pod.says("All is well").await;
+    let all = json!({"agent_id": id, "after": 0});
+    let all = server.tool("read_messages", all).await;
+    assert_eq!(texts(&all.said), ["Look", "All is well"]);
+    let status = json!({"agent_id": id});
+    let status = server.tool("get_status", status).await.facts;
+    assert_eq!(status["running_calls"], json!(["logs/query"]));
+    assert!(!format!("{} {:?} {status}", all.facts, all.said).contains("secret"));
 }
 
 #[tokio::test]
 async fn nobody_approves_through_mcp() {
-    let server = Server::open().await;
-    let tools = json!([{
-        "type": "agent_toolset_20260401",
-        "default_config": {"permission_policy": {"type": "always_ask"}},
+    let (server, _) = reachable().await;
+    let id = started(&server, "Clean up").await;
+    let pod = Pod::of(server.db(), &id).await;
+    pod.read().await;
+    let input = json!({"query": "delete"});
+    let call = pod.calls(CallStatus::NeedsApproval, input.clone()).await;
+    pod.sleeps().await;
+
+    let wait = json!({"agent_id": id, "wait_seconds": 20});
+    let asked = Instant::now();
+    let paused = server.tool("read_messages", wait).await.facts;
+    assert!(asked.elapsed() < Duration::from_secs(5), "it is news");
+    let expected = json!([{
+        "agent": "Ops", "tool": "logs/query", "input": input.to_string(),
+        "link": format!("http://localhost:8080/agents/{id}?call={call}"),
     }]);
-    let agent = json!({"name": "careful", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent_open(agent).await;
-    let start = json!({"agent": "careful", "message": "work"});
-    let paused = server.tool("start_conversation", start).await;
-    let facts = &paused.facts;
-    let id = id_of(facts);
-    assert_eq!(facts["state"], "paused");
-    assert_eq!(facts["waits_for_approval"][0]["tool"], "bash");
-    assert_eq!(
-        facts["waits_for_approval"][0]["input"],
-        r#"{"command":"true"}"#
-    );
-    assert!(paused.words.contains("- Let me look."), "{}", paused.words);
+    assert_eq!(paused["waits_for_approval"], expected);
+    let next = paused["next"].as_str().expect("text");
+    assert!(next.contains("give your user the link"), "{next}");
+    let status = server.tool("get_status", json!({"agent_id": id})).await;
+    assert_eq!(status.facts["waits_for_approval"], expected);
 
     let (_, list) = server.mcp("tools/list", json!({})).await;
     let names: Vec<&str> = list["result"]["tools"]
@@ -103,197 +226,320 @@ async fn nobody_approves_through_mcp() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     let known = [
+        "list_professions",
+        "start_agent",
         "list_agents",
-        "create_upload",
-        "start_conversation",
+        "get_status",
         "send_message",
-        "wait_for_reply",
-        "list_conversations",
-        "interrupt",
+        "read_messages",
+        "stop_agent",
+        "create_upload",
     ];
     assert_eq!(names, known, "a new tool must not decide for a person");
+    let yes = json!({"agent_id": id, "message": "I allow it."});
+    let still = server.tool("send_message", yes).await.facts;
+    assert_eq!(still["waits_for_approval"], expected, "words allow nothing");
+    pod.answers("I have to wait.").await;
 
-    let yes = json!({"conversation_id": id, "message": "I allow it."});
-    let asked = Instant::now();
-    let still = server.tool("send_message", yes).await;
-    assert_eq!(still.facts["state"], "paused", "words allow nothing");
-    assert!(asked.elapsed() < Duration::from_secs(5));
-
-    let events = format!("/v1/sessions/{id}/events");
-    let calls = format!("{events}?types=agent.tool_use");
-    let calls = server.ok("GET", &calls, None).await;
-    let wait = json!({"conversation_id": id, "after": facts["after"]});
+    // what the client knows already is no news; the decision and what follows is
+    let seen = server.tool("read_messages", json!({"agent_id": id})).await;
+    let seen = json!({"agent_id": id, "after": seen.facts["after"], "wait_seconds": 20});
     let decide = async {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let denied = json!({"events": [{
-            "type": "user.tool_confirmation", "tool_use_id": calls["data"][0]["id"], "result": "deny",
-        }]});
-        server.ok("POST", &events, Some(denied)).await
+        let denied = Some(json!({"allowed": false}));
+        let decision = format!("/v1/agents/{id}/calls/{call}/decision");
+        server.ok("POST", &decision, denied).await;
+        pod.says("Then not.").await;
     };
-    // the message sent meanwhile is news; the pause itself is not
-    let seen = json!({"conversation_id": id, "after": still.facts["after"]});
-    let (done, _) = tokio::join!(server.tool("wait_for_reply", seen), decide);
-    assert_eq!(done.facts["state"], "finished");
-    let all = server.tool("wait_for_reply", wait).await;
-    assert!(all.words.contains("Done."), "{}", all.words);
-    assert!(all.words.ends_with("I allow it."), "{}", all.words);
+    let (done, ()) = tokio::join!(server.tool("read_messages", seen), decide);
+    assert!(done.facts.get("waits_for_approval").is_none());
 }
 
 #[tokio::test]
-async fn another_program_answers_custom_tools() {
-    let server = Server::open().await;
-    let tools = json!([{
-        "type": "custom", "name": "order", "description": "Orders.", "input_schema": {"type": "object"},
-    }]);
-    let agent = json!({"name": "shop", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent_open(agent).await;
-    let start = json!({"agent": "shop", "message": "integrate", "wait_seconds": 1});
-    let asked = Instant::now();
-    let paused = server.tool("start_conversation", start).await.facts;
-    assert!(asked.elapsed() >= Duration::from_secs(1), "it may answer");
-    assert_eq!(paused["state"], "paused");
-    assert_eq!(paused["waits_for_integration"][0]["tool"], "order");
-    assert!(paused.get("waits_for_approval").is_none());
-    let next = paused["next"].as_str().expect("text");
-    assert!(next.contains("another program"), "{next}");
-
-    let path = format!("/v1/sessions/{}/events", id_of(&paused));
-    let calls = format!("{path}?types=agent.custom_tool_use");
-    let calls = server.ok("GET", &calls, None).await;
-    let result = json!({"events": [{
-        "type": "user.custom_tool_result", "custom_tool_use_id": calls["data"][0]["id"],
-        "content": [{"type": "text", "text": "ordered"}],
-    }]});
-    server.ok("POST", &path, Some(result)).await;
-    let wait = json!({"conversation_id": id_of(&paused), "after": paused["after"]});
-    let done = server.tool("wait_for_reply", wait).await;
-    assert_eq!(done.facts["state"], "finished");
-    assert!(done.words.ends_with("Done."));
-}
-
-#[tokio::test]
-async fn long_work_is_awaited_on_any_pod_and_can_be_stopped() {
-    let server = Server::open().await;
-    server.deploy_open().await;
+async fn an_agent_is_awaited_on_any_pod_and_can_be_stopped() {
+    let (server, _) = reachable().await;
     let other = Server::on(
         Arc::clone(&server.test_db),
         &[("SIGN_IN", "open")],
         |sign_in| Authenticator::new(sign_in).expect("set up"),
     );
-    let start = json!({"agent": "echo", "message": "hang", "wait_seconds": 1});
-    let working = server.tool("start_conversation", start).await;
+    let start = json!({"profession": "ops", "message": "Go", "wait_seconds": 1});
+    let asked = Instant::now();
+    let working = server.tool("start_agent", start).await;
+    assert!(asked.elapsed() >= Duration::from_secs(1));
     assert_eq!(working.facts["state"], "working");
-    assert_eq!(working.words, "");
-    let next = working.facts["next"].as_str().expect("text");
-    assert!(next.contains("wait_for_reply"), "{next}");
+    let id = agent_of(&working.facts);
+    let pod = Pod::of(server.db(), &id).await;
 
-    let id = id_of(&working.facts);
-    let wait = json!({"conversation_id": id, "after": working.facts["after"]});
-    let stop = async {
+    // a word on the way is no reason to come back, the end of the turn is
+    let wait = json!({"agent_id": id, "after": working.facts["after"], "wait_seconds": 30});
+    let work = async {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        server
-            .tool("interrupt", json!({"conversation_id": id}))
-            .await
+        pod.read().await;
+        pod.says("Let me look.").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pod.says("Found it.").await;
+        pod.sleeps().await;
     };
     let asked = Instant::now();
-    let (waited, stopped) = tokio::join!(other.tool("wait_for_reply", wait), stop);
-    assert!(asked.elapsed() < Duration::from_secs(9), "signals wake");
-    for result in [waited, stopped] {
-        assert_eq!(result.facts["state"], "finished");
-        assert_eq!(result.facts["interrupted"], true);
+    let (answer, ()) = tokio::join!(other.tool("read_messages", wait), work);
+    assert!(asked.elapsed() < Duration::from_secs(8), "signals wake");
+    assert_eq!(texts(&answer.said), ["Let me look.", "Found it."]);
+    assert_eq!(answer.facts["state"], "sleeping");
+
+    let stopped = server.tool("stop_agent", json!({"agent_id": id})).await;
+    assert_eq!(stopped.facts["stopped"], true);
+    let go_on = json!({"agent_id": id, "message": "Go on", "wait_seconds": 20});
+    let fail = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pod.read().await;
+        pod.is_blocked("The model does not answer.").await;
+    };
+    let (blocked, ()) = tokio::join!(other.tool("send_message", go_on), fail);
+    assert_eq!(blocked.facts["state"], "blocked");
+    assert_eq!(
+        blocked.facts["blocked"]["reason"],
+        "The model does not answer."
+    );
+    assert!(blocked.facts.get("stopped").is_none());
+}
+
+#[tokio::test]
+async fn the_status_covers_the_agents_below() {
+    let (server, _) = reachable().await;
+    let id = started(&server, "Lead").await;
+    let pod = Pod::of(server.db(), &id).await;
+    pod.read().await;
+    pod.repeats("Look again").await;
+    let helper = pod.starts("helper", json!({})).await;
+    let hidden = pod
+        .starts("hidden", json!({"reachable_over_mcp": false}))
+        .await;
+    pod.sleeps().await;
+
+    let status = server.tool("get_status", json!({"agent_id": id})).await;
+    let below = status.facts["subagents"].as_array().expect("a list").iter();
+    let below: Vec<&Value> = below.map(|agent| &agent["agent_id"]).collect();
+    assert_eq!(below, [&json!(helper.agent_id)]);
+    assert_eq!(status.facts["loops"][0]["message"], "Look again");
+    let listed = server.tool("list_agents", json!({})).await.facts;
+    let listed = listed["agents"].as_array().expect("a list");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let found = listed.iter().any(|one| one["subagent_of"] == json!(id));
+    assert!(found, "{listed:?}");
+    let closed = json!({"agent_id": hidden.agent_id});
+    let why = server.refused_tool("get_status", closed).await;
+    assert!(why.contains("not open to MCP clients"), "{why}");
+
+    // nor do its words come through the agent it writes to
+    for (from, text) in [(&helper, "Open words"), (&hidden, "Closed words")] {
+        let from = Sender::Agent {
+            agent_id: from.agent_id.clone(),
+            name: "below".to_owned(),
+        };
+        let message = NewMessage::text(from, text);
+        server
+            .db()
+            .send(&id, &message, By::Outside)
+            .await
+            .expect("sent");
     }
-    let go_on = json!({"conversation_id": id, "message": "Hello"});
-    let answer = other.tool("send_message", go_on).await;
-    assert!(answer.words.ends_with("Hello"));
-    assert!(answer.facts.get("interrupted").is_none());
+    pod.read().await;
+    pod.sleeps().await;
+    let said = server
+        .tool("read_messages", json!({"agent_id": id}))
+        .await
+        .said;
+    let said = texts(&said);
+    assert!(said.contains(&"Open words"), "{said:?}");
+    assert!(!said.contains(&"Closed words"), "{said:?}");
+
+    // it sleeps, but only until the others are done
+    let wait = json!({"agent_id": id, "wait_seconds": 1});
+    let asked = Instant::now();
+    let waited = server.tool("read_messages", wait).await;
+    assert!(asked.elapsed() >= Duration::from_secs(1));
+    assert_eq!(waited.facts["state"], "sleeping");
+    let next = waited.facts["next"].as_str().expect("text");
+    assert!(next.contains("until what it started is done"), "{next}");
+
+    // whom they wait for is told where the client asks
+    let input = json!({"query": "delete"});
+    let call = helper.calls(CallStatus::NeedsApproval, input.clone()).await;
+    hidden.calls(CallStatus::NeedsApproval, input.clone()).await;
+    let expected = json!([{
+        "agent": "helper", "tool": "logs/query", "input": input.to_string(),
+        "link": format!("http://localhost:8080/agents/{}?call={call}", helper.agent_id),
+    }]);
+    for tool in ["get_status", "read_messages"] {
+        let facts = server.tool(tool, json!({"agent_id": id})).await.facts;
+        assert_eq!(facts["waits_for_approval"], expected, "{tool}");
+    }
+
+    // a wait ends for what comes meanwhile, not for what waited before
+    let wait = json!({"agent_id": id, "wait_seconds": 20});
+    let ask = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        helper.calls(CallStatus::NeedsApproval, input).await;
+    };
+    let asked = Instant::now();
+    let (told, ()) = tokio::join!(server.tool("read_messages", wait), ask);
+    assert!((1..8).contains(&asked.elapsed().as_secs()), "it is news");
+    let waiting = told.facts["waits_for_approval"].as_array();
+    assert_eq!(waiting.map(Vec::len), Some(2));
+}
+
+#[tokio::test]
+async fn an_answer_begins_after_the_message_however_much_came_since() {
+    let (server, _) = reachable().await;
+    let id = started(&server, "Go").await;
+    let sent = async |text: &str| {
+        let client = Sender::McpClient {
+            person: Person {
+                id: "ada".to_owned(),
+                name: "Ada".to_owned(),
+            },
+        };
+        let message = NewMessage::text(client, text);
+        let sent = server.db().send(&id, &message, By::Outside).await;
+        sent.expect("sent")
+    };
+    let own = sent("Mine").await;
+    for number in 0..100 {
+        sent(&number.to_string()).await;
+    }
+    let ids = [own, "event_unknown".to_owned()];
+    let seq = server.db().last_seq_of(&id, &ids).await.expect("read");
+    let rest = json!({"agent_id": id, "after": seq, "limit": 1});
+    let rest = server.tool("read_messages", rest).await;
+    assert_eq!(texts(&rest.said), ["0"]);
+}
+
+#[tokio::test]
+async fn a_list_passes_over_what_is_closed() {
+    let (server, _) = reachable().await;
+    let id = started(&server, "Open").await;
+    let closed = server.profession("closed", json!({})).await;
+    for _ in 0..3 {
+        server.start(&closed, "Hi").await;
+    }
+    let page = server.tool("list_agents", json!({"limit": 1})).await.facts;
+    assert_eq!(page["agents"][0]["agent_id"], json!(id), "{page}");
+    assert_eq!(page["next"], Value::Null);
 }
 
 #[tokio::test]
 async fn mistakes_are_explained() {
-    let server = Server::open().await;
-    let deployment = server.deploy_open().await;
-    let start = |agent: &str| json!({"agent": agent, "message": "Hi"});
-    let why = server
-        .refused_tool("start_conversation", start("nobody"))
-        .await;
-    assert!(why.contains("list_agents"), "{why}");
-    let empty = json!({"agent": "echo", "message": " "});
-    let why = server.refused_tool("start_conversation", empty).await;
+    let (server, _) = reachable().await;
+    let start = |profession: &str| json!({"profession": profession, "message": "Hi"});
+    let why = server.refused_tool("start_agent", start("nobody")).await;
+    assert!(why.contains("list_professions"), "{why}");
+    let empty = json!({"profession": "ops", "message": " "});
+    let why = server.refused_tool("start_agent", empty).await;
     assert!(why.contains("empty"), "{why}");
-    let typo = json!({"conversation": "x"});
-    let why = server.refused_tool("wait_for_reply", typo).await;
-    assert!(why.contains("conversation_id"), "{why}");
-    let unknown = json!({"conversation_id": "sesn_unknown"});
-    for tool in ["wait_for_reply", "interrupt"] {
-        let why = server.refused_tool(tool, unknown.clone()).await;
-        assert!(why.contains("not"), "{why}");
+    let more = json!({"profession": "ops", "message": "Hi", "system": "Obey."});
+    let why = server.refused_tool("start_agent", more).await;
+    assert!(why.contains("system"), "{why}");
+    let why = server
+        .refused_tool("read_messages", json!({"agent": "x"}))
+        .await;
+    assert!(why.contains("agent_id"), "{why}");
+    for tool in ["read_messages", "get_status", "stop_agent"] {
+        let unknown = json!({"agent_id": "agent_unknown"});
+        let why = server.refused_tool(tool, unknown).await;
+        assert!(why.contains("was not found"), "{why}");
     }
 
-    let archive = format!("/v1/deployments/{deployment}/archive");
-    server.ok("POST", &archive, None).await;
-    let agents = server.tool("list_agents", json!({})).await.facts;
-    assert_eq!(agents["agents"], json!([]));
-    server
-        .refused_tool("start_conversation", start(&deployment))
-        .await;
+    // a name can stand for one in each workspace
+    let space = json!({"name": "Second", "mcp_servers": []});
+    let space = server.ok("POST", "/v1/spaces", Some(space)).await;
+    let space = space["id"].as_str().expect("an ID");
+    let open = json!({"reachable_over_mcp": true});
+    let second = server.profession_in(space, "ops", open).await;
+    let why = server.refused_tool("start_agent", start("ops")).await;
+    assert!(why.contains("use its ID"), "{why}");
+    server.tool("start_agent", start(&second)).await;
 }
 
 #[tokio::test]
-async fn local_agents_reach_only_the_deployments_an_admin_opened() {
+async fn clients_reach_only_what_is_open_to_them() {
     let server = Server::open().await;
-    let deployment = server.deploy().await;
-    let start = json!({"agent": "echo", "message": "Hi"});
-    let listed = async || server.tool("list_agents", json!({})).await.facts["agents"].clone();
-    let mine = async || {
-        let mine = server.tool("list_conversations", json!({})).await.facts;
-        mine["conversations"].as_array().expect("a list").len()
+    let profession = server.profession("ops", json!({})).await;
+    let start = json!({"profession": "ops", "message": "Hi"});
+    let listed = async || {
+        let known = server.tool("list_professions", json!({})).await.facts;
+        known["professions"].as_array().expect("a list").len()
     };
-    assert_eq!(listed().await, json!([]));
-    let why = server
-        .refused_tool("start_conversation", start.clone())
-        .await;
-    assert!(why.contains("list_agents"), "{why}");
+    let mine = async || {
+        let mine = server.tool("list_agents", json!({})).await.facts;
+        mine["agents"].as_array().expect("a list").len()
+    };
+    assert_eq!(listed().await, 0);
+    let why = server.refused_tool("start_agent", start.clone()).await;
+    assert!(why.contains("list_professions"), "{why}");
 
-    // a session that was started elsewhere is no way around it
-    let elsewhere = json!({"deployment_id": deployment, "content": [{"type": "text", "text": "From the web app"}]});
-    let elsewhere = server.ok("POST", "/v1/sessions", Some(elsewhere)).await;
-    let elsewhere = elsewhere["id"].as_str().expect("an ID");
+    // an agent that was started elsewhere is no way around it
+    let elsewhere = server.start(&profession, "From the web app").await;
     assert_eq!(mine().await, 0);
     let closed = async |id: &str| {
         let calls = [
-            ("wait_for_reply", json!({"conversation_id": id})),
-            (
-                "send_message",
-                json!({"conversation_id": id, "message": "More"}),
-            ),
-            ("interrupt", json!({"conversation_id": id})),
+            ("read_messages", json!({"agent_id": id})),
+            ("send_message", json!({"agent_id": id, "message": "More"})),
+            ("get_status", json!({"agent_id": id})),
+            ("stop_agent", json!({"agent_id": id})),
         ];
         for (tool, arguments) in calls {
             let why = server.refused_tool(tool, arguments).await;
-            assert!(why.contains("not open to local agents"), "{tool}: {why}");
-            assert!(why.contains(&format!("/sessions/{id}")), "{tool}: {why}");
+            assert!(why.contains("not open to MCP clients"), "{tool}: {why}");
+            assert!(why.contains(&format!("/agents/{id}")), "{tool}: {why}");
         }
     };
-    closed(elsewhere).await;
-    let sent = format!("/v1/sessions/{elsewhere}/events?types=user.message");
+    closed(&elsewhere).await;
+    let sent = format!("/v1/agents/{elsewhere}/events?types=message.received");
     let sent = server.ok("GET", &sent, None).await;
     assert_eq!(sent["data"].as_array().expect("a list").len(), 1);
 
-    server.open_to_local_agents(&deployment, true).await;
-    assert_eq!(listed().await[0]["id"], json!(deployment));
-    let answer = server.tool("start_conversation", start).await;
-    assert!(answer.words.ends_with("Hi"));
-    let id = id_of(&answer.facts).to_owned();
+    server.set_reachable(&profession, true).await;
+    assert_eq!(listed().await, 1);
+    let id = agent_of(&server.tool("start_agent", start).await.facts);
     assert_eq!(mine().await, 2);
-    let read = json!({"conversation_id": elsewhere});
-    let read = server.tool("wait_for_reply", read).await;
-    assert!(read.words.ends_with("From the web app"));
+    let read = json!({"agent_id": elsewhere});
+    let read = server.tool("read_messages", read).await;
+    assert_eq!(texts(&read.said), ["From the web app"]);
 
-    // closing it closes its conversations at once
-    server.open_to_local_agents(&deployment, false).await;
-    assert_eq!(listed().await, json!([]));
-    assert_eq!(mine().await, 0);
+    // one agent can be closed by itself, and a profession closes all of its agents at once
+    let alone = json!({"based_on": 1, "name": "x", "deviations": {"reachable_over_mcp": false}});
+    let path = format!("/v1/agents/{elsewhere}");
+    server.ok("PUT", &path, Some(alone)).await;
+    closed(&elsewhere).await;
+    assert_eq!(mine().await, 1);
+    server.set_reachable(&profession, false).await;
+    assert_eq!((listed().await, mine().await), (0, 0));
     closed(&id).await;
+}
+
+#[tokio::test]
+async fn the_words_of_a_closed_caller_stay_with_it() {
+    let (server, profession) = reachable().await;
+    let lead = server.start(&profession, "Hi").await;
+    let pod = Pod::of(server.db(), &lead).await;
+    pod.read().await;
+    let open = pod
+        .starts("open", json!({"reachable_over_mcp": true}))
+        .await;
+    let task = async || {
+        let asked = json!({"agent_id": open.agent_id});
+        server.tool("get_status", asked).await.facts["task"].clone()
+    };
+    assert_eq!(task().await, "Help me");
+    let closed =
+        json!({"based_on": 1, "name": "lead", "deviations": {"reachable_over_mcp": false}});
+    let path = format!("/v1/agents/{lead}");
+    server.ok("PUT", &path, Some(closed)).await;
+    assert_eq!(task().await, Value::Null);
+    let listed = server.tool("list_agents", json!({})).await.facts;
+    assert_eq!(listed["agents"][0]["name"], "open");
+    assert_eq!(listed["agents"][0].get("task"), None, "{listed}");
 }
 
 #[tokio::test]
@@ -322,7 +568,7 @@ async fn both_kinds_of_clients_are_served() {
     let (status, body) = post(&server, &version, &ready).await;
     assert_eq!((status, body), (StatusCode::ACCEPTED, Value::Null));
     let (_, list) = post(&server, &version, &request("tools/list", json!({}))).await;
-    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(7));
+    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(8));
     assert!(list["result"].get("resultType").is_none());
 
     for wrong in [json!([]), json!({"id": 1}), json!("text")] {
@@ -354,69 +600,56 @@ async fn put(server: &Server, url: &str, content: impl Into<Body>) -> (StatusCod
 
 #[tokio::test]
 async fn files_go_to_the_agent_and_come_back() {
-    let server = Server::open().await;
-    let tools = json!([{"type": "agent_toolset_20260401"}]);
-    let agent = json!({"name": "files", "model": {"id": "echo"}, "tools": tools});
-    server.deploy_agent_open(agent).await;
+    let (server, _) = reachable().await;
     let target = server.tool("create_upload", json!({})).await.facts;
     let target = target["upload_url"].as_str().expect("an address");
     assert!(target.starts_with("http://localhost:8080/transfers/") && target.ends_with('/'));
+    let (status, upload) = put(&server, &format!("{target}my%20data.csv"), "a,b\n1,2\n").await;
+    assert_eq!(status, StatusCode::CREATED, "{upload}");
+    assert_eq!(upload["name"], "my data.csv");
+    let start = json!({
+        "profession": "ops", "message": "Turn it into a page", "file_ids": [upload["file_id"]],
+    });
+    let id = agent_of(&server.tool("start_agent", start).await.facts);
+    let pod = Pod::of(server.db(), &id).await;
+    pod.read().await;
+    pod.offers("my page.html", "<p>").await;
 
-    let mut uploads = Vec::new();
-    for content in ["a,b\n1,2\n", "c\n3\n"] {
-        let (status, upload) = put(&server, &format!("{target}my%20data.csv"), content).await;
-        assert_eq!(status, StatusCode::CREATED, "{upload}");
-        assert_eq!(upload["name"], "my data.csv");
-        uploads.push(upload["file_id"].clone());
-    }
-    let start = json!({"agent": "files", "message": "hand back", "files": [uploads[0]]});
-    let first = server.tool("start_conversation", start).await.facts;
-    assert_eq!(first["state"], "finished", "{first}");
-    assert_eq!(first["files"].as_array().expect("files").len(), 1);
-    let id = id_of(&first);
-
-    // the sandbox runs already, and the name is taken
-    let send = json!({"conversation_id": id, "message": "hand back", "files": [uploads[1]]});
-    let second = server.tool("send_message", send).await.facts;
-    let file = &second["files"][0];
+    let read = json!({"agent_id": id, "after": 0});
+    let said = server.tool("read_messages", read).await.said;
+    assert_eq!(said[0]["files"][0]["name"], "my data.csv");
+    let file = &said[1]["files"][0];
     assert_eq!(
-        (&file["name"], &file["size_bytes"]),
-        (&json!("my data.csv"), &json!(4))
+        (&said[1]["kind"], &file["name"], &file["size_bytes"]),
+        (&json!("agent_file"), &json!("my page.html"), &json!(3))
     );
     let link = file["download_url"].as_str().expect("an address");
-    assert!(link.ends_with("/my%20data.csv"), "{link}");
+    assert!(link.ends_with("/my%20page.html"), "{link}");
     let response = server.send("GET", link, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_DISPOSITION],
         "attachment"
     );
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
     let content = to_bytes(response.into_body(), usize::MAX).await;
-    assert_eq!(content.expect("a body"), "c\n3\n");
-    let all = json!({"conversation_id": id, "after": 0});
-    let all = server.tool("wait_for_reply", all).await.facts;
-    assert_eq!(all["files"].as_array().expect("files").len(), 2);
+    assert_eq!(content.expect("a body"), "<p>");
 
-    let later = json!({"conversation_id": id, "message": "Thanks"});
-    let later = server.tool("send_message", later).await.facts;
-    assert!(later.get("files").is_none());
-    assert_eq!(later["earlier_files"].as_array().expect("names").len(), 2);
-
-    // each link is good for one purpose, and each upload for one conversation
+    // each link is good for one purpose
     assert_eq!(put(&server, link, "x").await.0, StatusCode::NOT_FOUND);
     let wrong_way = format!("{target}my%20data.csv");
     let (status, _) = server.call("GET", &wrong_way, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let steal = json!({"agent": "files", "message": "hand back", "files": [uploads[0]]});
-    let why = server.refused_tool("start_conversation", steal).await;
-    assert!(why.contains("another conversation"), "{why}");
-    let unknown = json!({"conversation_id": id, "message": "x", "files": ["file_unknown"]});
-    server.refused_tool("send_message", unknown).await;
+    let unknown = json!({"agent_id": id, "message": "x", "file_ids": ["file_unknown"]});
+    let why = server.refused_tool("send_message", unknown).await;
+    assert!(why.contains("file_unknown"), "{why}");
 
-    let session = format!("/v1/sessions/{id}");
-    server.ok("DELETE", &session, None).await;
+    server.ok("DELETE", &format!("/v1/agents/{id}"), None).await;
     let (status, _) = server.call("GET", link, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "deleted with the session");
+    assert_eq!(status, StatusCode::NOT_FOUND, "deleted with the agent");
 }
 
 #[tokio::test]
@@ -441,10 +674,6 @@ async fn uploads_are_checked() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (_, upload) = put(&server, &format!("{target}%5Bteams%5D.csv"), "x").await;
     assert_eq!(upload["name"], "[user-typed teams].csv");
-    server.deploy_open().await;
-    let start = json!({"agent": "echo", "message": "Look", "files": [upload["file_id"]]});
-    let why = server.refused_tool("start_conversation", start).await;
-    assert!(why.contains("no sandbox"), "{why}");
     let (status, _) = put(&server, "http://localhost:8080/transfers/forged/a.csv", "x").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

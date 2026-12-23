@@ -108,17 +108,20 @@ const QUARTER: Duration = Duration::from_secs(15 * 60);
 #[tokio::test]
 #[ignore = "creates sandboxes in Azure"]
 async fn the_provider_keeps_its_contract() {
-    with_provider(QUARTER, |provider| async move {
+    let idle = Duration::from_secs(60);
+    with_provider(idle, move |provider| async move {
         let id = provider
-            .create(&support::spec("sesn_azure"))
+            .create(&support::spec("agent_azure"))
             .await
             .expect("a sandbox");
-        support::check_provider(&*provider, &id, "sesn_azure").await;
+        support::check_provider(&*provider, &id, "agent_azure").await;
 
-        // Every call wakes a sandbox that was suspended meanwhile
-        provider.suspend(&id).await.expect("a suspended sandbox");
+        // Every call wakes a sandbox that Azure suspended meanwhile
+        tokio::time::sleep(2 * idle).await;
         let kept = provider.read_file(&id, "/root/kept", 100).await;
         assert_eq!(kept, Ok(b"kept\n".to_vec()));
+        tokio::time::sleep(2 * idle).await;
+        support::check_waking(&*provider, &id).await;
 
         support::check_gone(&*provider, &id).await;
     })
@@ -130,7 +133,7 @@ async fn the_provider_keeps_its_contract() {
 async fn the_shell_runs_commands() {
     with_provider(QUARTER, |provider| async move {
         let id = provider
-            .create(&support::spec("sesn_shell"))
+            .create(&support::spec("agent_shell"))
             .await
             .expect("a sandbox");
         support::check_shell(&*provider, &id).await;
@@ -145,7 +148,7 @@ async fn the_shell_runs_commands() {
 async fn a_long_command_outlives_calls_and_idle_time() {
     with_provider(Duration::from_secs(60), |provider| async move {
         let id = provider
-            .create(&support::spec("sesn_long"))
+            .create(&support::spec("agent_long"))
             .await
             .expect("a sandbox");
         let started = Instant::now();
@@ -164,33 +167,6 @@ async fn a_long_command_outlives_calls_and_idle_time() {
         );
         let took = started.elapsed();
         assert!((150..160).contains(&took.as_secs()), "{took:?}");
-    })
-    .await;
-}
-
-/// Another pod, or Azure itself, may suspend the sandbox under a running command.
-#[tokio::test]
-#[ignore = "creates sandboxes in Azure"]
-async fn a_command_survives_suspending() {
-    with_provider(QUARTER, |provider| async move {
-        let id = provider
-            .create(&support::spec("sesn_suspended"))
-            .await
-            .expect("a sandbox");
-        let shell = Shell::new(&*provider, &id, 1000);
-        let cancel = CancellationToken::new();
-        let (output, ()) = tokio::join!(
-            shell.run("suspended", "sleep 8; echo done", QUARTER, &cancel),
-            async {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                provider.suspend(&id).await.expect("a suspended sandbox");
-            }
-        );
-        let output = output.expect("the command ends");
-        assert_eq!(
-            (output.exit_code, output.output.as_str()),
-            (Some(0), "done\n")
-        );
     })
     .await;
 }
@@ -222,7 +198,7 @@ async fn a_limited_sandbox_reaches_only_its_hosts() {
                     .to_vec(),
             },
             hook: Some(hook(&["example.com", "example.org"])),
-            ..support::spec("sesn_limited")
+            ..support::spec("agent_limited")
         };
         let id = provider.create(&spec).await.expect("a sandbox");
         for (url, reachable) in [
@@ -259,7 +235,7 @@ async fn an_unrestricted_sandbox_is_hooked_for_its_credentials() {
     with_provider(QUARTER, |provider| async move {
         let spec = SandboxSpec {
             hook: Some(hook(&["example.com"])),
-            ..support::spec("sesn_unrestricted")
+            ..support::spec("agent_unrestricted")
         };
         let id = provider.create(&spec).await.expect("a sandbox");
         assert_eq!(status(&provider, &id, "https://example.com").await, "403");

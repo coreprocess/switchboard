@@ -8,8 +8,10 @@ use std::{
 
 use time::OffsetDateTime;
 
+use super::{CHANNEL, Meanwhile, OTHER_CHANNEL, TEAM};
 use crate::platform::{
-    CardJson, Fetched, ImageRef, Mention, Outbound, PlatformError, PlatformResult,
+    CardJson, Fetched, ImageRef, ListedChannel, Mention, Outbound, Picture, PlatformError,
+    PlatformResult,
 };
 
 #[derive(Debug, Clone)]
@@ -23,6 +25,7 @@ pub struct Post {
     pub text: String,
     pub mentions: Vec<Mention>,
     pub card: Option<CardJson>,
+    pub pictures: Vec<Picture>,
     pub images: Vec<ImageRef>,
     pub at: OffsetDateTime,
     pub deleted: bool,
@@ -63,15 +66,26 @@ pub struct Outage {
     pub error: PlatformError,
 }
 
+pub fn listed(channel_id: &str, name: &str) -> ListedChannel {
+    ListedChannel {
+        channel_id: channel_id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
 pub struct World {
+    /// What the team's list shows; private channels are missing there.
+    pub listed: Mutex<Vec<ListedChannel>>,
     posts: Mutex<Vec<Post>>,
+    /// Switchboard's reactions: the message and the emoji's name.
+    reactions: Mutex<Vec<(String, String)>>,
     pub images: Mutex<HashMap<String, Fetched>>,
     reading: Mutex<Reading>,
     /// How often a channel was read.
     reads: Mutex<usize>,
-    /// A reply that begins like this is refused, once.
-    refused_reply: Mutex<Option<String>>,
     outage: Mutex<Option<Outage>>,
+    /// While Switchboard's next post or change is under way: people see it already, or it failed.
+    pub meanwhile: Meanwhile,
     /// How many posts failed because of an outage.
     failed_posts: Mutex<usize>,
     last_id: Mutex<i128>,
@@ -81,12 +95,18 @@ pub struct World {
 impl World {
     pub fn new(clock: impl Fn() -> OffsetDateTime + Send + Sync + 'static) -> Self {
         Self {
+            listed: Mutex::new(vec![
+                listed(TEAM, "General"),
+                listed(CHANNEL, "ops"),
+                listed(OTHER_CHANNEL, "logs"),
+            ]),
             posts: Mutex::default(),
+            reactions: Mutex::default(),
             images: Mutex::default(),
             reading: Mutex::default(),
             reads: Mutex::default(),
-            refused_reply: Mutex::default(),
             outage: Mutex::default(),
+            meanwhile: Meanwhile::default(),
             failed_posts: Mutex::default(),
             last_id: Mutex::default(),
             clock: Box::new(clock),
@@ -123,10 +143,6 @@ impl World {
         *self.reads.lock().expect("no poison")
     }
 
-    pub fn refuse_reply(&self, beginning: &str) {
-        *self.refused_reply.lock().expect("no poison") = Some(beginning.to_owned());
-    }
-
     pub fn set_outage(&self, outage: Option<Outage>) {
         *self.outage.lock().expect("no poison") = outage;
     }
@@ -151,15 +167,6 @@ impl World {
         Err(outage.error)
     }
 
-    /// Whether this reply is the one to refuse.
-    pub fn refuses(&self, text: &str) -> bool {
-        self.refused_reply
-            .lock()
-            .expect("no poison")
-            .take_if(|beginning| text.starts_with(beginning.as_str()))
-            .is_some()
-    }
-
     /// Switchboard posts; a new thread without a root.
     pub fn posted(&self, channel_id: &str, root_id: Option<&str>, content: &Outbound) -> Post {
         let id = self.new_id();
@@ -172,6 +179,7 @@ impl World {
             text: String::new(),
             mentions: Vec::new(),
             card: None,
+            pictures: Vec::new(),
             images: Vec::new(),
             at: self.now(),
             deleted: false,
@@ -197,6 +205,27 @@ impl World {
         };
         set_content(post, content);
         true
+    }
+
+    /// Switchboard reacts; `false` when there is no such message in the thread.
+    pub fn react(&self, root_id: &str, id: &str, reaction: &str, remove: bool) -> bool {
+        let is_there = |post: &Post| post.id == id && post.root_id == root_id && !post.deleted;
+        if !self.posts().iter().any(is_there) {
+            return false;
+        }
+        let mut reactions = self.reactions.lock().expect("no poison");
+        reactions.retain(|(message, name)| message != id || name != reaction);
+        if !remove {
+            reactions.push((id.to_owned(), reaction.to_owned()));
+        }
+        true
+    }
+
+    /// Switchboard's reactions to a message.
+    pub fn reactions(&self, id: &str) -> Vec<String> {
+        let reactions = self.reactions.lock().expect("no poison");
+        let of_message = reactions.iter().filter(|(message, _)| message == id);
+        of_message.map(|(_, reaction)| reaction.clone()).collect()
     }
 
     pub fn delete(&self, id: &str) -> bool {
@@ -272,7 +301,12 @@ impl World {
 
 fn set_content(post: &mut Post, content: &Outbound) {
     match content {
-        Outbound::Text { text, mentions } => {
+        Outbound::Text {
+            text,
+            mentions,
+            pictures,
+        } => {
+            post.pictures.clone_from(pictures);
             post.text.clone_from(text);
             post.mentions.clone_from(mentions);
             post.card = None;

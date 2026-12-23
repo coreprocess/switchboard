@@ -1,4 +1,4 @@
-import { type ClientOptions, createSwitchboardApi, fetchRaw } from '@this/switchboard-api/client.ts';
+import { answer, type ClientOptions, createSwitchboardApi, fetchStream } from '@this/switchboard-api/client.ts';
 
 const options: ClientOptions = { accessToken: async () => undefined };
 
@@ -10,23 +10,29 @@ export function setTokenSource(accessToken: ClientOptions['accessToken']) {
 export const api = createSwitchboardApi(options);
 
 export async function uploadFile(file: File): Promise<string> {
-    const response = await fetchRaw(options, `/v1/files?name=${encodeURIComponent(file.name)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-    });
-    const { id }: { id: string } = await response.json();
+    const { id } = await answer(
+        api.POST('/v1/files', {
+            params: { query: { name: file.name } },
+            headers: { 'Content-Type': file.type || 'application/octet-stream' },
+            body: file,
+            bodySerializer: (content) => content,
+        })
+    );
     return id;
 }
 
-/** A file is read through a session that knows it. */
-export async function fileContent(sessionId: string, id: string): Promise<Blob> {
-    const path = `/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(id)}/content`;
-    const response = await fetchRaw(options, path);
-    return response.blob();
+/** A file is read through an agent that knows it. */
+export function fileContent(agentId: string, id: string): Promise<Blob> {
+    const params = { path: { id: agentId, file_id: id } };
+    return answer(api.GET('/v1/agents/{id}/files/{file_id}', { params, parseAs: 'blob' }));
 }
 
-export function sessionStream(id: string, afterSeq: number, signal: AbortSignal): Promise<Response> {
-    const path = `/v1/sessions/${encodeURIComponent(id)}/events/stream?after_seq=${afterSeq}`;
-    return fetchRaw(options, path, { signal });
+/** A file an agent posted elsewhere, by the token in its link. */
+export function postedFile(token: string): Promise<Blob> {
+    return answer(api.GET('/v1/posted_files/{token}', { params: { path: { token } }, parseAs: 'blob' }));
+}
+
+export function agentStream(id: string, afterSeq: number, signal: AbortSignal): Promise<Response> {
+    const path = `/v1/agents/${encodeURIComponent(id)}/stream?after_seq=${afterSeq}`;
+    return fetchStream(options, path, { signal });
 }

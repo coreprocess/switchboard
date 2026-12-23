@@ -1,116 +1,89 @@
 //! Stored files in messages, as bytes a model can read.
 
-use std::collections::HashMap;
-
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use switchboard_core::{
     Result,
     content::{Block, ContentBlock, Message, Source},
+    text::neutralise,
 };
 use switchboard_db::Db;
-use tokio::sync::Mutex;
 
 use crate::media::{PDF, media_type, size_limit};
 
 /// Larger files stay in the sandbox; model providers refuse requests beyond some 30 MB.
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
-/// Reads the files of a session's messages, each one once.
-pub(crate) struct FileReader {
-    db: Db,
-    read: Mutex<HashMap<String, Loaded>>,
-}
-
-#[derive(Clone)]
 enum Loaded {
     Source(Source),
     Unreadable(&'static str),
 }
 
-impl FileReader {
-    pub fn new(db: Db) -> Self {
-        Self {
-            db,
-            read: Mutex::default(),
+/// The same messages without references to files.
+pub(crate) async fn resolve(db: &Db, messages: Vec<Message>) -> Result<Vec<Message>> {
+    let mut resolved = Vec::with_capacity(messages.len());
+    for mut message in messages {
+        let mut content = Vec::with_capacity(message.content.len());
+        for block in message.content {
+            content.push(resolve_block(db, block).await?);
         }
+        message.content = content;
+        resolved.push(message);
     }
+    Ok(resolved)
+}
 
-    /// The same messages without references to files.
-    pub async fn resolve(&self, messages: Vec<Message>) -> Result<Vec<Message>> {
-        let mut resolved = Vec::with_capacity(messages.len());
-        for mut message in messages {
-            let mut content = Vec::with_capacity(message.content.len());
-            for block in message.content {
-                content.push(self.resolve_block(block).await?);
+async fn resolve_block(db: &Db, block: Block) -> Result<Block> {
+    Ok(match block {
+        Block::Image { source } => resolve_content(db, ContentBlock::Image { source })
+            .await?
+            .into(),
+        Block::Document { source, title } => {
+            resolve_content(db, ContentBlock::Document { source, title })
+                .await?
+                .into()
+        }
+        Block::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            let mut parts = Vec::with_capacity(content.len());
+            for part in content {
+                parts.push(resolve_content(db, part).await?);
             }
-            message.content = content;
-            resolved.push(message);
-        }
-        Ok(resolved)
-    }
-
-    async fn resolve_block(&self, block: Block) -> Result<Block> {
-        Ok(match block {
-            Block::Image { source } => self
-                .resolve_content(ContentBlock::Image { source })
-                .await?
-                .into(),
-            Block::Document { source, title } => self
-                .resolve_content(ContentBlock::Document { source, title })
-                .await?
-                .into(),
             Block::ToolResult {
                 tool_use_id,
-                content,
+                content: parts,
                 is_error,
-            } => {
-                let mut parts = Vec::with_capacity(content.len());
-                for part in content {
-                    parts.push(self.resolve_content(part).await?);
-                }
-                Block::ToolResult {
-                    tool_use_id,
-                    content: parts,
-                    is_error,
-                }
             }
-            other => other,
-        })
-    }
-
-    async fn resolve_content(&self, block: ContentBlock) -> Result<ContentBlock> {
-        let (file_id, title) = match &block {
-            ContentBlock::Image {
-                source: Source::File { file_id },
-            } => (file_id, None),
-            ContentBlock::Document {
-                source: Source::File { file_id },
-                title,
-            } => (file_id, title.clone()),
-            _ => return Ok(block),
-        };
-        Ok(match self.load(file_id).await? {
-            Loaded::Source(source) if is_image(&source) => ContentBlock::Image { source },
-            Loaded::Source(source) => ContentBlock::Document { source, title },
-            Loaded::Unreadable(why) => {
-                let name = title.as_deref().unwrap_or(file_id);
-                ContentBlock::text(format!("(the file {name} {why})"))
-            }
-        })
-    }
-
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        let mut read = self.read.lock().await;
-        if let Some(loaded) = read.get(id) {
-            return Ok(loaded.clone());
         }
-        let loaded = match self.db.file_content(id).await? {
-            Some((_, content)) => load(content),
-            None => Loaded::Unreadable("is not stored any more"),
-        };
-        read.insert(id.to_owned(), loaded.clone());
-        Ok(loaded)
-    }
+        other => other,
+    })
+}
+
+async fn resolve_content(db: &Db, block: ContentBlock) -> Result<ContentBlock> {
+    let (file_id, title) = match &block {
+        ContentBlock::Image {
+            source: Source::File { file_id },
+        } => (file_id, None),
+        ContentBlock::Document {
+            source: Source::File { file_id },
+            title,
+        } => (file_id, title.clone()),
+        _ => return Ok(block),
+    };
+    let loaded = match db.file(file_id).await? {
+        Some((_, content)) => load(content),
+        None => Loaded::Unreadable("is not stored any more"),
+    };
+    Ok(match loaded {
+        Loaded::Source(source) if is_image(&source) => ContentBlock::Image { source },
+        Loaded::Source(source) => ContentBlock::Document { source, title },
+        Loaded::Unreadable(why) => {
+            let name = title.as_deref().unwrap_or(file_id);
+            ContentBlock::text(format!("(the file {name} {why})"))
+        }
+    })
 }
 
 fn load(content: Vec<u8>) -> Loaded {
@@ -127,7 +100,9 @@ fn load(content: Vec<u8>) -> Loaded {
         });
     }
     match String::from_utf8(content) {
-        Ok(data) => Loaded::Source(Source::Text { data }),
+        Ok(data) => Loaded::Source(Source::Text {
+            data: neutralise(&data),
+        }),
         Err(_) => Loaded::Unreadable("is of a kind that cannot be shown"),
     }
 }

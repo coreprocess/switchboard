@@ -1,6 +1,6 @@
 //! List prices that depend on the length of the prompt.
 
-use switchboard_core::{model::Price, money::Usd, session::Usage};
+use switchboard_core::{model::Price, money::Usd, usage::Usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Tariff {

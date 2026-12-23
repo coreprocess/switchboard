@@ -1,27 +1,30 @@
-//! Workspaces ("spaces" in code and in the API): each holds its own agents, deployments, vaults and sessions, and
-//! people get their rights per workspace.
+//! Workspaces ("spaces" in code and in the API): each holds its own professions, agents, environments, skills and
+//! memory stores, and people get their rights per workspace.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
-    Error, Result, Timestamp,
-    agent::Agent,
-    deployment::Deployment,
-    environment::Environment,
-    memory::MemoryStore,
-    session::Session,
-    skill::Skill,
-    vault::{Vault, is_same_server},
+    Error, Result, Timestamp, agent::Agent, credential::is_same_server, crew::Crew,
+    environment::Environment, memory::MemoryStore, profession::Profession, skill::Skill,
 };
 
 const MAX_NAME_CHARS: usize = 128;
+const DEFAULT_RETENTION_DAYS: i32 = 90;
+const MAX_RETENTION_DAYS: i32 = 3_650;
+
+const fn default_retention() -> i32 {
+    DEFAULT_RETENTION_DAYS
+}
 
 /// What an admin configures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SpaceSpec {
     pub name: String,
-    /// The MCP servers the workspace's agents and credentials may name. Switchboard calls them itself, from inside
+    /// Agents that did nothing for so many days are deleted, unless they have a channel, a loop or agents below them.
+    #[serde(default = "default_retention")]
+    pub retention_days: i32,
+    /// The MCP servers the workspace's environments and credentials may name. Switchboard calls them itself, from inside
     /// its network. It has no default: a change that leaves the list out would take every server away.
     pub mcp_servers: Vec<String>,
 }
@@ -31,6 +34,8 @@ pub struct Space {
     pub id: String,
     #[serde(flatten)]
     pub spec: SpaceSpec,
+    /// Counts the changes; what an update is based on.
+    pub revision: i32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -41,6 +46,11 @@ impl SpaceSpec {
         if name_chars == 0 || name_chars > MAX_NAME_CHARS {
             return Err(Error::invalid(format!(
                 "name: 1 to {MAX_NAME_CHARS} characters"
+            )));
+        }
+        if !(1..=MAX_RETENTION_DAYS).contains(&self.retention_days) {
+            return Err(Error::invalid(format!(
+                "retention_days: 1 to {MAX_RETENTION_DAYS}"
             )));
         }
         for server in &self.mcp_servers {
@@ -86,15 +96,7 @@ macro_rules! in_space {
     };
 }
 
-in_space!(
-    Agent,
-    Deployment,
-    Environment,
-    MemoryStore,
-    Session,
-    Skill,
-    Vault
-);
+in_space!(Agent, Crew, Environment, MemoryStore, Profession, Skill);
 
 /// One thing a person may do in a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,16 +110,17 @@ pub enum Right {
 /// What a person may do in a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 pub struct Rights {
-    /// Start sessions; read, continue and archive one's own.
+    /// Start agents from professions; read, message, stop and delete one's own.
     #[serde(default)]
     pub run: bool,
-    /// Read every session and the memory stores.
+    /// Read every agent and the memory stores.
     #[serde(default)]
     pub read_all: bool,
-    /// Write to sessions of others, interrupt and archive them; needs `read_all`.
+    /// Message agents of others, stop them and decide about their calls; needs `read_all`.
     #[serde(default)]
     pub continue_all: bool,
-    /// Change agents, environments, vaults, skills, memory stores and deployments; delete sessions.
+    /// Change professions, environments with their credentials, skills and memory stores; start agents with a
+    /// setup of one's own, change and delete every agent.
     #[serde(default)]
     pub configure: bool,
 }
@@ -152,7 +155,7 @@ impl Rights {
         }
         if self.continue_all && !self.read_all {
             return Err(Error::invalid(
-                "continue_all: whoever writes to the sessions of others must be able to read them (read_all)",
+                "continue_all: whoever writes to the agents of others must be able to read them (read_all)",
             ));
         }
         Ok(())
@@ -183,6 +186,7 @@ mod tests {
     fn space(servers: &[&str]) -> SpaceSpec {
         SpaceSpec {
             name: "Ops".to_owned(),
+            retention_days: DEFAULT_RETENTION_DAYS,
             mcp_servers: servers.iter().map(|&server| server.to_owned()).collect(),
         }
     }

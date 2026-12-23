@@ -64,14 +64,21 @@ const components: Components = {
 
 const plugins = [remarkGfm];
 
-/** Text an agent wrote. HTML in it is shown as text. */
+/** Markdown without a style of its own. HTML in it is shown as text, and nothing is loaded from elsewhere. */
+export function BareMarkdown({ text }: { text: string }) {
+    return (
+        <ReactMarkdown remarkPlugins={plugins} components={components}>
+            {text}
+        </ReactMarkdown>
+    );
+}
+
+/** Text an agent wrote. */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
     const styles = useStyles();
     return (
         <div className={styles.markdown}>
-            <ReactMarkdown remarkPlugins={plugins} components={components}>
-                {text}
-            </ReactMarkdown>
+            <BareMarkdown text={text} />
         </div>
     );
 });

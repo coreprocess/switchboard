@@ -1,12 +1,14 @@
-//! The API with a real PostgreSQL, a scripted model and a stand-in for Microsoft Entra ID.
+//! The API with a real PostgreSQL and stand-ins for everything around it.
 
 mod access;
+mod agents;
 mod common;
 mod definitions;
 mod entra;
 mod mcp;
 mod mcp_sign_in;
-mod sessions;
+mod pod;
+mod teams;
 
 #[test]
 fn the_checked_in_description_is_current() {

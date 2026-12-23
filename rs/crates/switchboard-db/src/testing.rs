@@ -46,7 +46,7 @@ impl TestDb {
         spaces.first().expect("the first workspace").id.clone()
     }
 
-    /// Lets the first workspace's agents and credentials name these MCP servers, too.
+    /// Lets the first workspace's environments and credentials name these MCP servers, too.
     pub async fn allow_servers(&self, servers: &[&str]) {
         let spaces = self.db.spaces().await.expect("the workspaces");
         let space = spaces.first().expect("the first workspace");
@@ -54,7 +54,7 @@ impl TestDb {
         spec.mcp_servers
             .extend(servers.iter().map(|&server| server.to_owned()));
         self.db
-            .update_space(&space.id, &spec)
+            .update_space(&space.id, space.revision, &spec)
             .await
             .expect("the workspace is saved");
     }

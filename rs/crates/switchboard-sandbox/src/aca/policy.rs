@@ -11,6 +11,11 @@ use super::config::HookRouting;
 /// Long enough for a credential that has to be looked up, short enough for an HTTP client that waits.
 const HOOK_TIMEOUT_MS: u32 = 10_000;
 
+/// The policy of a sandbox that has none.
+pub(super) fn open_policy() -> Value {
+    json!({ "defaultAction": "Allow", "trafficInspection": "None", "rules": [] })
+}
+
 /// The policy for the sandbox, or nothing when it may reach everything and has no credentials.
 ///
 /// The proxy applies the first rule that matches, so the hook's rules stand before the plain ones. Rules apply to

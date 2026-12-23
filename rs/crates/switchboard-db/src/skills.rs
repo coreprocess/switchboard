@@ -4,11 +4,15 @@ use sqlx::FromRow;
 use switchboard_core::{
     Error, Result,
     id::{Kind, new_id},
+    setup::Reference,
     skill::{Skill, SkillFile, read_skill},
 };
 use time::OffsetDateTime;
 
-use crate::{Db, agents::AGENTS_IN_USE, db_error};
+use crate::{
+    Db, commit, db_error,
+    setups::{change_definitions, forget},
+};
 
 #[derive(FromRow)]
 struct Row {
@@ -39,6 +43,10 @@ const SELECT: &str =
     "select s.id, s.space_id, v.name, v.description, s.latest_version, s.created_at, v.created_at as updated_at
     from skills s join skill_versions v on v.skill_id = s.id and v.version = s.latest_version";
 
+fn no_skill() -> Error {
+    Error::not_found("the skill")
+}
+
 impl Db {
     pub async fn skills(&self) -> Result<Vec<Skill>> {
         let query = format!("{SELECT} order by lower(s.name)");
@@ -57,18 +65,6 @@ impl Db {
             .await
             .map_err(Error::internal)?;
         Ok(row.map(Skill::from))
-    }
-
-    /// Name and description of one version.
-    pub async fn skill_header(&self, id: &str, version: i32) -> Result<Option<(String, String)>> {
-        sqlx::query_as(
-            "select name, description from skill_versions where skill_id = $1 and version = $2",
-        )
-        .bind(id)
-        .bind(version)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::internal)
     }
 
     pub async fn skill_files(&self, id: &str, version: i32) -> Result<Vec<SkillFile>> {
@@ -91,7 +87,7 @@ impl Db {
         let id = new_id(Kind::Skill);
         let header = read_skill(files)?;
         self.space_for(space_id).await?;
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
+        let mut tx = self.begin().await?;
         sqlx::query(
             "insert into skills (id, space_id, name, latest_version) values ($1, $2, $3, 0)",
         )
@@ -101,69 +97,73 @@ impl Db {
         .execute(&mut *tx)
         .await
         .map_err(db_error("a skill"))?;
-        add_version(&mut tx, &id, files).await?;
-        tx.commit().await.map_err(Error::internal)?;
-        self.skill(&id)
-            .await?
-            .ok_or_else(|| Error::not_found("the skill"))
+        add_version(&mut tx, &id, 0, files).await?;
+        commit(tx).await?;
+        self.skill(&id).await?.ok_or_else(no_skill)
     }
 
-    /// Saves the files as the skill's newest version; unchanged files make no new version.
-    pub async fn update_skill(&self, id: &str, files: &[SkillFile]) -> Result<Skill> {
-        let skill = self
-            .skill(id)
-            .await?
-            .ok_or_else(|| Error::not_found("the skill"))?;
+    /// Saves the files as the skill's newest version if `based_on` still is the newest one; unchanged files make no
+    /// new version.
+    pub async fn update_skill(
+        &self,
+        id: &str,
+        based_on: i32,
+        files: &[SkillFile],
+    ) -> Result<Skill> {
+        let skill = self.skill(id).await?.ok_or_else(no_skill)?;
         let current = self.skill_files(id, skill.latest_version).await?;
         if current.len() == files.len() && files.iter().all(|file| current.contains(file)) {
             return Ok(skill);
         }
-        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        add_version(&mut tx, id, files).await?;
-        tx.commit().await.map_err(Error::internal)?;
-        self.skill(id)
-            .await?
-            .ok_or_else(|| Error::not_found("the skill"))
+        let mut tx = self.begin().await?;
+        add_version(&mut tx, id, based_on, files).await?;
+        commit(tx).await?;
+        self.skill(id).await?.ok_or_else(no_skill)
     }
 
+    /// Deletes the skill; everyone who had it goes on without it.
     pub async fn delete_skill(&self, id: &str) -> Result<()> {
-        let user: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{AGENTS_IN_USE} select name from in_use
-             where spec -> 'skills' @> jsonb_build_array(jsonb_build_object('skill_id', $1)) limit 1"
-        )))
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::internal)?;
-        if let Some((name,)) = user {
-            return Err(Error::conflict(format!(
-                "the agent '{name}' still uses the skill"
-            )));
-        }
+        let mut tx = self.begin().await?;
+        let space_id: Option<String> =
+            sqlx::query_scalar("select space_id from skills where id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::internal)?;
+        let space_id = space_id.ok_or_else(no_skill)?;
+        change_definitions(&mut tx, &space_id).await?;
+        forget(&mut tx, &space_id, Reference::Skill(id)).await?;
         sqlx::query("delete from skills where id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(Error::internal)?;
-        Ok(())
+        commit(tx).await
     }
 }
 
 async fn add_version(
     tx: &mut sqlx::PgTransaction<'_>,
     id: &str,
+    based_on: i32,
     files: &[SkillFile],
 ) -> Result<()> {
     let header = read_skill(files)?;
     let updated: Option<(i32,)> = sqlx::query_as(
-        "update skills set latest_version = latest_version + 1, name = $2 where id = $1 returning latest_version",
+        "update skills set latest_version = latest_version + 1, name = $3 where id = $1 and latest_version = $2
+         returning latest_version",
     )
     .bind(id)
+    .bind(based_on)
     .bind(&header.name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_error("a skill"))?;
-    let (version,) = updated.ok_or_else(|| Error::not_found("the skill"))?;
+    let (version,) = updated.ok_or_else(|| {
+        Error::conflict(format!(
+            "the skill was changed meanwhile: its newest version is not {based_on} any more"
+        ))
+    })?;
     sqlx::query(
         "insert into skill_versions (skill_id, version, name, description) values ($1, $2, $3, $4)",
     )

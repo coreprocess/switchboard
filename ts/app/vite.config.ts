@@ -6,7 +6,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 const server = process.env.SERVER_URL ?? 'http://127.0.0.1:8080';
-const proxy = { '/v1': server, '/oauth': server };
+const proxy = { '/v1': server, '/oauth/mcp': server };
 const port = Number(process.env.WEB_PORT ?? 5173);
 
 export default defineConfig({

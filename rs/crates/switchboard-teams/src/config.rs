@@ -1,10 +1,8 @@
-//! Configuration of the Teams part: only what must not be changeable from Teams. Bindings and jobs live in the
-//! database and are managed with the settings card.
+//! Configuration of the Teams part. Which agent works in which channel is no configuration: admins assign it in the
+//! web app.
 
-use jiff::tz::TimeZone;
 use serde::{Deserialize, de::DeserializeOwned};
-
-use crate::{attachments::AttachmentType, schedule::time_zone};
+use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -16,7 +14,7 @@ fn error(text: impl Into<String>) -> ConfigError {
     ConfigError(text.into())
 }
 
-/// Someone who may change bindings and jobs.
+/// Someone Switchboard mentions when a channel needs an admin.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admin {
@@ -38,17 +36,10 @@ pub struct TeamsConfig {
     /// Tenants whose activities are handled, in lower case.
     pub tenants: Vec<String>,
     pub admins: Vec<Admin>,
-    /// Time zone of titles and notes, and the default for jobs.
-    pub default_timezone: TimeZone,
-    pub default_timezone_name: String,
-    /// A job run longer than this got stuck (a technical limit; budgets limit cost and work).
-    pub job_max_runtime_hours: u32,
-    pub session_archive_after_days: u32,
-    pub conversation_retention_days: u32,
+    /// The largest attachment that is passed on, in both directions.
     pub attachment_max_bytes: usize,
-    pub attachment_types: Vec<AttachmentType>,
-    /// Histories up to this size go into a continuation's first message; longer ones into a file.
-    pub history_inline_limit_bytes: usize,
+    /// Where people reach the web app and the files agents post.
+    pub public_url: Url,
 }
 
 impl TeamsConfig {
@@ -87,35 +78,15 @@ impl TeamsConfig {
         if tenants.is_empty() {
             return Err(error("SWITCHBOARD_TENANTS: name at least one tenant"));
         }
-        let default_timezone_name =
-            get("DEFAULT_TIMEZONE").unwrap_or_else(|| "Europe/Berlin".to_owned());
-        let default_timezone = time_zone(&default_timezone_name).ok_or_else(|| {
-            error(format!(
-                "DEFAULT_TIMEZONE: unknown time zone '{default_timezone_name}'"
-            ))
-        })?;
-        let number = |name: &str, fallback: u32| positive(name, get(name), fallback);
         Ok(Some(Self {
             app_id,
             tenant_id,
             tenants,
             admins: admins(get("SWITCHBOARD_ADMINS"))?,
-            default_timezone,
-            default_timezone_name,
-            job_max_runtime_hours: number("JOB_MAX_RUNTIME_HOURS", 24)?,
-            session_archive_after_days: number("SESSION_ARCHIVE_AFTER_DAYS", 30)?,
-            conversation_retention_days: number("CONVERSATION_RETENTION_DAYS", 90)?,
-            attachment_max_bytes: bytes(number("ATTACHMENT_MAX_MB", 20)?, 1024 * 1024),
-            attachment_types: attachment_types(get("ATTACHMENT_TYPES"))?,
-            history_inline_limit_bytes: bytes(number("HISTORY_INLINE_LIMIT_KB", 50)?, 1024),
+            attachment_max_bytes: megabytes("ATTACHMENT_MAX_MB", get("ATTACHMENT_MAX_MB"), 20)?,
+            public_url: public_url(get("PUBLIC_URL"))?,
         }))
     }
-}
-
-fn bytes(count: u32, unit: usize) -> usize {
-    usize::try_from(count)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(unit)
 }
 
 /// An Entra ID in lower case, so IDs can be compared as text.
@@ -152,29 +123,25 @@ fn admins(value: Option<String>) -> Result<Vec<Admin>> {
         .collect()
 }
 
-fn attachment_types(value: Option<String>) -> Result<Vec<AttachmentType>> {
-    value
-        .as_deref()
-        .unwrap_or("image")
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| {
-            AttachmentType::parse(name)
-                .ok_or_else(|| error(format!("ATTACHMENT_TYPES: unknown type '{name}' (image)")))
-        })
-        .collect()
+fn public_url(value: Option<String>) -> Result<Url> {
+    let value = value.ok_or_else(|| error("PUBLIC_URL is required with TEAMS_APP_ID"))?;
+    Url::parse(&value)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "https" | "http") && url.has_host())
+        .ok_or_else(|| error(format!("PUBLIC_URL: '{value}' is not a web address")))
 }
 
-fn positive(name: &str, value: Option<String>, fallback: u32) -> Result<u32> {
-    let Some(value) = value else {
-        return Ok(fallback);
+/// A size given in megabytes, in bytes.
+fn megabytes(name: &str, value: Option<String>, fallback: usize) -> Result<usize> {
+    let count = match value {
+        None => fallback,
+        Some(value) => value
+            .parse()
+            .ok()
+            .filter(|number| *number >= 1)
+            .ok_or_else(|| error(format!("{name} must be an integer of at least 1")))?,
     };
-    value
-        .parse()
-        .ok()
-        .filter(|number| *number >= 1)
-        .ok_or_else(|| error(format!("{name} must be an integer of at least 1")))
+    Ok(count.saturating_mul(1024 * 1024))
 }
 
 #[cfg(test)]
@@ -183,6 +150,7 @@ mod tests {
 
     const APP: &str = "00000000-0000-0000-0000-0000000000aa";
     const TENANT: &str = "00000000-0000-0000-0000-000000000001";
+    const PUBLIC_URL: &str = "https://agents.example.com";
 
     fn load(variables: &[(&str, &str)]) -> Result<Option<TeamsConfig>> {
         TeamsConfig::from_lookup(|name| {
@@ -196,7 +164,11 @@ mod tests {
 
     fn with(extra: &[(&str, &str)]) -> Result<Option<TeamsConfig>> {
         let tenants = format!("[\"{TENANT}\"]");
-        let mut variables = vec![("TEAMS_APP_ID", APP), ("SWITCHBOARD_TENANTS", &tenants)];
+        let mut variables = vec![
+            ("TEAMS_APP_ID", APP),
+            ("SWITCHBOARD_TENANTS", &tenants),
+            ("PUBLIC_URL", PUBLIC_URL),
+        ];
         variables.extend_from_slice(extra);
         load(&variables)
     }
@@ -215,13 +187,8 @@ mod tests {
     fn defaults() {
         let config = with(&[]).expect("valid").expect("on");
         assert_eq!(config.tenant_id, TENANT);
-        assert_eq!(config.default_timezone_name, "Europe/Berlin");
-        assert_eq!(config.job_max_runtime_hours, 24);
-        assert_eq!(config.session_archive_after_days, 30);
-        assert_eq!(config.conversation_retention_days, 90);
         assert_eq!(config.attachment_max_bytes, 20 * 1024 * 1024);
-        assert_eq!(config.attachment_types, [AttachmentType::Image]);
-        assert_eq!(config.history_inline_limit_bytes, 50 * 1024);
+        assert_eq!(config.public_url.as_str(), "https://agents.example.com/");
         assert!(config.admins.is_empty());
     }
 
@@ -259,10 +226,10 @@ mod tests {
                 "SWITCHBOARD_ADMINS",
                 r#"[{"tenant": "00000000-0000-0000-0000-000000000001"}]"#,
             ),
-            ("DEFAULT_TIMEZONE", "Mars/Base"),
-            ("JOB_MAX_RUNTIME_HOURS", "0"),
             ("ATTACHMENT_MAX_MB", "many"),
-            ("ATTACHMENT_TYPES", "image,video"),
+            ("ATTACHMENT_MAX_MB", "0"),
+            ("PUBLIC_URL", ""),
+            ("PUBLIC_URL", "agents.example.com"),
         ] {
             let refused = with(&[(name, value)]).expect_err(name);
             assert!(refused.to_string().contains(name), "{refused}");

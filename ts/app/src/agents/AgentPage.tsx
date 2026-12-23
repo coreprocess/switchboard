@@ -1,118 +1,162 @@
 import {
+    Badge,
     Button,
-    Menu,
-    MenuItem,
-    MenuList,
-    MenuPopover,
-    MenuTrigger,
-    MessageBar,
-    MessageBarBody,
+    DrawerBody,
+    DrawerHeader,
+    DrawerHeaderTitle,
+    makeStyles,
+    OverlayDrawer,
+    Subtitle1,
+    tokens,
 } from '@fluentui/react-components';
-import { ArchiveRegular, HistoryRegular, MoreHorizontalRegular } from '@fluentui/react-icons';
-import { useQuery } from '@tanstack/react-query';
-import { answer } from '@this/switchboard-api/client.ts';
+import { DismissRegular, InfoRegular, SettingsRegular } from '@fluentui/react-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { isNotFound } from '@this/switchboard-api/error.ts';
 import type { Agent } from '@this/switchboard-api/types.ts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import { api } from '../api.ts';
-import { agentQuery } from '../queries.ts';
-import { useCan } from '../spaces/SpaceContext.ts';
+import { AgentIdContext } from '../conversation/AgentContext.ts';
+import { useConversation } from '../conversation/useConversation.ts';
+import { agentQuery, crewQuery } from '../queries.ts';
+import { useCan, useCanDelete } from '../spaces/SpaceContext.ts';
 import { OfSpace } from '../spaces/SpaceProvider.tsx';
-import { ConfirmButton } from '../ui/ConfirmButton.tsx';
-import { CopyableId } from '../ui/CopyableId.tsx';
-import { downloadText } from '../ui/download.ts';
 import { Loaded } from '../ui/Loaded.tsx';
-import { Moment } from '../ui/Moment.tsx';
-import { useNotify } from '../ui/notify.tsx';
-import { Page } from '../ui/Page.tsx';
-import { AgentEditor } from './AgentEditor.tsx';
-import { toForm, toSpec } from './agentForm.ts';
-import { ImportDialog } from './ImportDialog.tsx';
-import { updateAgent } from './saveAgent.ts';
+import { TextLink } from '../ui/TextLink.tsx';
+import { AgentAside } from './AgentAside.tsx';
+import { DeleteAgentButton } from './DeleteAgentButton.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
+import { Talk } from './Talk.tsx';
 
-function exportAgent(agent: Agent) {
-    downloadText(`${agent.name}.json`, `${JSON.stringify(toSpec(toForm(agent)), null, 2)}\n`, 'application/json');
-}
+const NARROW = '@media (max-width: 1150px)';
+const WIDE = '@media (min-width: 1151px)';
 
-function AgentActions({ agent, onImport }: { agent: Agent; onImport: () => void }) {
-    const navigate = useNavigate();
-    const canEdit = useCan('configure') && !agent.archived_at;
-    return (
-        <>
-            <Button icon={<HistoryRegular />} onClick={() => navigate(`/agents/${agent.id}/versions`)}>
-                Versions
-            </Button>
-            {canEdit && (
-                <ConfirmButton
-                    label="Archive"
-                    icon={<ArchiveRegular />}
-                    question={`Archive the agent “${agent.name}”?`}
-                    consequence="No new session can use it. Sessions that exist go on."
-                    action={() => answer(api.POST('/v1/agents/{id}/archive', { params: { path: { id: agent.id } } }))}
-                    onDone={() => navigate('/agents')}
-                />
-            )}
-            <Menu>
-                <MenuTrigger disableButtonEnhancement>
-                    <Button icon={<MoreHorizontalRegular />} aria-label="More" />
-                </MenuTrigger>
-                <MenuPopover>
-                    <MenuList>
-                        <MenuItem onClick={() => exportAgent(agent)}>Export as JSON</MenuItem>
-                        {canEdit && <MenuItem onClick={onImport}>Import JSON as new version</MenuItem>}
-                    </MenuList>
-                </MenuPopover>
-            </Menu>
-        </>
-    );
-}
+const useStyles = makeStyles({
+    page: {
+        height: '100%',
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr) 340px',
+        gridTemplateRows: 'auto minmax(0, 1fr)',
+        [NARROW]: { gridTemplateColumns: 'minmax(0, 1fr)' },
+    },
+    header: {
+        gridColumn: '1 / -1',
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: '8px 12px',
+        padding: '12px 24px',
+        borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+        backgroundColor: tokens.colorNeutralBackground1,
+    },
+    title: { margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+    titles: { flex: '1 1 240px', minWidth: 0, display: 'flex', alignItems: 'center', gap: '10px' },
+    details: {
+        overflowY: 'auto',
+        padding: '20px',
+        borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
+        backgroundColor: tokens.colorNeutralBackground1,
+        [NARROW]: { display: 'none' },
+    },
+    detailsButton: { [WIDE]: { display: 'none' } },
+});
 
 function AgentView({ agent }: { agent: Agent }) {
-    const notify = useNotify();
-    const [isImporting, setIsImporting] = useState(false);
-    const onSaved = ({ version }: Agent) => notify(`Saved as version ${version}`);
+    const styles = useStyles();
+    const navigate = useNavigate();
+    const queries = useQueryClient();
+    const canConfigure = useCan('configure');
+    const canDelete = useCanDelete(agent);
+    const live = useConversation(agent.id);
+    const [isShowingDetails, setIsShowingDetails] = useState(false);
+    const { state, turn, openCalls, calls, entries } = live.conversation;
+    const running = openCalls.filter((id) => calls.get(id)?.state === 'running');
+    const shown = { ...(state ?? agent), running_calls: live.isLoaded ? running.length : agent.running_calls };
+    const isDeleted = isNotFound(live.error);
+
+    // what the server knows about the agent and its crew changes with every step: its state, its cost, its subagents
+    const progress = `${shown.status} ${turn.requests} ${openCalls.length}`;
+    useEffect(() => {
+        if (live.isLoaded && progress !== '') {
+            queries.invalidateQueries({ queryKey: agentQuery(agent.id).queryKey });
+            queries.invalidateQueries({ queryKey: crewQuery(agent.crew_id).queryKey });
+        }
+    }, [queries, agent.id, agent.crew_id, live.isLoaded, progress]);
+
+    const lastModel = entries.findLast((entry) => entry.kind === 'request')?.model;
+    const aside = <AgentAside agent={agent} lastModel={lastModel} />;
     return (
-        <Page
-            title={agent.name}
-            parent={{ label: 'Agents', to: '/agents' }}
-            about={
-                <>
-                    Version {agent.version}, saved <Moment time={agent.updated_at} /> · <CopyableId id={agent.id} />
-                </>
-            }
-            actions={<AgentActions agent={agent} onImport={() => setIsImporting(true)} />}
-        >
-            {agent.archived_at && (
-                <MessageBar>
-                    <MessageBarBody>This agent is archived and cannot be changed.</MessageBarBody>
-                </MessageBar>
+        <div className={styles.page}>
+            <title>{`${agent.name} – Switchboard`}</title>
+            <header className={styles.header}>
+                <TextLink to="/agents">Agents</TextLink>
+                <div className={styles.titles}>
+                    <Subtitle1 as="h1" className={styles.title} title={agent.name}>
+                        {agent.name}
+                    </Subtitle1>
+                    {isDeleted ? (
+                        <Badge appearance="tint" color="danger">
+                            Deleted
+                        </Badge>
+                    ) : (
+                        <StatusBadge agent={shown} />
+                    )}
+                </div>
+                {!isDeleted && (
+                    <Button
+                        className={styles.detailsButton}
+                        icon={<InfoRegular />}
+                        onClick={() => setIsShowingDetails(true)}
+                    >
+                        Details
+                    </Button>
+                )}
+                {canConfigure && !isDeleted && (
+                    <Button icon={<SettingsRegular />} onClick={() => navigate(`/agents/${agent.id}/setup`)}>
+                        Setup
+                    </Button>
+                )}
+                {canDelete && !isDeleted && <DeleteAgentButton agent={agent} />}
+            </header>
+            <Talk agent={agent} live={live} />
+            {!isDeleted && (
+                <aside className={styles.details} aria-label="Details">
+                    {aside}
+                </aside>
             )}
-            <AgentEditor
-                agent={agent}
-                start={agent}
-                save={(spec, basedOn) => updateAgent(agent.id, basedOn, spec)}
-                onSaved={onSaved}
-            />
-            {isImporting && (
-                <ImportDialog
-                    title={`Import a definition into “${agent.name}”`}
-                    submitLabel="Save as new version"
-                    submit={(spec) => updateAgent(agent.id, agent.version, spec)}
-                    onDone={onSaved}
-                    onClose={() => setIsImporting(false)}
-                />
-            )}
-        </Page>
+            <OverlayDrawer
+                position="end"
+                open={isShowingDetails && !isDeleted}
+                onOpenChange={(_, data) => setIsShowingDetails(data.open)}
+            >
+                <DrawerHeader>
+                    <DrawerHeaderTitle
+                        action={
+                            <Button
+                                appearance="subtle"
+                                icon={<DismissRegular />}
+                                aria-label="Close"
+                                onClick={() => setIsShowingDetails(false)}
+                            />
+                        }
+                    >
+                        Details
+                    </DrawerHeaderTitle>
+                </DrawerHeader>
+                <DrawerBody>{aside}</DrawerBody>
+            </OverlayDrawer>
+        </div>
     );
 }
 
 export function AgentPage() {
     const { id = '' } = useParams();
     return (
-        <Loaded query={useQuery(agentQuery(id))}>
+        <Loaded query={useQuery(agentQuery(id))} parent={{ label: 'Agents', to: '/agents' }}>
             {(agent) => (
                 <OfSpace spaceId={agent.space_id}>
-                    <AgentView key={agent.id} agent={agent} />
+                    <AgentIdContext value={agent.id}>
+                        <AgentView key={agent.id} agent={agent} />
+                    </AgentIdContext>
                 </OfSpace>
             )}
         </Loaded>

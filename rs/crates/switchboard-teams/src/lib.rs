@@ -1,31 +1,28 @@
-//! Microsoft Teams: bot, conversations, cards, jobs and channel tools.
+//! Microsoft Teams: channels, threads, cards and the tools agents use there.
 //!
-//! A channel is bound to a deployment; every thread in it is a conversation with a session of its own. `Teams` is
-//! what a server mounts and starts. Behind it, `switchboard` and the modules it consists of know only the port
-//! `platform`; everything about Teams itself is in `teams`.
+//! A channel is assigned to at most one agent, and an agent registers for the threads it works on. `Teams` is what a
+//! server mounts, starts, and hands to the engine as an integration. Behind it, `switchboard` and the modules it
+//! consists of know only the port `platform`; everything about Teams itself is in `teams`.
 
-mod access;
 mod attachments;
 mod cards;
+mod channels;
 mod config;
-mod conversations;
-mod deployments;
 mod error;
-mod jobs;
-mod lifecycle;
+mod followers;
+mod header;
+mod integration;
 mod moment;
 mod platform;
-mod relay;
-mod schedule;
-mod sessions;
 mod store;
+mod sweep;
 mod switchboard;
 mod teams;
 #[cfg(test)]
 mod tests;
 mod text;
+mod threads;
 mod tools;
 
-pub use attachments::AttachmentType;
 pub use config::{Admin, ConfigError, TeamsConfig};
 pub use teams::Teams;

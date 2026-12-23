@@ -3,15 +3,14 @@
 
 use serde_json::{Map, Value, json};
 use switchboard_core::{
-    agent::Effort,
     content::{Block, ContentBlock, Message, Role, Source},
     model::{ModelError, ModelInfo, ModelRequest, Provider},
+    setup::Effort,
     tool_input,
 };
 
 use super::answer::PHASE;
 
-const DEFAULT_EFFORT: Effort = Effort::High;
 /// The API refuses smaller limits.
 const MIN_OUTPUT_TOKENS: i64 = 16;
 /// The API refuses longer cache keys.
@@ -28,11 +27,13 @@ pub fn body(request: &ModelRequest, info: &ModelInfo) -> Result<Value, ModelErro
     body.insert("stream".into(), json!(true));
     body.insert("store".into(), json!(false));
     body.insert("prompt_cache_key".into(), json!(cache_key(request)));
-    if let Some(effort) = effort(&info.model, request.effort.unwrap_or(DEFAULT_EFFORT)) {
-        body.insert(
-            "reasoning".into(),
-            json!({"effort": effort, "summary": "auto"}),
-        );
+    if reasons(&info.model) {
+        let mut reasoning = json!({"summary": "auto"});
+        // Without it the model works at its own default.
+        if let Some(effort) = request.effort {
+            reasoning["effort"] = json!(effort_name(&info.model, effort));
+        }
+        body.insert("reasoning".into(), reasoning);
         body.insert("include".into(), json!(["reasoning.encrypted_content"]));
     }
     if !request.system.is_empty() {
@@ -75,19 +76,26 @@ fn cache_key(request: &ModelRequest) -> &str {
         .map_or(key, |(start, _)| &key[start..])
 }
 
-/// The highest effort the model takes that is not above the wanted one, or nothing for models that do not reason.
+fn is_one_of(model: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| model.starts_with(name))
+}
+
+fn reasons(model: &str) -> bool {
+    !is_one_of(model, &["gpt-3", "gpt-4"])
+}
+
+/// The highest effort the model takes that is not above the wanted one.
 ///
 /// GPT-5.6 Luna and GPT-6 Sol take all five levels (tried on 2026-12-17); the older models are from Microsoft's
 /// documentation of reasoning models of 2026-12-16.
-fn effort(model: &str, effort: Effort) -> Option<&'static str> {
-    let is_one_of = |names: &[&str]| names.iter().any(|name| model.starts_with(name));
-    if is_one_of(&["gpt-3", "gpt-4"]) {
-        return None;
-    }
-    let goes_to_xhigh = is_one_of(&["gpt-5.4", "gpt-5.5", "gpt-5.1-codex-max"]);
+fn effort_name(model: &str, effort: Effort) -> &'static str {
+    let goes_to_xhigh = is_one_of(model, &["gpt-5.4", "gpt-5.5", "gpt-5.1-codex-max"]);
     let goes_to_high = model == "gpt-5"
-        || is_one_of(&["gpt-5-", "gpt-5.1", "gpt-5.2", "gpt-5.3", "o1", "o3", "o4"]);
-    Some(match effort {
+        || is_one_of(
+            model,
+            &["gpt-5-", "gpt-5.1", "gpt-5.2", "gpt-5.3", "o1", "o3", "o4"],
+        );
+    match effort {
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",
@@ -95,7 +103,7 @@ fn effort(model: &str, effort: Effort) -> Option<&'static str> {
         Effort::Max if goes_to_xhigh => "xhigh",
         Effort::Xhigh => "xhigh",
         Effort::Max => "max",
-    })
+    }
 }
 
 fn add_user_message(input: &mut Vec<Value>, message: &Message) -> Result<(), ModelError> {
@@ -384,14 +392,23 @@ mod tests {
 
     #[test]
     fn effort_by_model() {
-        assert_eq!(effort("gpt-6-sol", Effort::Max), Some("max"));
-        assert_eq!(effort("gpt-5.6-luna", Effort::Xhigh), Some("xhigh"));
-        assert_eq!(effort("gpt-5.5", Effort::Max), Some("xhigh"));
-        assert_eq!(effort("gpt-5.1-codex-max", Effort::Max), Some("xhigh"));
-        assert_eq!(effort("gpt-5.1", Effort::Max), Some("high"));
-        assert_eq!(effort("gpt-5", Effort::Xhigh), Some("high"));
-        assert_eq!(effort("o3", Effort::Low), Some("low"));
-        assert_eq!(effort("gpt-4.1", Effort::Low), None);
+        assert_eq!(effort_name("gpt-6-sol", Effort::Max), "max");
+        assert_eq!(effort_name("gpt-5.6-luna", Effort::Xhigh), "xhigh");
+        assert_eq!(effort_name("gpt-5.5", Effort::Max), "xhigh");
+        assert_eq!(effort_name("gpt-5.1-codex-max", Effort::Max), "xhigh");
+        assert_eq!(effort_name("gpt-5.1", Effort::Max), "high");
+        assert_eq!(effort_name("gpt-5", Effort::Xhigh), "high");
+        assert_eq!(effort_name("o3", Effort::Low), "low");
+        assert!(reasons("o3") && !reasons("gpt-4.1"));
+    }
+
+    #[test]
+    fn an_effort_left_open_is_the_models_own() {
+        let mut request = request(Vec::new());
+        request.effort = None;
+        let body = body(&request, &sol()).expect("a body");
+        assert_eq!(body["reasoning"], json!({"summary": "auto"}));
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
     #[test]

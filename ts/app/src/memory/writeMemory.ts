@@ -8,10 +8,10 @@ export const ABSENT = '';
 export function writeMemory(storeId: string, path: string, content: string, expectedHash: string) {
     const params = { path: { id: storeId }, query: { path } };
     const body = { content, expected_sha256: expectedHash };
-    return answer(api.PUT('/v1/memory_stores/{id}/memory', { params, body }));
+    return answer(api.PUT('/v1/memory-stores/{id}/memory', { params, body }));
 }
 
 export function deleteMemory(storeId: string, path: string, expectedHash: string) {
     const params = { path: { id: storeId }, query: { path, expected_sha256: expectedHash } };
-    return answer(api.DELETE('/v1/memory_stores/{id}/memory', { params }));
+    return answer(api.DELETE('/v1/memory-stores/{id}/memory', { params }));
 }

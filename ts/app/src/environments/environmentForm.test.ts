@@ -7,20 +7,31 @@ test('an environment survives the way through the form', () => {
     const spec = {
         name: 'python',
         description: 'For reports',
-        config: {
-            packages: { apt: ['jq'], npm: [], pip: ['duckdb==1.4.0'] },
-            networking: {
-                type: 'limited' as const,
-                allowed_hosts: ['*.example.com'],
-                allow_package_managers: true,
-                allow_mcp_servers: false,
-            },
+        packages: { apt: ['jq'], npm: [], pip: ['duckdb==1.4.0'] },
+        networking: {
+            type: 'limited' as const,
+            allowed_hosts: ['*.example.com'],
+            allow_package_managers: true,
+            allow_mcp_servers: false,
         },
-        metadata: { team: 'ops' },
+        tools: {
+            defaults: { enabled: true, permission: 'always_allow' as const },
+            tools: [{ name: 'bash', permission: 'always_ask' as const }],
+        },
+        mcp_servers: [
+            {
+                name: 'logs',
+                url: 'https://logs.example.com/mcp',
+                tools: {
+                    defaults: { enabled: false, permission: 'always_allow' as const },
+                    tools: [{ name: 'query', enabled: true }],
+                },
+            },
+        ],
     };
     const environment: Environment = { ...spec, id: 'env_1', space_id: 'space_1', created_at: '', updated_at: '' };
     expect(toSpec(toForm(environment))).toEqual(spec);
-    const open = { ...spec, config: { ...spec.config, networking: { type: 'unrestricted' as const } } };
+    const open = { ...spec, networking: { type: 'unrestricted' as const } };
     expect(toSpec(toForm({ ...environment, ...open }))).toEqual(open);
 });
 

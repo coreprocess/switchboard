@@ -11,8 +11,10 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use switchboard_core::{
     Error,
+    profession::Affected,
     skill::{MAX_SKILL_BYTES, Skill, SkillFile},
 };
+use switchboard_db::setups::Used;
 use utoipa::ToSchema;
 use utoipa_axum::routes;
 
@@ -54,6 +56,14 @@ pub struct SkillFiles {
     pub files: Vec<EncodedFile>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SkillUpdate {
+    /// The newest version the change is based on; refused when there is a newer one.
+    pub based_on: i32,
+    #[serde(flatten)]
+    pub files: SkillFiles,
+}
+
 impl SkillFiles {
     fn decode(self) -> ApiResult<Vec<SkillFile>> {
         self.files
@@ -79,6 +89,7 @@ pub fn routes() -> ApiRouter {
         .routes(routes!(get, update, delete))
         .layer(DefaultBodyLimit::max(MAX_SKILL_BYTES / 2 * 3))
         .routes(routes!(version))
+        .routes(routes!(affected))
 }
 
 #[utoipa::path(get, path = "/v1/skills", tag = "skills", operation_id = "list_skills", params(Within),
@@ -142,17 +153,20 @@ pub async fn create(
 
 /// Saves the files as a new version; nothing changes when they equal the current one.
 #[utoipa::path(put, path = "/v1/skills/{id}", tag = "skills", operation_id = "update_skill",
-    params(("id" = String, Path)), request_body = SkillFiles, responses((status = 200, body = Skill), Failures))]
+    params(("id" = String, Path)), request_body = SkillUpdate, responses((status = 200, body = Skill), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
-    Body(files): Body<SkillFiles>,
+    Body(update): Body<SkillUpdate>,
 ) -> ApiResult<Json<Skill>> {
     skill(&state, &access, &id, CHANGING).await?;
-    Ok(Json(state.db.update_skill(&id, &files.decode()?).await?))
+    let files = update.files.decode()?;
+    let skill = state.db.update_skill(&id, update.based_on, &files).await?;
+    Ok(Json(skill))
 }
 
+/// Deletes the skill with all its versions. Whoever used it goes on without it.
 #[utoipa::path(delete, path = "/v1/skills/{id}", tag = "skills", operation_id = "delete_skill",
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn delete(
@@ -163,4 +177,17 @@ pub async fn delete(
     skill(&state, &access, &id, CHANGING).await?;
     state.db.delete_skill(&id).await?;
     Ok(DONE)
+}
+
+/// Who works with it now: whom a change reaches.
+#[utoipa::path(get, path = "/v1/skills/{id}/affected", tag = "skills", operation_id = "get_affected_by_skill",
+    params(("id" = String, Path)), responses((status = 200, body = Affected), Failures))]
+pub async fn affected(
+    State(state): State<Arc<AppState>>,
+    access: Access,
+    Ids(id): Ids<String>,
+) -> ApiResult<Json<Affected>> {
+    let space_id = skill(&state, &access, &id, READING).await?.space_id;
+    let affected = state.db.affected(&space_id, Used::Skill(&id)).await?;
+    Ok(Json(affected))
 }

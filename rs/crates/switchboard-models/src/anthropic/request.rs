@@ -6,12 +6,13 @@
 
 use serde_json::{Map, Value, json};
 use switchboard_core::{
-    agent::Effort,
     content::{Block, ContentBlock, Message, Role, Source},
     model::{ModelError, ModelInfo, ModelRequest, Provider},
+    setup::Effort,
 };
 
-const DEFAULT_EFFORT: Effort = Effort::High;
+/// Stands in for what a tool that failed did not say.
+const SILENT_ERROR: &str = "(the tool reported an error and said nothing about it)";
 
 pub fn body(request: &ModelRequest, info: &ModelInfo) -> Result<Value, ModelError> {
     let mut messages = messages(request, info)?;
@@ -22,13 +23,17 @@ pub fn body(request: &ModelRequest, info: &ModelInfo) -> Result<Value, ModelErro
     let max_tokens = request.max_output_tokens.clamp(1, info.max_output_tokens);
     body.insert("max_tokens".into(), json!(max_tokens));
     body.insert("stream".into(), json!(true));
-    if let Some(effort) = effort(&info.model, request.effort.unwrap_or(DEFAULT_EFFORT)) {
+    if thinks_adaptively(&info.model) {
         // Thinking is on for these models, or cannot be turned off; without `display` its summary stays empty.
         body.insert(
             "thinking".into(),
             json!({"type": "adaptive", "display": "summarized"}),
         );
-        body.insert("output_config".into(), json!({ "effort": effort }));
+        // Without it the model works at its own default.
+        if let Some(effort) = request.effort {
+            let effort = effort_name(&info.model, effort);
+            body.insert("output_config".into(), json!({ "effort": effort }));
+        }
     }
     let mut tools: Vec<Value> = request
         .tools
@@ -55,20 +60,26 @@ pub fn body(request: &ModelRequest, info: &ModelInfo) -> Result<Value, ModelErro
     Ok(Value::Object(body))
 }
 
-/// The API's name for the effort, or nothing for models from before adaptive thinking, which know no effort.
-fn effort(model: &str, effort: Effort) -> Option<&'static str> {
-    let is_one_of = |names: &[&str]| names.iter().any(|name| model.starts_with(name));
-    if is_one_of(&["claude-haiku-4", "claude-sonnet-4-5", "claude-opus-4-5"]) {
-        return None;
-    }
-    Some(match effort {
+fn is_one_of(model: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| model.starts_with(name))
+}
+
+/// Older models know neither adaptive thinking nor an effort that goes with it.
+fn thinks_adaptively(model: &str) -> bool {
+    let older = ["claude-haiku-4", "claude-sonnet-4-5", "claude-opus-4-5"];
+    !is_one_of(model, &older)
+}
+
+/// The API's name for the highest effort the model takes that is not above the wanted one.
+fn effort_name(model: &str, effort: Effort) -> &'static str {
+    match effort {
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",
-        Effort::Xhigh if is_one_of(&["claude-opus-4-6", "claude-sonnet-4-6"]) => "high",
+        Effort::Xhigh if is_one_of(model, &["claude-opus-4-6", "claude-sonnet-4-6"]) => "high",
         Effort::Xhigh => "xhigh",
         Effort::Max => "max",
-    })
+    }
 }
 
 /// The block's content if this model wrote it as reasoning.
@@ -143,6 +154,10 @@ fn tool_result(id: &str, content: &[ContentBlock], is_error: bool) -> Result<Val
             ContentBlock::Image { source } => Some(image(source)?),
             ContentBlock::Document { source, title } => Some(document(source, title.as_deref())?),
         });
+    }
+    // The API refuses an error without a word.
+    if is_error && blocks.is_empty() {
+        blocks.extend(text_block(SILENT_ERROR));
     }
     let mut result = json!({"type": "tool_result", "tool_use_id": id, "content": blocks});
     if is_error {
@@ -460,10 +475,27 @@ mod tests {
 
     #[test]
     fn effort_by_model() {
-        assert_eq!(effort("claude-opus-5-5", Effort::Xhigh), Some("xhigh"));
-        assert_eq!(effort("claude-opus-4-6", Effort::Xhigh), Some("high"));
-        assert_eq!(effort("claude-opus-4-6", Effort::Max), Some("max"));
-        assert_eq!(effort("claude-haiku-4-5", Effort::Low), None);
-        assert_eq!(effort("claude-haiku-5-5", Effort::Low), Some("low"));
+        assert_eq!(effort_name("claude-opus-5-5", Effort::Xhigh), "xhigh");
+        assert_eq!(effort_name("claude-opus-4-6", Effort::Xhigh), "high");
+        assert_eq!(effort_name("claude-opus-4-6", Effort::Max), "max");
+        assert!(!thinks_adaptively("claude-haiku-4-5"));
+        assert!(thinks_adaptively("claude-haiku-5-5"));
+    }
+
+    #[test]
+    fn an_effort_left_open_is_the_models_own() {
+        let mut request = request(conversation());
+        request.effort = None;
+        let body = body(&request, &opus()).expect("a body");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert!(body.get("output_config").is_none());
+    }
+
+    #[test]
+    fn an_error_always_says_something() {
+        let result = tool_result("a", &[ContentBlock::text(" ")], true).expect("a result");
+        assert_eq!(result["content"][0]["text"], SILENT_ERROR);
+        let result = tool_result("a", &[], false).expect("a result");
+        assert_eq!(result["content"], json!([]));
     }
 }

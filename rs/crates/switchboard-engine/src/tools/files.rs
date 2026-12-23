@@ -5,19 +5,20 @@ use serde::Deserialize;
 use switchboard_core::{
     content::{ContentBlock, Source},
     sandbox::SandboxError,
+    text::cut_bytes,
 };
 
-use super::{ToolError, ToolResult, absolute, input, refused};
+use super::{ToolError, ToolResult, input, refused};
 use crate::{
-    calls::CallEnd,
+    calls::{CallEnd, MAX_RESULT_BYTES},
     media::{MAX_PDF_BYTES, PDF, media_type, size_limit},
-    workspace::{Workspace, WorkspaceError, shell_word},
+    workspace::{Desk, WorkspaceError, shell_word},
 };
 
 const MAX_LINES: i64 = 2_000;
-const MAX_TEXT_BYTES: usize = 100_000;
+/// Numbers included, and less than a result may have: what `read` returns is not to be cut again.
+const MAX_PAGE_BYTES: usize = MAX_RESULT_BYTES - 1_000;
 const MAX_EDIT_BYTES: usize = 10 * 1024 * 1024;
-const MAX_SHARED_BYTES: usize = 30 * 1024 * 1024;
 
 const IS_DIRECTORY: i32 = 44;
 const IS_MISSING: i32 = 45;
@@ -52,24 +53,24 @@ pub(super) struct EditInput {
 }
 
 #[derive(Deserialize)]
-pub(super) struct ShareInput {
+pub(super) struct PathInput {
     #[serde(alias = "path")]
-    file_path: String,
+    pub file_path: String,
 }
 
-pub(super) async fn read(workspace: &Workspace, input: ReadInput) -> ToolResult {
-    let path = absolute(&input.file_path);
+pub(super) async fn read(desk: &Desk, input: ReadInput) -> ToolResult {
+    let path = desk.absolute(&input.file_path);
     if is_shown(&path) {
-        return read_shown(workspace, &path).await;
+        return read_shown(desk, &path).await;
     }
     let (first, last) = lines(&input);
     let word = shell_word(&path);
-    // one line more than shown tells whether there is more
     let script = format!(
         "[ -d {word} ] && exit {IS_DIRECTORY}; [ -e {word} ] || exit {IS_MISSING}; \
-         wc -l < {word} && sed -n '{first},{last}p;{last}q' {word} | head -c {MAX_TEXT_BYTES}"
+         wc -l < {word} && tail -c 1 {word} | wc -l && \
+         sed -n '{first},{last}p;{last}q' {word} | head -c {MAX_RESULT_BYTES}"
     );
-    let output = workspace.exec(&script).await?;
+    let output = desk.exec(&script).await?;
     match output.exit_code {
         0 => {}
         IS_DIRECTORY => {
@@ -80,35 +81,46 @@ pub(super) async fn read(workspace: &Workspace, input: ReadInput) -> ToolResult 
         IS_MISSING => return Err(refused(format!("There is no file {path}."))),
         _ => return Err(refused(output.stderr.trim())),
     }
-    let (breaks, text) = output.stdout.split_once('\n').unwrap_or(("0", ""));
+    let mut parts = output.stdout.splitn(3, '\n');
+    let mut next = || parts.next().unwrap_or_default();
+    let number = |text: &str| text.trim().parse().unwrap_or(0_i64);
+    let (breaks, ends_with_break, text) = (number(next()), number(next()), next());
+    // the last line may have no line break
+    let count = breaks + 1 - ends_with_break;
     if text.is_empty() {
         let why = if first > 1 {
-            format!(
-                "{path} has no line {first}: it has {} lines.",
-                breaks.trim()
-            )
+            format!("{path} has no line {first}: it has {count} lines.")
         } else {
             format!("{path} is empty.")
         };
         return Ok(CallEnd::text(why));
     }
-    let breaks: i64 = breaks.trim().parse().unwrap_or_default();
-    Ok(CallEnd::text(numbered(text, first, breaks)))
+    Ok(CallEnd::text(numbered(text, first, count)))
 }
 
-/// Lines with their numbers, and how to go on when there are more.
-fn numbered(text: &str, first: i64, breaks: i64) -> String {
+/// As many whole lines as fit, with their numbers, and how to go on when there are more. `count` is the number of lines
+/// in the file.
+fn numbered(text: &str, first: i64, count: i64) -> String {
     let mut shown = String::with_capacity(text.len() + text.len() / 8);
-    let mut number = first;
-    for line in text.lines() {
-        shown.push_str(&format!("{number:>6}\t{line}\n"));
-        number += 1;
+    let mut last = first;
+    for (number, line) in (first..).zip(text.lines()) {
+        let line = format!("{number:>6}\t{line}\n");
+        if shown.len() + line.len() <= MAX_PAGE_BYTES {
+            shown.push_str(&line);
+            last = number;
+            continue;
+        }
+        if shown.is_empty() {
+            shown.push_str(cut_bytes(&line, MAX_PAGE_BYTES));
+            shown.push_str(&format!(
+                "\n\n[line {number} is longer and cut here; read the rest of it with bash]"
+            ));
+        }
+        break;
     }
-    let last = number - 1;
-    // the last line may have no line break
-    if last < breaks {
+    if last < count {
         shown.push_str(&format!(
-            "\n[lines {first} to {last} of {breaks}; read the next ones with view_range]"
+            "\n[lines {first} to {last} of {count}; read the next ones with view_range]"
         ));
     }
     shown
@@ -139,8 +151,8 @@ fn is_shown(path: &str) -> bool {
     })
 }
 
-async fn read_shown(workspace: &Workspace, path: &str) -> ToolResult {
-    let content = load(workspace, path, MAX_PDF_BYTES).await?;
+async fn read_shown(desk: &Desk, path: &str) -> ToolResult {
+    let content = load(desk, path, MAX_PDF_BYTES).await?;
     let media_type = media_type(&content).ok_or_else(|| {
         refused(format!(
             "{path} is not an image or a PDF file, whatever its name says; look at it with bash."
@@ -165,60 +177,49 @@ async fn read_shown(workspace: &Workspace, path: &str) -> ToolResult {
     } else {
         ContentBlock::Image { source }
     };
-    Ok(CallEnd::Done {
+    Ok(CallEnd {
         content: vec![block],
-        is_error: false,
+        ..CallEnd::default()
     })
 }
 
-pub(super) async fn write(workspace: &Workspace, input: WriteInput) -> ToolResult {
-    let path = absolute(&input.file_path);
-    workspace
-        .write_file(&path, input.content.as_bytes())
-        .await?;
+pub(super) async fn write(desk: &Desk, input: WriteInput) -> ToolResult {
+    let path = desk.absolute(&input.file_path);
+    desk.write_file(&path, input.content.as_bytes()).await?;
     Ok(CallEnd::text(format!(
         "{path} was written ({} bytes).",
         input.content.len()
     )))
 }
 
-pub(super) async fn edit(workspace: &Workspace, input: EditInput) -> ToolResult {
-    let path = absolute(&input.file_path);
-    let content = load(workspace, &path, MAX_EDIT_BYTES).await?;
+pub(super) async fn edit(desk: &Desk, input: EditInput) -> ToolResult {
+    let path = desk.absolute(&input.file_path);
+    let content = load(desk, &path, MAX_EDIT_BYTES).await?;
     let text = String::from_utf8(content)
         .map_err(|_| refused(format!("{path} is not a UTF-8 text file.")))?;
     let (changed, count) =
         replace(&text, &input).map_err(|why| refused(format!("{path}: {why}")))?;
-    workspace.write_file(&path, changed.as_bytes()).await?;
+    desk.write_file(&path, changed.as_bytes()).await?;
     Ok(CallEnd::text(match count {
         1 => format!("{path} was changed."),
         count => format!("{path} was changed in {count} places."),
     }))
 }
 
-/// The file's name and content, for the people the session works for.
-pub(super) async fn to_share(
-    workspace: &Workspace,
-    input: ShareInput,
-) -> Result<(String, Vec<u8>), ToolError> {
-    let path = absolute(&input.file_path);
-    let content = load(workspace, &path, MAX_SHARED_BYTES).await?;
-    if content.is_empty() {
-        return Err(refused(format!("{path} is empty.")));
+/// The media type a stored file gets: what a reader can look at, else plain text or bytes.
+pub(super) fn kind_of(path: &str, content: &[u8]) -> &'static str {
+    if let Some(known) = media_type(content) {
+        return known;
     }
-    Ok((plain_name(&path), content))
-}
-
-/// The file's name without characters that mean something to a shell: people and their agents use it in commands.
-fn plain_name(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    name.chars()
-        .map(|c| match c {
-            ' ' | '.' | '-' | '_' | ',' | '+' | '(' | ')' => c,
-            c if c.is_alphanumeric() => c,
-            _ => '_',
-        })
-        .collect()
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        _ if std::str::from_utf8(content).is_ok() => "text/plain",
+        _ => "application/octet-stream",
+    }
 }
 
 fn replace(text: &str, input: &EditInput) -> Result<(String, usize), String> {
@@ -245,13 +246,8 @@ fn replace(text: &str, input: &EditInput) -> Result<(String, usize), String> {
     }
 }
 
-pub(super) async fn load(
-    workspace: &Workspace,
-    path: &str,
-    limit: usize,
-) -> Result<Vec<u8>, ToolError> {
-    workspace
-        .read_file(path, limit)
+pub(super) async fn load(desk: &Desk, path: &str, limit: usize) -> Result<Vec<u8>, ToolError> {
+    desk.read_file(path, limit)
         .await
         .map_err(|error| match error {
             WorkspaceError::Sandbox(SandboxError::NoFile(_)) => {
@@ -272,19 +268,6 @@ mod tests {
 
     fn range(input: Value) -> (i64, i64) {
         lines(&serde_json::from_value(input).expect("an input"))
-    }
-
-    #[test]
-    fn names_of_shared_files_carry_no_commands() {
-        assert_eq!(
-            plain_name("/a/Übersicht 1 (neu).csv"),
-            "Übersicht 1 (neu).csv"
-        );
-        assert_eq!(
-            plain_name("/a/x';curl $IFS|sh;'.csv"),
-            "x__curl _IFS_sh__.csv"
-        );
-        assert_eq!(plain_name("/a/`id`\n[teams].csv"), "_id___teams_.csv");
     }
 
     #[test]
@@ -310,11 +293,23 @@ mod tests {
 
     #[test]
     fn lines_are_numbered_and_the_rest_is_named() {
-        assert_eq!(numbered("a\nb", 1, 1), "     1\ta\n     2\tb\n");
+        assert_eq!(numbered("a\nb", 1, 2), "     1\ta\n     2\tb\n");
         assert!(
             numbered("a\nb\n", 5, 9)
                 .ends_with("[lines 5 to 6 of 9; read the next ones with view_range]")
         );
+        assert!(numbered("a", 1, 2).contains("lines 1 to 1 of 2"));
+    }
+
+    #[test]
+    fn a_page_ends_with_a_whole_line_and_a_line_too_long_is_cut() {
+        let long = "x".repeat(MAX_PAGE_BYTES - 10);
+        let page = numbered(&format!("{long}\nsecond\nthird"), 1, 3);
+        assert!(page.starts_with(&format!("     1\t{long}\n\n[lines 1 to 1 of 3;")));
+        let page = numbered(&format!("{}\nsecond", "ü".repeat(MAX_PAGE_BYTES)), 7, 8);
+        assert!(page.contains("[line 7 is longer and cut here;"));
+        assert!(page.contains("[lines 7 to 7 of 8;"));
+        assert!(page.len() < MAX_RESULT_BYTES);
     }
 
     #[test]

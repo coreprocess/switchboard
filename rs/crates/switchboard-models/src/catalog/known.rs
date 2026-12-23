@@ -137,12 +137,14 @@ const MODELS: &[Known] = &[
     //     model                       input     cached     output
     claude("claude-fable-5-2",      8_000_000,   200_000, 40_000_000),
     claude("claude-fable-5-1",     10_000_000,   250_000, 50_000_000),
+    claude("claude-opus-5-6",       4_000_000,   200_000, 20_000_000),
     claude("claude-opus-5-5",       4_000_000,   200_000, 20_000_000),
     claude("claude-opus-5-5-fast",  8_000_000,   400_000, 40_000_000),
     claude("claude-opus-5",         5_000_000,   500_000, 25_000_000),
     claude("claude-opus-4-8",       5_000_000,   500_000, 25_000_000),
     claude("claude-opus-4-7",       5_000_000,   500_000, 25_000_000),
     claude("claude-opus-4-6",       5_000_000,   500_000, 25_000_000),
+    claude("claude-sonnet-5-6",     2_000_000,   100_000, 10_000_000),
     claude("claude-sonnet-5-5",     2_000_000,   100_000, 10_000_000),
     claude("claude-sonnet-5",       2_000_000,   200_000, 10_000_000),
     claude("claude-sonnet-4-6",     3_000_000,   300_000, 15_000_000),
@@ -198,7 +200,7 @@ pub(super) fn tariff(model: &str, processing: &Processing) -> Option<Tariff> {
 
 #[cfg(test)]
 mod tests {
-    use switchboard_core::session::Usage;
+    use switchboard_core::usage::Usage;
 
     use super::*;
 

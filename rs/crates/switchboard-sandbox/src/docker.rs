@@ -15,7 +15,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 use crate::command::{bounded, check_time};
 
 const OWNER_LABEL: &str = "switchboard.owner";
-const SESSION_LABEL: &str = "switchboard.session";
+const AGENT_LABEL: &str = "switchboard.agent";
 
 /// The exit code by which [`DockerSandboxes::read_file`]'s script says that there is no such file.
 const NO_FILE: i32 = 44;
@@ -142,10 +142,10 @@ impl SandboxProvider for DockerSandboxes {
             );
         }
         let owner = format!("{OWNER_LABEL}={}", self.config.owner);
-        let session = format!("{SESSION_LABEL}={}", spec.session_id);
+        let agent = format!("{AGENT_LABEL}={}", spec.agent_id);
         // `--init` takes care of the processes commands leave behind
         let mut command = docker(&[
-            "run", "--detach", "--init", "--label", &owner, "--label", &session,
+            "run", "--detach", "--init", "--label", &owner, "--label", &agent,
         ]);
         for (name, value) in &spec.env {
             // Without its value, which Docker takes from its own environment: arguments are visible to everyone
@@ -153,6 +153,11 @@ impl SandboxProvider for DockerSandboxes {
         }
         command.args([&self.config.image, "sleep", "infinity"]);
         checked(run(&mut command, &[]).await?)
+    }
+
+    /// There is nothing to change: these sandboxes reach everything, and credentials are in their variables.
+    async fn set_network(&self, _id: &str, _spec: &SandboxSpec) -> Result<(), SandboxError> {
+        Ok(())
     }
 
     async fn ensure_running(&self, id: &str) -> Result<(), SandboxError> {
@@ -204,14 +209,6 @@ impl SandboxProvider for DockerSandboxes {
         checked(script(id, write, path, content).await?).map(drop)
     }
 
-    async fn suspend(&self, id: &str) -> Result<(), SandboxError> {
-        let state = text(&["container", "inspect", "--format", "{{.State.Status}}", id]).await?;
-        if state != "running" {
-            return Ok(());
-        }
-        text(&["pause", id]).await.map(drop)
-    }
-
     async fn delete(&self, id: &str) -> Result<(), SandboxError> {
         match text(&["rm", "--force", "--volumes", id]).await {
             Err(SandboxError::Gone) => Ok(()),
@@ -221,7 +218,7 @@ impl SandboxProvider for DockerSandboxes {
 
     async fn list(&self) -> Result<Vec<SandboxRecord>, SandboxError> {
         let filter = format!("label={OWNER_LABEL}={}", self.config.owner);
-        let format = format!("{{{{.ID}}}} {{{{.Label \"{SESSION_LABEL}\"}}}}");
+        let format = format!("{{{{.ID}}}} {{{{.Label \"{AGENT_LABEL}\"}}}}");
         let lines = text(&[
             "ps",
             "--all",
@@ -235,9 +232,9 @@ impl SandboxProvider for DockerSandboxes {
         Ok(lines
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .map(|(id, session_id)| SandboxRecord {
+            .map(|(id, agent_id)| SandboxRecord {
                 id: id.to_owned(),
-                session_id: session_id.to_owned(),
+                agent_id: agent_id.to_owned(),
             })
             .collect())
     }

@@ -51,6 +51,11 @@ pub struct Activity {
     entities: Vec<Entity>,
     #[serde(deserialize_with = "lenient")]
     pub attachments: Vec<Attachment>,
+    /// For `installationUpdate` activities: `add`, `remove`, …
+    #[serde(deserialize_with = "lenient")]
+    pub action: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    members_removed: Vec<Account>,
     pub value: Value,
 }
 
@@ -87,7 +92,8 @@ struct ChannelData {
     team: Named,
     #[serde(deserialize_with = "lenient")]
     channel: Named,
-    /// For `messageUpdate` activities: `editMessage`, `undeleteMessage`, …
+    /// For `messageUpdate` activities: `editMessage`, `undeleteMessage`, …; for `conversationUpdate` activities:
+    /// `channelCreated`, `teamRenamed`, …
     #[serde(deserialize_with = "lenient")]
     event_type: Option<String>,
 }
@@ -138,9 +144,10 @@ pub struct Origin {
     pub group_id: Option<String>,
     pub team_name: Option<String>,
     pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
     /// Root message of the thread the activity belongs to.
     pub root_id: Option<String>,
-    /// What a `messageUpdate` activity is about (`editMessage` for an edit).
+    /// What an update is about (`editMessage` for an edited message, `channelDeleted`, …).
     pub event_type: Option<String>,
 }
 
@@ -158,12 +165,8 @@ impl Origin {
 
 text_enum! {
     Command {
-        Settings = "settings",
         Status = "status",
-        Pause = "pause",
-        Resume = "resume",
-        Run = "run",
-        Disconnect = "disconnect",
+        Help = "help",
     }
 }
 
@@ -202,10 +205,15 @@ impl Activity {
             group_id: data.team.aad_group_id.clone(),
             team_name: data.team.name.clone(),
             channel_id,
+            channel_name: data.channel.name.clone(),
             root_id: root_id.map(str::to_owned),
             event_type: data.event_type.clone(),
             conversation_id,
         }
+    }
+
+    pub fn is_invoke(&self) -> bool {
+        self.kind.as_deref() == Some("invoke")
     }
 
     pub fn sent_at(&self) -> Option<OffsetDateTime> {
@@ -218,6 +226,15 @@ impl Activity {
                 && entity.mentioned.id.is_some()
                 && entity.mentioned.id == self.recipient.id
         })
+    }
+
+    /// Whether the bot itself was taken out of the team.
+    pub fn removes_bot(&self) -> bool {
+        self.recipient.id.is_some()
+            && self
+                .members_removed
+                .iter()
+                .any(|member| member.id == self.recipient.id)
     }
 
     pub fn mentions_bot(&self) -> bool {
@@ -320,12 +337,12 @@ mod tests {
             Some(Command::Status)
         );
         assert_eq!(
-            mentioning("<at>Switchboard</at>&nbsp;Settings!").command(),
+            mentioning("<at>Switchboard</at>&nbsp;Help!").command(),
             None
         );
         assert_eq!(
-            mentioning("<p><at>Switchboard</at>&nbsp;Settings!</p>").command(),
-            Some(Command::Settings)
+            mentioning("<p><at>Switchboard</at>&nbsp;Help!</p>").command(),
+            Some(Command::Help)
         );
         assert_eq!(
             mentioning("<at>Switchboard</at> status please").command(),

@@ -14,14 +14,14 @@ use axum::{
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
-use switchboard_core::Error;
+use switchboard_core::{Error, message::FileRef};
 
 use super::sealed::Sealer;
 use crate::{
     AppState,
     error::{ApiError, ApiResult, ErrorKind, Ids},
     identity::Identity,
-    routes::files::{MAX_FILE_BYTES, UNTRUSTED, file_name},
+    routes::files::{MAX_FILE_BYTES, UNTRUSTED, file_name, media_type},
 };
 
 const LIFETIME: Duration = Duration::from_secs(60 * 60);
@@ -45,9 +45,11 @@ pub fn upload_url(state: &AppState, identity: &Identity) -> ApiResult<String> {
     Ok(url_of(state, &token, ""))
 }
 
-pub fn download_url(state: &AppState, file_id: &str, name: &str) -> ApiResult<String> {
-    let token = Sealer::new(&state.db).seal(DOWNLOAD, &file_id, Some(LIFETIME))?;
-    Ok(url_of(state, &token, name))
+/// Where a file of the agent can be downloaded, as long as the agent has it.
+pub fn download_url(state: &AppState, agent_id: &str, file: &FileRef) -> ApiResult<String> {
+    let target = (agent_id, &file.id);
+    let token = Sealer::new(&state.db).seal(DOWNLOAD, &target, Some(LIFETIME))?;
+    Ok(url_of(state, &token, &file.name))
 }
 
 fn url_of(state: &AppState, token: &str, name: &str) -> String {
@@ -74,6 +76,7 @@ async fn upload(
         .open(UPLOAD, &token)
         .ok_or_else(no_link)?;
     let name = file_name(&name)?;
+    let media_type = media_type(request.headers()).to_owned();
     let content = to_bytes(request.into_body(), MAX_FILE_BYTES).await;
     let content = content.map_err(|_| {
         ApiError::invalid(format!(
@@ -83,14 +86,17 @@ async fn upload(
     if content.is_empty() {
         return Err(ApiError::invalid("The file is empty."));
     }
-    let id = state.db.put_upload(&name, &content).await?;
+    let file = state
+        .db
+        .put_file(&name, &media_type, &content, Some(&person))
+        .await?;
     tracing::info!(
         person,
-        file = id,
+        file = file.id,
         bytes = content.len(),
         "a file was uploaded"
     );
-    let facts = json!({"file_id": id, "name": name, "size_bytes": content.len()});
+    let facts = json!({"file_id": file.id, "name": file.name, "size_bytes": file.size_bytes});
     Ok((StatusCode::CREATED, Json(facts)).into_response())
 }
 
@@ -98,11 +104,14 @@ async fn download(
     State(state): State<Arc<AppState>>,
     Ids((token, _)): Ids<(String, String)>,
 ) -> ApiResult<([(HeaderName, &'static str); 4], Vec<u8>)> {
-    let id: String = Sealer::new(&state.db)
+    let (agent_id, id): (String, String) = Sealer::new(&state.db)
         .open(DOWNLOAD, &token)
         .ok_or_else(no_link)?;
-    let file = state.db.file_content(&id).await?;
-    let (_, content) = file.ok_or_else(|| Error::not_found("the file"))?;
+    let no_file = || Error::not_found("the file");
+    if !state.db.agent_has_file(&agent_id, &id).await? {
+        return Err(no_file().into());
+    }
+    let (_, content) = state.db.file(&id).await?.ok_or_else(no_file)?;
     tracing::info!(file = id, bytes = content.len(), "a file was downloaded");
     let [disposition, sniffing] = UNTRUSTED;
     let headers = [

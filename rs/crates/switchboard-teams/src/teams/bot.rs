@@ -1,39 +1,46 @@
-//! Handles activities from Teams: messages and commands in channels, and card clicks. A command never reaches an
-//! agent; every other message in a bound channel does, so a thread becomes a conversation with its first message
-//! that is not a command.
+//! Handles activities from Teams: messages and commands in channels, card clicks, and news about teams and channels. A
+//! command never reaches an agent; every other message in a channel does, with or without a mention, when the channel
+//! has an agent.
+//!
+//! An activity is kept in the database from its arrival until it is handled. When a pod dies or cannot finish it, any pod
+//! goes on with it later. So handling one may begin again at any point, and what it causes for agents happens once: the
+//! activity's key names the message to the agent, and a card knows which activity locked it.
 
 use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use switchboard_core::text::clip;
+use switchboard_core::{id::random_token, space::Person, text::clip};
 
 use super::{
-    activity::{ADAPTIVE_CARD, Activity, Attachment, Origin},
-    admin::{Actor, ChannelAdmin, ChannelContext, NOT_SET_UP, ONLY_ADMINS},
+    activity::{ADAPTIVE_CARD, Activity, Command, Origin},
+    incoming, limits,
     platform::TeamsPlatform,
-    settings_card::{SETTINGS_DATA_KEY, SettingsInput, VERB_DISCONNECT, VERB_SAVE},
 };
 use crate::{
     attachments::IncomingAttachment,
-    cards::{
-        CardClick, ClickAnswer,
-        render::{CARD_DATA_KEY, CONFIRMATION_DATA_KEY},
-    },
-    conversations::PersonMessage,
-    error::Result,
-    moment,
-    platform::{Outbound, PlatformError},
-    store::{bindings::Team, seen::Once},
+    cards::{CardClick, ClickAnswer, render::ButtonId},
+    error::{Error, Result},
+    platform::{ChannelRef, Outbound, PlatformError},
+    store::{teams::Team, threads::ThreadKey},
+    sweep::jittered,
     switchboard::Switchboard,
-    text::Person,
+    text::one_line,
+    threads::{Delivered, PersonMessage},
 };
 
 const ONLY_IN_CHANNELS: &str =
     "Switchboard works in team channels. Mention it there, for example `@Switchboard status`.";
+const NOT_TAKEN: &str = "Switchboard could not take this click; please try again.";
 const MESSAGE: &str = "message";
-const INVOKE: &str = "invoke";
+const MESSAGE_UPDATE: &str = "messageUpdate";
 const MAX_VERB_CHARS: usize = 200;
+const MAX_NAME_CHARS: usize = 100;
+const KEY_CHARS: usize = 24;
+
+/// How often an activity is tried, by whichever pods, before the person learns that it failed. The pause grows with every
+/// attempt.
+const ATTEMPTS: i32 = 5;
 
 /// Edits of older messages are ignored: what tells whether a message was received before is kept only a little longer
 /// than this.
@@ -49,19 +56,24 @@ struct CardAction {
 
 #[derive(Debug, Deserialize)]
 struct Action {
+    #[serde(default)]
     verb: String,
     #[serde(default)]
     data: Map<String, Value>,
 }
 
-/// Whether text from a card's data can be the ID of a card.
-fn card_id(data: &Map<String, Value>, key: &str) -> Option<String> {
-    let id = data.get(key)?.as_str()?;
-    let valid = (1..=200).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
-    valid.then(|| id.to_owned())
+/// Who acted, as Teams vouches for it.
+fn person(activity: &Activity) -> Option<Person> {
+    let name = activity.from.name.as_deref().unwrap_or_default();
+    let name = one_line(name, MAX_NAME_CHARS);
+    Some(Person {
+        id: activity.from.aad_object_id.clone()?,
+        name: if name.is_empty() {
+            "Someone".to_owned()
+        } else {
+            name
+        },
+    })
 }
 
 /// The body of an invoke's response: what the clicker sees.
@@ -73,104 +85,290 @@ fn invoke_body(answer: ClickAnswer) -> Value {
     json!({ "statusCode": 200, "type": kind, "value": value })
 }
 
+fn is_click(activity: &Activity) -> bool {
+    activity.is_invoke() && activity.name.as_deref() == Some("adaptiveCard/action")
+}
+
+fn is_edit(activity: &Activity, origin: &Origin) -> bool {
+    activity.kind.as_deref() == Some(MESSAGE_UPDATE)
+        && origin.event_type.as_deref() == Some("editMessage")
+}
+
+/// Names what the activity is about, the same however often Teams delivers it. An edit is about the message itself: only
+/// one of the two is handled.
+fn key(activity: &Activity, origin: &Origin) -> String {
+    let id = activity
+        .id
+        .clone()
+        .unwrap_or_else(|| random_token(KEY_CHARS));
+    let kind = match activity.kind.as_deref().unwrap_or_default() {
+        _ if is_edit(activity, origin) => MESSAGE,
+        kind => kind,
+    };
+    let event = origin.event_type.as_deref().filter(|_| kind != MESSAGE);
+    let event = event.unwrap_or_default();
+    format!("teams|{}|{kind}|{event}|{id}", origin.conversation_id)
+}
+
+/// The click an activity brought, or what the clicker is told instead.
+fn click_of(
+    activity: &Activity,
+    origin: &Origin,
+    key: &str,
+) -> std::result::Result<CardClick, ClickAnswer> {
+    let parsed = CardAction::deserialize(&activity.value)
+        .ok()
+        .filter(|value| value.action.verb.chars().count() <= MAX_VERB_CHARS);
+    let Some(CardAction { action, trigger }) = parsed else {
+        return Err(ClickAnswer::message("Unknown action."));
+    };
+    if trigger.as_deref() == Some("automatic") {
+        return Err(ClickAnswer::message("Only a click counts."));
+    }
+    let Some(channel) = origin.channel() else {
+        return Err(ClickAnswer::message(ONLY_IN_CHANNELS));
+    };
+    let Some(by) = person(activity) else {
+        return Err(ClickAnswer::message("Your identity could not be verified."));
+    };
+    let Action { verb, data } = action;
+    let Some(button) = ButtonId::of_click(&data) else {
+        let text = format!("Unknown card ({}).", clip(&verb, 60));
+        return Err(ClickAnswer::message(text));
+    };
+    Ok(CardClick {
+        button,
+        verb,
+        data,
+        by,
+        channel,
+        root_id: origin.root_id.clone(),
+        activity: key.to_owned(),
+    })
+}
+
 pub struct TeamsBot {
     sb: Arc<Switchboard>,
     teams: Arc<TeamsPlatform>,
-    admin: ChannelAdmin,
 }
 
 impl TeamsBot {
-    pub fn new(sb: Arc<Switchboard>, teams: Arc<TeamsPlatform>) -> Self {
-        let admin = ChannelAdmin::new(Arc::clone(&sb), Arc::clone(&teams));
-        Self { sb, teams, admin }
+    pub const fn new(sb: Arc<Switchboard>, teams: Arc<TeamsPlatform>) -> Self {
+        Self { sb, teams }
     }
 
-    /// Handles a verified activity; for a card action, returns the response's body.
-    pub async fn handle(&self, activity: Activity) -> Result<Option<Value>> {
-        if activity.from.role.as_deref() == Some("bot") {
-            return Ok(None);
-        }
+    /// Takes a verified activity: keeps it as it arrived, and handles it. For a card action, returns the response's body.
+    /// An error means that the activity was not kept.
+    pub async fn take(&self, activity: &Activity, body: &str) -> Result<Option<Value>> {
         let origin = activity.origin();
-        let Some(tenant_id) = origin
+        let tenants = &self.sb.config.tenants;
+        let is_ours = origin
             .tenant_id
-            .clone()
-            .filter(|tenant| self.sb.config.tenants.contains(tenant))
-        else {
+            .as_ref()
+            .is_some_and(|tenant| tenants.contains(tenant));
+        let is_click = is_click(activity);
+        let is_bot = activity.from.role.as_deref() == Some("bot");
+        if is_bot || !is_ours || (activity.is_invoke() && !is_click) {
             return Ok(None);
+        }
+        let key = key(activity, &origin);
+        let keep = async || {
+            let (store, now) = (&self.sb.store, self.sb.now());
+            Ok(store.keep_activity(&key, body, self.lease(), now).await?)
         };
-        match activity.kind.as_deref().unwrap_or_default() {
-            // nothing is repeated here: Teams waits only briefly for the answer, and people can click again
-            INVOKE => {
-                self.remember_team(&activity, &origin, &tenant_id).await?;
-                if !self.is_new(&activity, &origin, INVOKE).await? {
-                    return Ok(None);
+        // Teams waits only briefly for the answer to a click, and people can click again
+        let kept = if is_click {
+            keep().await
+        } else {
+            self.sb.persistently(keep).await
+        };
+        let is_new = match kept {
+            Ok(is_new) => is_new,
+            Err(error) if is_click => {
+                tracing::warn!(%error, "a click was not kept");
+                return Ok(Some(invoke_body(ClickAnswer::message(NOT_TAKEN))));
+            }
+            Err(error) => {
+                if let Err(error) = self.tell_of_failure(activity, &error).await {
+                    tracing::warn!(%error, activity_id = activity.id, "a lost message was not reported");
                 }
-                return self.invoked(&activity, &origin, tenant_id).await;
+                return Err(error);
             }
-            MESSAGE => {
-                let handled = self.posted(&activity, &origin, tenant_id).await;
-                self.tell_if_failed(&activity, handled).await?;
+        };
+        let answer = if is_new {
+            self.attempt(activity, &key, 1).await
+        } else {
+            tracing::info!(
+                activity_id = activity.id,
+                "activity ignored: it was received before"
+            );
+            None
+        };
+        if !is_click {
+            return Ok(None);
+        }
+        let answer = match answer {
+            Some(answer) => answer,
+            None => self.card_as_it_is(activity, &origin, &key).await,
+        };
+        Ok(Some(invoke_body(answer)))
+    }
+
+    /// Longer than an attempt may take, so that two pods do not handle an activity at the same time.
+    fn lease(&self) -> Duration {
+        self.sb.timing.activity * 5 / 4
+    }
+
+    /// Goes on with activities whose pod died or could not finish them, until the pod stops.
+    pub async fn handle_left_regularly(self: Arc<Self>) {
+        loop {
+            if let Err(error) = self.handle_left().await {
+                tracing::warn!(%error, "activities that were left behind were not read");
             }
-            "messageUpdate" => self.edited(&activity, &origin, tenant_id).await?,
-            kind => {
-                tracing::debug!(kind, "activity ignored");
-                self.remember_team(&activity, &origin, &tenant_id).await?;
+            if !self.sb.pause(jittered(self.sb.timing.sweep)).await {
+                return;
             }
         }
+    }
+
+    pub async fn handle_left(&self) -> Result<()> {
+        while !self.sb.stopping.is_cancelled() {
+            let Some(left) = self.sb.store.take_left_activity(self.lease()).await? else {
+                break;
+            };
+            let activity: Activity =
+                serde_json::from_str(&left.body).map_err(switchboard_core::Error::internal)?;
+            tracing::info!(
+                activity_id = activity.id,
+                attempt = left.attempts,
+                "going on with an activity"
+            );
+            self.attempt(&activity, &left.key, left.attempts).await;
+        }
+        Ok(())
+    }
+
+    /// Handles an activity this pod has. What fails for a passing reason is put back for another attempt. What fails for
+    /// good is over only when the person knows. Returns what a clicker sees.
+    async fn attempt(&self, activity: &Activity, key: &str, attempt: i32) -> Option<ClickAnswer> {
+        let handled = if attempt > ATTEMPTS {
+            // pods died of it, or the person could not be told
+            Err(Error::refused("it did not work after several attempts"))
+        } else {
+            tokio::time::timeout(self.sb.timing.activity, self.handle(activity, key))
+                .await
+                .unwrap_or_else(|_| Err(PlatformError::failed("it took too long").into()))
+        };
+        let over = match &handled {
+            // whoever clicked does not wait for the answer any more
+            Ok(Some(ClickAnswer::Message(text))) if attempt > 1 => {
+                self.tell(activity, format!("⚠️ {text}")).await
+            }
+            Ok(_) => Ok(()),
+            Err(error) => {
+                tracing::warn!(%error, activity_id = activity.id, attempt, "activity not handled");
+                if error.is_passing() && attempt < ATTEMPTS {
+                    Err(PlatformError::failed("another attempt follows").into())
+                } else {
+                    self.give_up(activity, key, error).await
+                }
+            }
+        };
+        let store = &self.sb.store;
+        let noted = match over {
+            Ok(()) => store.finish_activity(key).await,
+            Err(error) => {
+                tracing::info!(%error, activity_id = activity.id, "activity put back");
+                let pause = self.sb.timing.sweep * attempt.unsigned_abs();
+                store.put_back_activity(key, attempt, pause).await
+            }
+        };
+        if let Err(error) = noted {
+            // it is handled once more when its time with this pod is over
+            tracing::warn!(%error, activity_id = activity.id, "the state of an activity was not noted");
+        }
+        handled.ok().flatten()
+    }
+
+    /// The activity fails for good: a card takes a click again, and the person learns of it.
+    async fn give_up(&self, activity: &Activity, key: &str, error: &Error) -> Result<()> {
+        // the agent has it; only what comes afterwards failed
+        if self.sb.store.is_delivered(key).await? {
+            return Ok(());
+        }
+        if let Ok(click) = click_of(activity, &activity.origin(), key) {
+            self.sb.take_back_click(&click).await?;
+        }
+        self.tell_of_failure(activity, error).await
+    }
+
+    /// This needs nothing but Teams, since the database may be what does not work. News of a team have nobody who waits.
+    async fn tell_of_failure(&self, activity: &Activity, error: &Error) -> Result<()> {
+        let reason = error.reason();
+        let text = if is_click(activity) {
+            let by = person(activity).map_or_else(|| "someone".to_owned(), |by| by.name);
+            format!(
+                "⚠️ Switchboard had a problem with the click of {by}: {reason}. Please click again."
+            )
+        } else if activity.kind.as_deref() == Some(MESSAGE) || is_edit(activity, &activity.origin())
+        {
+            format!(
+                "⚠️ Switchboard had a problem with this message: {reason}. If nothing came of it, please send it again."
+            )
+        } else {
+            return Ok(());
+        };
+        self.tell(activity, text).await
+    }
+
+    async fn tell(&self, activity: &Activity, text: String) -> Result<()> {
+        match self.teams.answer(activity, &Outbound::text(text)).await {
+            // there is no place to tell it any more
+            Err(PlatformError::MessageGone | PlatformError::Rejected(_)) => Ok(()),
+            told => Ok(told?),
+        }
+    }
+
+    async fn card_as_it_is(&self, activity: &Activity, origin: &Origin, key: &str) -> ClickAnswer {
+        let shown = match click_of(activity, origin, key) {
+            Ok(click) => self.sb.card_as_it_is(&click).await,
+            Err(answer) => return answer,
+        };
+        shown.unwrap_or_else(|error| {
+            tracing::warn!(%error, activity_id = activity.id, "a clicked card was not read");
+            ClickAnswer::message("Switchboard has your click and passes it on as soon as it can.")
+        })
+    }
+
+    /// May be done again at any time.
+    async fn handle(&self, activity: &Activity, key: &str) -> Result<Option<ClickAnswer>> {
+        let origin = activity.origin();
+        if is_click(activity) {
+            // nothing is repeated here: Teams waits only briefly for the answer
+            self.remember_team(activity, &origin).await?;
+            let answer = match click_of(activity, &origin, key) {
+                Ok(click) => self.sb.click_card(&click).await?,
+                Err(answer) => answer,
+            };
+            return Ok(Some(answer));
+        }
+        self.sb
+            .persistently(async || {
+                self.remember_team(activity, &origin).await?;
+                match activity.kind.as_deref().unwrap_or_default() {
+                    MESSAGE => self.message(activity, &origin, key).await,
+                    MESSAGE_UPDATE => self.edited(activity, &origin, key).await,
+                    kind => self.team_changed(kind, activity, &origin).await,
+                }
+            })
+            .await?;
         Ok(None)
     }
 
-    /// A new message, handled once however often Teams delivers it.
-    async fn posted(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
-        self.sb
-            .persistently(|| self.remember_team(activity, origin, &tenant_id))
-            .await?;
-        let is_new = self
-            .sb
-            .persistently(|| self.is_new(activity, origin, MESSAGE))
-            .await?;
-        if !is_new {
-            return Ok(());
-        }
-        self.message(activity, origin, tenant_id).await
-    }
-
-    /// Whoever wrote a message that could not be handled learns of it. The answer needs nothing but Teams, since the
-    /// database may be what does not work.
-    async fn tell_if_failed(&self, activity: &Activity, handled: Result<()>) -> Result<()> {
-        if let Err(error) = &handled {
-            let text = format!(
-                "⚠️ Switchboard had a problem with this message: {}. If nothing came of it, please send it again.",
-                error.reason()
-            );
-            if let Err(error) = self.teams.answer(activity, &Outbound::text(text)).await {
-                tracing::warn!(%error, activity_id = activity.id, "a lost message was not reported");
-            }
-        }
-        handled
-    }
-
-    /// Whether this is the first time any pod handles the activity: Teams may deliver one twice.
-    async fn is_new(&self, activity: &Activity, origin: &Origin, kind: &str) -> Result<bool> {
-        let Some(id) = &activity.id else {
-            return Ok(true);
-        };
-        let key = format!("{}|{kind}|{id}", origin.conversation_id);
-        Ok(self
-            .sb
-            .store
-            .first_time(Once::Activity, &key, self.sb.now())
-            .await?)
-    }
-
     /// Keeps where the team is reached, so Switchboard can post into its channels on its own.
-    async fn remember_team(
-        &self,
-        activity: &Activity,
-        origin: &Origin,
-        tenant_id: &str,
-    ) -> Result<()> {
-        let (Some(team_id), Some(service_url), Some(bot_id)) = (
+    async fn remember_team(&self, activity: &Activity, origin: &Origin) -> Result<()> {
+        let (Some(tenant_id), Some(team_id), Some(service_url), Some(bot_id)) = (
+            &origin.tenant_id,
             &origin.team_id,
             &activity.service_url,
             &activity.recipient.id,
@@ -179,263 +377,122 @@ impl TeamsBot {
         };
         let team = Team {
             team_id: team_id.clone(),
-            tenant_id: tenant_id.to_owned(),
+            tenant_id: tenant_id.clone(),
             service_url: service_url.clone(),
             bot_id: bot_id.clone(),
             group_id: origin.group_id.clone(),
             name: origin.team_name.clone(),
         };
-        Ok(self.sb.store.remember_team(&team, self.sb.now()).await?)
+        self.sb.heard_from(&team).await
     }
 
-    /// An edited message. If Switchboard received the message before, the edit is ignored: sessions are not told
-    /// about edits. If it never did (Teams lost the message, or someone added the @mention afterwards), the edited
-    /// message is handled as the message itself, once. Whether it did is not known any more for old messages.
-    async fn edited(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
-        self.sb
-            .persistently(|| self.remember_team(activity, origin, &tenant_id))
-            .await?;
-        let is_edit = origin.event_type.as_deref() == Some("editMessage");
-        let Some(message_id) = activity.id.clone().filter(|_| is_edit) else {
+    /// Channels and teams come, go and change their names; so does the app in a team.
+    async fn team_changed(&self, kind: &str, activity: &Activity, origin: &Origin) -> Result<()> {
+        let Some(team_id) = &origin.team_id else {
+            return Ok(());
+        };
+        let is_removal = kind == "installationUpdate"
+            && activity
+                .action
+                .as_deref()
+                .is_some_and(|action| action.starts_with("remove"));
+        if is_removal || activity.removes_bot() {
+            return self.sb.left_team(team_id).await;
+        }
+        let event = origin.event_type.as_deref().unwrap_or_default();
+        let address = origin.channel_id.clone().map(|channel_id| ChannelRef {
+            team_id: team_id.clone(),
+            channel_id,
+        });
+        match (kind, event, address) {
+            ("conversationUpdate", "teamDeleted" | "teamHardDeleted", _) => {
+                self.sb.forget_team(team_id).await
+            }
+            ("conversationUpdate", "channelDeleted", Some(address)) => {
+                self.sb.channel_deleted(&address).await
+            }
+            ("conversationUpdate", "teamRenamed" | "teamRestored", _) => {
+                self.sb.look_at_team_quietly(team_id).await;
+                Ok(())
+            }
+            ("conversationUpdate", event, Some(address)) if event.starts_with("channel") => {
+                let name = origin.channel_name.as_deref();
+                self.sb.channel_changed(&address, name).await
+            }
+            _ => {
+                tracing::debug!(kind, event, "activity ignored");
+                Ok(())
+            }
+        }
+    }
+
+    /// An edited message Switchboard never received (Teams lost the message, or someone added the @mention afterwards):
+    /// it is handled as the message itself. An edit of a message that was received does not come here, since both have the
+    /// same key. Whether an old message was received is not known any more.
+    async fn edited(&self, activity: &Activity, origin: &Origin, key: &str) -> Result<()> {
+        if !is_edit(activity, origin) {
             tracing::debug!(event_type = origin.event_type, "message update ignored");
             return Ok(());
-        };
-        let sent_at = moment::of_message_id(&message_id);
+        }
+        let sent_at = activity.id.as_deref().and_then(limits::sent_at);
         if sent_at.is_some_and(|sent_at| sent_at + EDITS_COUNT_FOR < self.sb.now()) {
-            tracing::info!(message_id, "edit ignored: the message is old");
+            tracing::info!(
+                activity_id = activity.id,
+                "edit ignored: the message is old"
+            );
             return Ok(());
         }
-        let is_new = self
-            .sb
-            .persistently(|| self.is_new(activity, origin, MESSAGE))
-            .await?;
-        if !is_new {
-            tracing::info!(message_id, "edit ignored: the message was received before");
-            return Ok(());
-        }
-        tracing::info!(
-            message_id,
-            "edited message handled: the message was not received before"
-        );
-        let handled = self.message(activity, origin, tenant_id).await;
-        self.tell_if_failed(activity, handled).await
+        self.message(activity, origin, key).await
     }
 
-    async fn message(&self, activity: &Activity, origin: &Origin, tenant_id: String) -> Result<()> {
-        let mentioned = activity.mentions_bot();
-        let answer_mention = async |text: &str| {
-            if mentioned {
-                self.teams.answer(activity, &Outbound::text(text)).await?;
-            }
-            Ok(())
-        };
-        let Some(channel) = origin.channel() else {
-            return answer_mention(ONLY_IN_CHANNELS).await;
-        };
-        if let Some(command) = activity.command() {
-            let context = ChannelContext {
-                channel,
-                tenant_id: tenant_id.clone(),
-                team_name: origin.team_name.clone(),
-            };
-            let actor = actor(activity, tenant_id);
-            let answer = self.admin.command(command, &context, &actor).await?;
-            return Ok(self.teams.answer(activity, &answer).await?);
-        }
-        let binding = self
-            .sb
-            .persistently(async || Ok(self.sb.store.binding(&channel).await?))
-            .await?;
-        let Some(binding) = binding else {
-            return answer_mention(NOT_SET_UP).await;
-        };
-        let (Some(aad_object_id), Some(message_id)) =
-            (activity.from.aad_object_id.clone(), activity.id.clone())
-        else {
+    async fn message(&self, activity: &Activity, origin: &Origin, key: &str) -> Result<()> {
+        let Some(address) = origin.channel() else {
+            self.answer_mention(activity, ONLY_IN_CHANNELS).await;
             return Ok(());
         };
-        self.sb
-            .deliver_from_person(PersonMessage {
-                binding,
-                root_id: origin.root_id.clone().unwrap_or_else(|| message_id.clone()),
+        let name = origin.channel_name.as_deref();
+        if let Some(Command::Status | Command::Help) = activity.command() {
+            let status = self.sb.status(&address, name).await?;
+            self.answer_mention(activity, &status).await;
+            return Ok(());
+        }
+        let (Some(from), Some(message_id)) = (person(activity), activity.id.clone()) else {
+            return Ok(());
+        };
+        let root_id = origin.root_id.clone().unwrap_or_else(|| message_id.clone());
+        let channel = self.sb.channel_of(&address, name).await?;
+        let delivered = self
+            .sb
+            .deliver(PersonMessage {
+                thread: ThreadKey::new(&channel.id, root_id),
+                channel,
                 message_id,
-                from: Person {
-                    name: activity.from.name.clone(),
-                    aad_object_id,
-                },
+                from,
                 at: activity.sent_at().unwrap_or_else(|| self.sb.now()),
                 text: activity.message_text(),
-                attachments: self.attachments(&activity.attachments).await,
+                attachments: self.attachments(activity).await,
+                activity: key.to_owned(),
             })
-            .await
-    }
-
-    /// Images Teams attached (inline pictures); files and other types are passed on as "not supported".
-    async fn attachments(&self, attachments: &[Attachment]) -> Vec<IncomingAttachment> {
-        let mut incoming = Vec::new();
-        for attachment in attachments {
-            let declared = attachment.content_type.as_deref().unwrap_or_default();
-            if declared.starts_with("text/html") || declared == ADAPTIVE_CARD {
-                continue;
-            }
-            let name = attachment
-                .name
-                .clone()
-                .unwrap_or_else(|| "attachment".to_owned());
-            let url = attachment
-                .content_url
-                .as_ref()
-                .filter(|_| declared.starts_with("image/"));
-            incoming.push(match url {
-                Some(url) => self.image(name, declared, url).await,
-                None => IncomingAttachment {
-                    name,
-                    media_type: match declared {
-                        "reference" => "file".to_owned(),
-                        "" => "unknown".to_owned(),
-                        declared => declared.to_owned(),
-                    },
-                    content: Err("type not supported"),
-                },
-            });
+            .await?;
+        if delivered == Delivered::ToNobody {
+            self.answer_mention(activity, &self.sb.nobody_assigned())
+                .await;
         }
-        incoming
+        Ok(())
     }
 
-    async fn image(&self, name: String, declared: &str, url: &str) -> IncomingAttachment {
+    /// Whoever mentions Switchboard gets an answer. One that fails is not repeated, because it may have been posted.
+    async fn answer_mention(&self, activity: &Activity, text: &str) {
+        if !activity.mentions_bot() {
+            return;
+        }
+        if let Err(error) = self.teams.answer(activity, &Outbound::text(text)).await {
+            tracing::warn!(%error, activity_id = activity.id, "a mention was not answered");
+        }
+    }
+
+    async fn attachments(&self, activity: &Activity) -> Vec<IncomingAttachment> {
         let max_bytes = self.sb.config.attachment_max_bytes;
-        // `image/*` is what Teams declares for pasted pictures
-        let declared = if declared == "image/*" {
-            "image/png"
-        } else {
-            declared
-        };
-        let (media_type, content) = match self.teams.connector().download(url, max_bytes).await {
-            Ok(fetched) => (
-                fetched.media_type.filter(|kind| kind.starts_with("image/")),
-                Ok(fetched.data),
-            ),
-            Err(PlatformError::TooLarge) => (None, Err("too large")),
-            Err(error) => {
-                tracing::warn!(%error, "attachment not downloaded");
-                (None, Err("could not be fetched"))
-            }
-        };
-        IncomingAttachment {
-            name,
-            media_type: media_type.unwrap_or_else(|| declared.to_owned()),
-            content,
-        }
-    }
-
-    async fn invoked(
-        &self,
-        activity: &Activity,
-        origin: &Origin,
-        tenant_id: String,
-    ) -> Result<Option<Value>> {
-        if activity.name.as_deref() != Some("adaptiveCard/action") {
-            return Ok(None);
-        }
-        let answer = self.clicked(activity, origin, tenant_id).await?;
-        Ok(Some(invoke_body(answer)))
-    }
-
-    async fn clicked(
-        &self,
-        activity: &Activity,
-        origin: &Origin,
-        tenant_id: String,
-    ) -> Result<ClickAnswer> {
-        let parsed = CardAction::deserialize(&activity.value)
-            .ok()
-            .filter(|value| value.action.verb.chars().count() <= MAX_VERB_CHARS);
-        let Some(CardAction { action, trigger }) = parsed else {
-            return Ok(ClickAnswer::message("Unknown action."));
-        };
-        if trigger.as_deref() == Some("automatic") {
-            return Ok(ClickAnswer::message("Only a click counts."));
-        }
-        let Some(channel) = origin.channel() else {
-            return Ok(ClickAnswer::message(ONLY_IN_CHANNELS));
-        };
-        let Some(aad_object_id) = activity.from.aad_object_id.clone() else {
-            return Ok(ClickAnswer::message("Your identity could not be verified."));
-        };
-        let Action { verb, data } = action;
-        if let Some(settings_of) = data.get(SETTINGS_DATA_KEY) {
-            if settings_of.as_str() != Some(&channel.channel_id) {
-                return Ok(ClickAnswer::message(
-                    "This card belongs to another channel.",
-                ));
-            }
-            let context = ChannelContext {
-                channel,
-                tenant_id: tenant_id.clone(),
-                team_name: origin.team_name.clone(),
-            };
-            let actor = actor(activity, tenant_id);
-            return self.settings_clicked(&context, &actor, &verb, data).await;
-        }
-        let confirmation = card_id(&data, CONFIRMATION_DATA_KEY);
-        let is_confirmation = confirmation.is_some();
-        let Some(card_id) = confirmation.or_else(|| card_id(&data, CARD_DATA_KEY)) else {
-            return Ok(ClickAnswer::message(format!(
-                "Unknown card ({}).",
-                clip(&verb, 60)
-            )));
-        };
-        let click = CardClick {
-            card_id,
-            verb,
-            data,
-            by: Person {
-                name: activity.from.name.clone(),
-                aad_object_id,
-            },
-            channel,
-            root_id: origin.root_id.clone(),
-        };
-        if is_confirmation {
-            return self.sb.click_confirmation(click).await;
-        }
-        self.sb.click_card(click).await
-    }
-
-    async fn settings_clicked(
-        &self,
-        context: &ChannelContext,
-        actor: &Actor,
-        verb: &str,
-        data: Map<String, Value>,
-    ) -> Result<ClickAnswer> {
-        match verb {
-            VERB_SAVE => {
-                let Some(input) = SettingsInput::read(data) else {
-                    return Ok(ClickAnswer::message("Unknown action."));
-                };
-                self.admin.save(context, actor, input).await
-            }
-            VERB_DISCONNECT if !self.admin.is_admin(actor) => Ok(ClickAnswer::message(ONLY_ADMINS)),
-            VERB_DISCONNECT => {
-                if let Some(binding) = self.sb.store.binding(&context.channel).await? {
-                    self.admin.disconnect(&binding, actor).await?;
-                }
-                let card = self
-                    .admin
-                    .settings(context, Some("🔌 Disconnected."), &[])
-                    .await?;
-                Ok(ClickAnswer::Card(card))
-            }
-            _ => Ok(ClickAnswer::message("Unknown action.")),
-        }
-    }
-}
-
-fn actor(activity: &Activity, tenant_id: String) -> Actor {
-    Actor {
-        tenant_id,
-        aad_object_id: activity.from.aad_object_id.clone(),
-        name: activity.from.name.clone(),
+        incoming::read(self.teams.connector(), &activity.attachments, max_bytes).await
     }
 }

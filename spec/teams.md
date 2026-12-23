@@ -1,176 +1,221 @@
 # Switchboard in Microsoft Teams
 
-How channels, threads, cards and jobs behave. [README.md](../README.md) covers setup and configuration.
+How channels, threads and cards behave. [README.md](../README.md) covers setup and configuration.
 
 | Term | Meaning |
 |---|---|
-| **Admin** | Someone listed in `SWITCHBOARD_ADMINS` (tenant ID and Entra object ID). Only admins change bindings and jobs. This is separate from the web app's roles and from the rights in workspaces. |
-| **Binding** | The link between one Teams channel and its **conversation deployment**. A channel has at most one. |
-| **Conversation** | A thread in a bound channel. Its `conversation_id` is the ID of the thread's opening post. Every thread is one, whether Switchboard has seen it or not; Switchboard augments it with an entry the first time it matters (owning session, description, briefing). |
-| **Owning session** | The one session attached to a conversation. A session owns at most one conversation. |
-| **Job** | A schedule on a binding with its own **job deployment**. Each run starts a session without a conversation. |
-| **Card** | An Adaptive Card a session shows in its conversation. |
+| **Channel** | A channel of a team that has the app. Switchboard learns of it by itself; an admin assigns it to at most one agent in the web app. |
+| **Thread** | A post in a channel with its replies. Teams is the truth for what was said; Switchboard keeps no copy of messages. |
+| **Registration** | An agent is registered for a thread. It is told what people write there, and only it writes there. |
+| **Crew** | A lead agent with its subagents. When one of them has a channel, all of them have the tools and may read all of its threads. |
+| **Card** | An Adaptive Card an agent posts in a thread. |
+| **Admin** | Someone listed in `SWITCHBOARD_ADMINS`: whom warnings in channels mention. The variable gives no rights; who assigns channels is decided by the roles of the web app. |
 
-Teams is the source of truth for threads: Switchboard reads them through Microsoft Graph when it needs them.
+Everyone who can post in a channel can talk to its agent and click its cards. The membership in Teams is the access
+control, also for guests; Switchboard only ignores people of other tenants (`SWITCHBOARD_TENANTS`), messages without an
+Entra ID, and bots. Restrict access by choosing the channel.
+
+## Channels
+
+**How they come.** When the app is added to a team, or the first activity of a team arrives, Switchboard reads the
+team's list of channels. It reads it again when a channel or the team is created, renamed or restored, and every
+15 minutes. A private or shared channel is not in this list; Switchboard learns of it when someone mentions the bot
+there.
+
+**How they go.** A channel that was deleted, or that the team's list does not have any more, is removed. When the app is
+removed from a team, its channels stay for seven days with a note, because updating an app can look the same; if the app
+comes back in that time, nothing is lost. When the team is deleted, its channels go at once. The agent of a removed
+channel is told.
+
+**Problems** show at the channel in the web app and in `status`, the most important one only:
+
+1. The app was removed from the team.
+2. The channel is not in the team's list, because it is private or shared. Teams does not reliably give apps the
+   messages there that do not mention them (Microsoft message center item MC1197145).
+3. Switchboard may not read the channel ([Read access](#read-access)).
+
+**Assignment** happens only in the web app, by admins. When a channel goes to an agent of another crew, or to nobody, the
+registrations for its threads end. Within a crew they stay. The agent that had it and the
+agent that gets it both receive a message; the new one learns in how many threads people wait. A channel carries no other
+setup: how an agent treats its channel stands in its prompt.
+
+## Messages of people
+
+Every message in a channel with an agent counts, posts and replies alike; mentioning Switchboard is not needed.
+
+**Who gets it:**
+
+1. The agent that is registered for the thread.
+2. Otherwise the agent the channel is assigned to.
+3. In a channel without an agent nobody. A mention of the bot gets a short answer that says so. The thread is marked as
+   waiting all the same, so an agent that gets the channel later finds it.
+
+A registration counts only while the channel is assigned to an agent of the same crew.
+
+**How it arrives.** The agent gets the text as Markdown below one header line:
+
+```
+[teams] channel="Example › ops" channel_id="chan_…" thread="Import fails" thread_id="chan_…/1766480000000" registered="you" from="Jane Doe" person="00000000-0000-0000-0000-000000000000" message_id="1766480000000" at="2026-01-02T08:00:00.000Z" url="https://teams.microsoft.com/l/message/…"
+```
+
+| Field | Meaning |
+|---|---|
+| `thread` | The title agents gave the thread, else its subject or first words |
+| `registered` | `you`, or `nobody`: then the agent got the message because it has the channel, or because the clicked card is its own |
+| `person` | The Entra object ID, verified by Microsoft |
+| `not_passed_on` | Names of attachments the agent does not get, with the reason |
+| `card` | The ID of the clicked card |
+| `event` | News of Switchboard about a channel instead of a person's message: `channel-assigned`, `channel-withdrawn` or `channel-removed` |
+| `by` | Who assigned the channel or took it away, with such news |
+
+Only Switchboard writes such lines. All values are quoted, and human text that looks like a header arrives as
+`[user-typed …]`.
+
+**Once, on any pod.** Teams may deliver an activity twice and to different pods; the first one handles it. Switchboard
+keeps every activity from its arrival until it is handled, and empties it then. This is no copy of the messages: what
+stays for eight days is the ID, which tells that the activity was there. When a pod dies or a passing error stops it (the
+database does not answer), any pod goes on with it later, five attempts in all. The agent gets the message once all the
+same, because it carries the activity's ID. If nothing helps, or the activity cannot even be kept, the message gets an
+answer that asks to send it again. Only answers of Switchboard itself, such as the one to `status` or the note about
+attachments, may appear twice or not at all after an error.
+
+**Edits and deletions.** An edit of a message Switchboard never received is handled like the message itself, once. That
+covers messages Teams did not deliver, and a mention that was added afterwards. Other edits, edits of messages older than
+seven days, and deletions are not passed on; whoever reads the thread sees it as it is.
+
+**Attachments.** Pictures in a message (JPEG, PNG, GIF, WebP) become files of the message; they are scaled down when they
+exceed what models take. Files lie in the team's SharePoint, which Switchboard cannot open: they are only named, for the
+agent and once in the thread. So are pictures above `ATTACHMENT_MAX_MB`.
+
+**Elsewhere.** In personal and group chats Switchboard only says that it works in channels.
 
 ## Commands
 
-Commands are messages that @mention Switchboard and consist only of the command word. They work in bound and unbound channels and never reach an agent.
+A message that mentions Switchboard and consists only of the word `status` or `help` is a command. It never reaches an
+agent. The answer says who has the channel, whether that agent works, is ready or cannot go on and why, what is wrong
+with the channel, and links to the web app. It checks the read access on the spot. Everyone may ask.
 
-| Command | Who | Effect |
+## Threads and registrations
+
+- **The first one wins.** One conditional write decides, whichever pods the agents run on. Everybody else is told who is
+  registered.
+- **Writing registers.** An agent that replies or posts a card in a thread nobody is registered for is registered by
+  that. What Switchboard or Teams refuses, a card or a file for example, registers nobody. When Teams does not say
+  whether it took a message, the agent is registered and told so. An agent that opens a thread is registered for it,
+  unless another one was faster: then it learns that it opened the thread, but may not write there.
+- **It lasts** until the agent releases the thread, the agent is deleted, or the channel goes to another crew or to
+  nobody. It never ends because nothing happens.
+- **Waiting.** A thread waits for an answer from a person's message or click until an agent posts something that is not
+  marked as an interim message, or notes that no answer is needed. That settles what people wrote before; what comes
+  while the agent writes still waits.
+- **Descriptions.** Agents give threads a title, a summary and tags. Only agents see them, and only the registered agent
+  changes those of a thread that has one.
+- **The list of threads** comes from Teams: Switchboard keeps an index and brings it up to date when an agent lists
+  threads. One look reads at most 200 threads per channel, news first, then older ones; Switchboard remembers where to go
+  on, and the list says when older threads are still missing. A thread that was deleted in Teams disappears from it.
+
+## Tools
+
+Every agent of a crew has these tools as long as one of them has a channel. They reach the channels of the crew and
+nothing else. What an agent writes in its own turn never appears in Teams; only these tools write there.
+
+| Tool | Input | Effect |
 |---|---|---|
-| `settings` | admin | Posts the settings card |
-| `status` | everyone | Binding, conversation and job deployment (name, ID, agent version used, hint when the agent has a newer version), the job (schedule, on/off, last run with its result or the start of a running one, next run), the number of conversations with an owning session, read access (see [Read access](#read-access)) and known channel limitations |
-| `pause` / `resume` | admin | Turns the job off or on |
-| `run` | admin | Starts a job run now (under the one-at-a-time rule) |
-| `disconnect` | admin | Removes the binding |
+| `teams_reply` | `thread_id`, `text`, `mentions`, `files`, `more_follows` | Posts in a thread. `more_follows` marks an interim message: the thread keeps waiting. |
+| `teams_open_thread` | `channel_id`, `text`, `mentions`, `files`, `title`, `summary`, `tags` | Starts a thread and registers the agent |
+| `teams_register` | `thread_id` | Registers the agent and answers with the latest messages |
+| `teams_release` | `thread_id` | Ends the registration and says who is told from now on |
+| `teams_list_threads` | `channel_id`, `waiting`, `registered` (`me`, `anyone`, `nobody` or an agent's ID), `tags`, `text`, `page` | Threads by latest activity, 20 per page |
+| `teams_read_thread` | `thread_id`, `before`, `with_images` | 30 messages, oldest first; `before` reads the ones before a message, `with_images` puts the latest 10 pictures of the page into the sandbox |
+| `teams_describe_thread` | `thread_id`, `title`, `summary`, `tags`, `no_answer_needed` | Notes for the crew |
+| `teams_react` | `thread_id`, `message_id`, `reaction`, `remove` | Adds a reaction to a message or takes the bot's away. It is no answer and registers nobody; where an agent is registered, only that one reacts. |
+| `teams_post_card` | `thread_id`, `card` | Posts a card and returns its ID |
+| `teams_update_card` | `card_id`, `card` | Replaces a card in place and opens it for clicks again |
+| `teams_notify_admins` | `channel_id`, `text` | Opens a thread that mentions the admins of the channel's tenant; once per channel and day (UTC) |
 
-When someone who is not an admin tries an admin action, Switchboard answers "Only Switchboard admins can change this." and changes nothing.
+`channel_id` can be left out when the crew has one channel. Results say what happened, for example that the agent is
+registered now, or that only a part of a long text was posted.
 
-**The settings card** has the conversation deployment, and for the job: its deployment, on/off, a cron expression and the time zone (default `DEFAULT_TIMEZONE`). The dropdowns offer the deployments of all workspaces that are not archived, with their ID, the agent version they use and a hint when the agent has a newer version. **Save** checks both deployments and stores the binding and job; **Disconnect** removes the binding.
+**Text** is Markdown, at most 100,000 characters. A long text becomes several messages. Mentions (at most 20) go to the
+end of the last one.
 
-Checks on Save, each with a clear message:
-
-- each deployment exists and is not archived, and neither is its agent;
-- the job deployment has a first message;
-- neither agent has a tool whose name clashes with Switchboard's tools;
-- the cron expression has five fields and the time zone exists.
-
-The two deployments may use different agents. If both should share memory (for example an incident registry), both must include the same memory store; that is the admin's responsibility.
-
-## Conversations
-
-- **Every thread is a conversation.** A root post in a bound channel that is not a command starts a session; no @mention is needed. Switchboard creates a session from the conversation deployment and sends the post as its first message.
-- **Commands never start a session**, wherever they are posted. A thread that contains only commands has no session; its first message that is not a command makes it a conversation like any other, with the thread so far as history.
-- **Replies** go to the thread's owning session at once, also while it works. A message starts a turn when the session is idle; while a turn runs, it waits for the turn's end. Every final answer is posted when the session goes idle.
-- **While a tool waits for a confirmation**, messages are accepted and wait behind it; the thread gets a hint that says so.
-- **While the session works**, the thread shows one "⏳ Working…" message, which the final answer replaces. `send_update` posts appear at once; the "working" message moves below them.
-- **Final answers** (the last `agent.message` of a turn that ends with `end_turn`) are posted into the thread, split into Teams-sized messages. An empty final text posts nothing.
-- **When Teams cannot be reached,** posts wait: Switchboard tries again with pauses that grow from 15 seconds to 5 minutes, for up to 6 hours, also after a restart. Other threads are not affected. What Teams rejects for good, or still does not take after that time, is given up: it is logged as an error, and the thread gets a note that names the session. A thread deleted in Teams gets no note.
-- **When the session ends** (terminated, deleted, budget reached, unrecoverable error), its cards close for good and the thread gets a notice: "The next message starts a new session." The next message starts a continuation (below). A thread deleted in Teams gets no notice, so it stays deleted. When a pod dies just before it creates a session, another pod notices within about a minute that the session does not exist and treats it as deleted: the thread gets the notice, and a job run counts as failed.
-- **Messages deleted in Teams:** if someone deletes the "working…" message, the answer is posted as a new message; `update_card` on a deleted card reports that.
-- **No special threads:** threads from before the binding, very old threads, threads Switchboard posted itself and threads whose entry was deleted after the retention period are all handled the same way; the history always comes from Teams.
-- **When a message cannot be passed on** because of a passing error (the database does not answer), Switchboard repeats the failed step for about half a minute. If that does not help, the message gets an answer that says so and asks to send it again.
-- **Edits:** an edit of a message Switchboard never received is handled like the message itself, once. That covers a message Teams did not deliver, and adding the @mention afterwards to get the agent's attention. Edits of messages Switchboard received, and of messages older than 7 days, are not passed on; later histories show the edited text.
-- **Ignored:** messages from Switchboard itself and deletions (later histories show threads as they are).
-- **Unbound channels, personal and group chats:** only commands are handled; an @mention gets a short note that Switchboard is not set up there.
-
-Everyone who can post in a bound channel can talk to the agent, click its cards and run `status`. Teams channel membership is the access control; Switchboard adds no filter of its own, also not for guests. Restrict access by choosing the channel.
-
-**Private and shared channels:** Switchboard does not restrict channel types, but Microsoft's delivery of all channel messages to apps (without @mention) is not reliably available for private and shared channels yet (see Microsoft message center item MC1197145). A channel that is not in the team's list of standard channels gets a warning on the settings card and in `status`; mention Switchboard there to be sure messages arrive.
-
-## Sessions from deployments
-
-Every session starts from a deployment: agent (in the version the deployment pins, or the latest), environment, vaults, memory stores, files and budget. For a session of a channel, Switchboard adds:
-
-1. **System prompt:** the agent's own, then a `# Switchboard` heading and the [appendix](../prompt/switchboard-appendix.md) that explains channels, headers and tools. Agents' prompts can add to it but should not contradict it.
-2. **Tools:** the channel tools below. A name clash refuses the session (and the binding).
-3. **Title:** `<channel> · conversation · <time of the thread's opening post>` (continuations add ` · #2`, ` · #3`, …) or `<channel> · job · <run start>`, in `DEFAULT_TIMEZONE`.
-4. **First message:** for a conversation the deployment's text, then Switchboard's part with its header line and the images; for a job the deployment's first message unchanged.
-
-If creating a conversation session fails, the thread gets a short note with the reason and the next message tries again. Sessions started in the web app or over the API have no thread and no channel tools. A session from Teams belongs to the workspace of its deployment; in the web app, those who may read everything there see it, and those who may continue everything can write to it.
-
-## Message formats
-
-Every part of a message Switchboard writes starts with exactly one header line, and only Switchboard can produce them: a line of human text (or a name) that would start with `[teams]` or `[switchboard:` arrives as `[user-typed …]`. Header values are `key=value`; display names are quoted, quotes inside them escaped.
-
-| Situation | Header line | Body |
-|---|---|---|
-| Human message | `[teams] from="<name>" aad=<entra object id> at=<ISO time>` | The text; images follow as image blocks; `[attachment not supported] name=… type=…` lines for others |
-| Message from another session | `[switchboard:session-message] from_session=<id> from_kind=<conversation or job> from_conversation=<id or none> at=<ISO time>` | The message (it also shows in the thread as a note) |
-| First message in a thread opened by `start_new_conversation` | `[switchboard:conversation-start] from_session=<id> posted_at=<ISO time>` | The thread read from Teams (the opening post with the briefing), then the new message with its own header |
-| First session of a thread that already has content, or a later session | `[switchboard:continuation] previous_session=<id or none> reason=<reason or first_session> at=<ISO time>` | The thread read from Teams, then the new message with its own header |
-| Job run | none | The job deployment's first message as written |
-| Job failure, session moved to a thread | `[switchboard:job-failed] reason=<reason> at=<ISO time>` | "You are now in a conversation in the channel; your final answer will be posted there." |
-| Card click | `[switchboard:card] card=<id> verb=<verb> by="<name>" aad=<entra object id> at=<ISO time>` | The click's `action.data` with the input values, as JSON |
-
-In a conversation's first message the conversation deployment's text comes first, then Switchboard's part.
-
-## Tools for agents
-
-Switchboard adds these tools to every session of a channel; agent definitions stay free of them. They act in the calling session's own channel only. Calls are carried out at most once, also across pods: the call is recorded before it runs, its result is stored and sent once.
-
-| Tool | Input | Sessions | Effect | Result |
-|---|---|---|---|---|
-| `send_update` | `text` | all | Posts `text` in the session's own thread now | `message_id` |
-| `show_card` | `card` | all | Shows an Adaptive Card in the session's thread | `card_id` |
-| `update_card` | `card_id`, `card` | all | Replaces one of the session's cards and unlocks it | `ok` |
-| `describe_conversation` | `title`, `summary`, `tags` (each optional; `tags` replaces the list) | all | Sets the description of the session's **own** conversation | the description |
-| `list_conversations` | `active_only`, `activity_since` (ISO time), `tags` (all must match), `cursor` (all optional) | all | The channel's threads, latest activity first, read from Teams and joined with Switchboard's entries | per thread: `conversation_id`, `url`, `title`, `summary`, `tags`, `opening_post` (≤ 500 characters), `created`, `last_activity`, `replies`, `has_active_session`, `own`; and a `cursor` for the next page |
-| `read_conversation` | `conversation_id`, `cursor` (optional) | all | The thread read from Teams (as in continuations), newest first, 30 entries per page | `entries` and a `cursor` |
-| `send_to_conversation` | `conversation_id`, `message` | all | Posts the message as a visible note "🔁 From <sender>: …" in the target thread and delivers it to the thread's owning session, or starts one there (a continuation). Fire and forget: nothing comes back | `conversation_id`, `url` of the note, `delivered` (`false`: the note is posted, but the thread's session could not be reached; the thread says so) |
-| `start_new_conversation` | `message`, `briefing`, `title`, `summary`, `tags` (all but `message` optional) | all | Posts `message` as a new thread in the session's channel and stores the briefing (never shown in Teams) and the description. No session starts yet: the first message in the thread creates one from the conversation deployment. | `conversation_id`, `url` |
-| `convert_to_conversation` | `message`, `title`, `summary`, `tags` (all but `message` optional) | job sessions | Posts `message` as a new thread and makes the calling session its owner (background → foreground). | `conversation_id`, `url` |
-| `wait` | `minutes` (at most 5), `conversation_id` (optional) | all | Pauses the session (below) | `reason` (`timeout`, `conversation_message` with the message in brief, `own_message` with a hint to end the turn) |
-| `notify_admins` | `message` (at most 2000 characters) | all | Posts "📣 Message for the Switchboard admins" with the message as a new thread in the session's channel and @mentions the admins of the channel's tenant (`SWITCHBOARD_ADMINS`, with their `label`). At most once per channel and day (UTC), claimed across pods by inserting the day's entry; a later call that day posts nothing | `posted`, `conversation_id`, `url` (of the day's message), `admins_notified` or `reason` |
-
-Calls that do not fit return a clear error, for example "send_update: this session has no conversation yet; use convert_to_conversation or start_new_conversation", "update_card: card is closed" or "send_to_conversation: '…' is not a conversation of your channel". A job session gets `send_update`, `show_card` and `update_card` too, because it can become a conversation.
-
-## Conversations across the channel
-
-- **The channel is the boundary.** Every session may list and read every thread of its channel, including what people wrote in other threads (the audience, the channel's members, is the same), and send into any of them except its own. Threads of other channels and unknown IDs are rejected.
-- **Listing** follows Teams: Graph lists a channel's threads by latest activity, including replies, and has no sorting or filtering of its own. `active_only` and `tags` filter with Switchboard's entries; `activity_since` stops once threads are older. A thread's title is its description's title, else the post's subject, else the first line of its opening post.
-- **Descriptions** are the agents' own: title, summary and tags (for example incident or ticket IDs); a deployment's prompt can define conventions.
-- **Session messages** are visible in the target thread as a note from the sender (its conversation's title, or "a job of this channel") and reach the thread's session with the `[switchboard:session-message]` header; a thread without an active session gets one (a continuation, whose history ends before the note). A delivered message counts as activity. Nothing comes back to the sender; there is no technical loop protection, the system prompt appendix tells agents not to bounce messages.
-- **Waiting:** `wait(minutes)` returns after at most 5 minutes; with `conversation_id` it returns as soon as a new message appears in that conversation: people's posts (delivered to the bot) and Switchboard's own posts. A session only receives a message for itself (a reply in its thread, a card click, a session message) after its turn has ended, so a wait never pauses over one: it ends at once with `own_message` when such a message arrives or is queued already, and the agent ends its turn to receive it. A waiting session holds no lease: the wait is a stored tool call with its deadline and the conversation it watches; every pod's timer answers due waits, the pod that sees a message answers the waits on it, and a conditional write makes sure each wait is answered once.
+**Files** come from the sandbox, at most five per message and `ATTACHMENT_MAX_MB` each. Pictures show in the message; a
+large one is scaled down and linked as well. Teams does not let bots post other files in channels, so they appear as
+links to a page of the web app. It asks for the sign-in and then offers the file for download. Everyone with a role in
+Switchboard who has the link gets the file, whatever their rights in the workspaces; without a role nobody does. The
+token in the link cannot be guessed, and Switchboard keeps only its hash. The link ends after 90 days or when the
+channel is removed.
 
 ## Cards
 
-How agents use cards:
+Agents design their cards freely. Buttons have to be `Action.Execute`, because only these change the card in place;
+`Action.Submit` is refused. A card has version 1.0 to 1.5 and at most 25 kB. Switchboard adds two things to it and changes
+nothing else:
 
-- **Show** a card with `show_card`. Buttons must be `Action.Execute` (`Action.Submit` is rejected, because only `Action.Execute` allows the in-place update); `Action.OpenUrl`, `Action.ShowCard` and `Action.ToggleVisibility` pass through. The card must be an Adaptive Card of version 1.0 to 1.5 and fit the Teams size limit. Switchboard adds `switchboard_card: <card id>` to the `data` of every `Action.Execute` and changes nothing else.
-- **A click** locks the card at once (a conditional write, so a double click counts once): Teams immediately shows the card without its buttons and with "⏳ <name> chose "<button>" – waiting for the agent". The session receives one `[switchboard:card]` message with the verb, the data and input values, and the verified clicker.
-- **Always call `update_card`** after a click: it replaces the card and unlocks it (with new buttons, or none, for example to show a decision). There is no timeout.
-- **The `by` and `aad` values** of a card message come from the verified Teams activity and can be relied on, for example for approvals. Values inside the card's `data` are not verified.
-- **Closing:** when the session ends, its cards close for good ("Closed – the session ended"). Cards belong to the session that showed them; `update_card` on another session's card is rejected.
+- **Always:** `switchboard_card` in the data of every `Action.Execute`. It names the card, the version of its content and
+  the button. The agent does not get it back.
+- **While the card is answered:** `isEnabled: false` at every `Action.Execute`, and a line at the end: "✅ Jane Doe chose
+  "Yes"". Adaptive Cards can disable buttons since 1.5, so a card with a lower version is shown as 1.5 then.
 
-**Tool confirmations:** when an agent's tool is set to "always ask", Switchboard posts a confirmation card with the tool and a summary of its input; the first click decides. A decision made in the web app shows on the card. A decision that did not reach the session (the pod died after the click) is sent again by the sweep; the session takes it once. When the turn ends without a decision (it was stopped in the web app, or a job ran too long), the card closes ("Closed – no decision is needed any more"). A job session that needs a confirmation is moved into a new thread first.
+How clicks work:
 
-## Jobs
+- **The first click counts.** It locks the card with a conditional write, and everyone sees it answered. A Teams client may
+  let people click all the same: such a click changes nothing and shows the card as it is.
+- **It has to be made on the card as it is now.** Every update gives the content a new version. A click on an older one
+  shows the current card and changes nothing.
+- **It has to come from the card's own thread.** Who clicked is what Microsoft verified, never what the card's data says.
+  Data in a card is not verified.
+- **It reaches one agent:** the one registered for the thread, else the one whose card it is, else the one the channel is
+  assigned to. The message carries the card's ID and, as its data, the button's data, the values of the fields and the
+  `verb`.
+- **When it cannot be delivered at once,** the card stays answered and Switchboard tries again, like with a message. When
+  it gives up, the card opens again, and a message in the thread asks the clicker to try again.
+- **Updating the card** opens it again, with new buttons or none. While a click is on its way to the agent, an update is
+  refused. When Teams does not take the update, the card counts as it was before.
 
-- At most one job per binding (the data model allows more later).
-- Every pod runs the timer; each cron tick (in the job's time zone) is claimed by inserting its run entry, so exactly one pod starts it. Ticks missed while no pod ran are not caught up.
-- One run per job is active at a time: a tick during an active run is recorded as `skipped`. A run is active until its session ends its turn idle with `end_turn`, or ends.
-- A successful run stores its final message (up to 2 KB) and its session is archived at once.
-- **What limits a run:** the job deployment's budget limits cost and work. `JOB_MAX_RUNTIME_HOURS` (default 24, for the whole installation) only frees a job whose run got stuck on a technical level: a run that exceeds it is interrupted and fails with the reason `stuck`, and the job's next tick can start again. `status` shows when a running run started.
-- **Failure** (error, budget reached, terminated, refusal, stuck): Switchboard opens a thread with a failure note (start time, reason, session ID). A session that can still take messages becomes its owner and receives `[switchboard:job-failed]`; otherwise the next reply starts a continuation. If no session could be created at all, the note is a thread of its own in the channel. When the thread cannot be posted, the failure stays noted with the run and one pod at a time tries again, for up to 6 hours.
-- The last 200 runs per job are kept; `status` shows the latest.
+Approvals of tool calls are not cards: people decide on them in the web app.
 
-## Continuations: history from Teams
+## What people see of the work
 
-When a thread's session has ended, or a thread that already has content gets its first session, the next message starts a new session from the binding's current conversation deployment. Its first message carries the thread as people see it in Teams, read through Microsoft Graph (root post and replies, at most the latest 500 messages), up to the message being delivered, which follows with its own header. Switchboard annotates what only it knows:
+Nothing by itself: Switchboard posts no sign that an agent works, so that Teams notifies people of what an agent has to
+say and of nothing else. An agent can show that it has read a message, or works on it, with a reaction to the message;
+whether and when it does stands in its prompt. Reactions have the names of
+[Microsoft's reference](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/teams-reactions-reference).
+Teams takes two a second from a bot.
 
-- which session posted Switchboard's messages, and what kind they are (answer, update, card, note, session message);
-- cards as Teams shows them, with card ID, state (open, locked, closed) and the last click (verb, by, when, data);
-- briefings of threads opened with `start_new_conversation` (never shown in Teams);
-- session starts and ends ("session … ended: budget_reached").
+**When the agent cannot go on** (its budget is used up, the model fails, …), Switchboard posts the reason in every
+thread where people wait for it: once per reason and message.
 
-The history goes inline up to `HISTORY_INLINE_LIMIT_KB`; a larger one is stored as a file of the session at `/mnt/session/uploads/switchboard/conversation-history.md`, and the message carries the latest 20 entries and the path. The images of the latest 10 messages are fetched from Graph and come along as image blocks; older ones appear as `[image: …]` markers. Entries are indented, so no line of a history can look like a header. Edits and deletions show up in later histories as they are. The new session does not see the earlier sessions' internal work (tool results, intermediate steps); agents keep important state in memory.
-
-**Graph unavailable:** throttling (429) and server errors (5xx) are retried up to three times, waiting as long as Graph's `Retry-After` says (at most 30 s) or 1, 2 and 4 s. If Graph stays unavailable, a continuation starts without history (with a line saying so, and a short note in the thread); `list_conversations` and `read_conversation` return an error.
+It is told as soon as the agent is blocked while people still wait for it, also when it waits for subagents or calls;
+once it rests, what blocks it later concerns nobody in the thread. Signals of the agents trigger the look at who waits;
+a sweep every minute makes up for lost ones.
 
 ## Read access
 
-Teams can withdraw the team's consent to `ChannelMessage.Read.Group` while the app stays installed, for example when the app is updated in place. Posting and @mentions keep working, but messages without a mention no longer arrive and Graph refuses every read. Nothing fails loudly, so Switchboard checks:
+Teams can withdraw the team's consent to `ChannelMessage.Read.Group` while the app stays installed, for example when the
+app is updated in place. Posting and mentions keep working, but messages without a mention do not arrive any more and
+every read is refused. Nothing fails loudly, so Switchboard checks:
 
-- **Regularly:** every 15 minutes one pod (claimed per interval) reads the latest thread of each bound channel. An outage (anything other than a refusal) changes nothing.
-- **On every refused read:** a tool call or history read that Graph refuses counts as a check.
-- **Warning:** while reading is refused, Switchboard opens a thread in the channel that says since when, what it affects and how to fix it, and @mentions the admins of the channel's tenant from `SWITCHBOARD_ADMINS` (with their `label`). It repeats the warning at most once per channel and day (the first pod to record the day posts it).
-- **Restored:** the first check that can read again posts a note in the latest warning thread, once.
-- **Agents** get an error saying that reading is refused and the admins were notified, instead of a bare HTTP status; a continuation's note in the thread says why the history is missing.
-- **`status`** checks on the spot, like the regular check (so a restored access gets its note at once, and a refusal its warning unless one was posted that day), and shows readable or refused since when. When the check fails, it shows the last known state and when it was checked.
+- **Regularly:** every 15 minutes one pod reads the latest thread of every channel. An outage (anything other than a
+  refusal) changes nothing.
+- **On every refused read** of a tool, and on `status`.
 
-## Attachments
+While reading is refused, the channel shows the problem. A channel with an agent also gets a thread that says since when,
+what it means and how to fix it, and mentions the admins; at most once per day (UTC). When reading works again, a note in
+the latest of these threads says so. Agents are told that reading is refused and that the admins know.
 
-Images (JPEG, PNG, GIF, WebP) pasted into a message are fetched with the bot's token, scaled down when they exceed the models' limits (5 MB, 8000 px), stored and passed on as `image` blocks after the text. Other attachment types are named in a line for the agent and once in the thread. The pipeline has one handler per type (`ATTACHMENT_TYPES`), so documents and other files can be added without changing the data model or message formats. Attachments are never logged; uploaded files are deleted with their conversation's augmentation.
+Private and shared channels get no such warning: the consent of a team does not cover them.
 
-## Lifecycle
+## Several pods
 
-Idle sessions never end on their own; a daily cleanup bounds their life (one pod per day). A conversation's last activity is the latest of: a human message or card click seen by Switchboard, an agent answer, update or card change, a delivered session message.
+Everything above holds for any number of pods; the tables decide.
 
-- **After `SESSION_ARCHIVE_AFTER_DAYS` (default 30) without activity** the owning session is archived (only when idle), its cards close, and nothing is posted, to keep old threads quiet. The next message starts a continuation (`reason=archived`).
-- **After `CONVERSATION_RETENTION_DAYS` (default 90) without activity** all sessions the conversation ever had are deleted with their events and files, and its augmentation (entry, posted-message attribution, cards) is removed. The Teams thread stays and becomes a thread without augmentation again; a later reply is handled like any other.
-- **Job sessions** that did not become conversations are archived when their run ends and deleted `CONVERSATION_RETENTION_DAYS` later; job run entries are kept independently (the last 200 per job).
-- **Disconnect** cancels the active job run, archives the channel's sessions (a running one is interrupted first) and closes their cards. The augmentation stays until its retention ends.
-
-**Not supported:** custom HTML dialogs (task modules), conversations across channels, several jobs per binding, attachments other than images, files sent by agents (what `share_file` offers is on the session's page in the web app only), passing on edits and deletions, a multi-tenant bot registration.
+| What | How it happens once |
+|---|---|
+| An activity | The first pod to insert its key into `teams_activities` has it for some minutes; then any pod may go on with it |
+| What an agent gets because of an activity | The activity's key is the message's delivery key, which the log of events has once |
+| A warning, a notice to admins, the regular look, the cleanup | The first pod to insert its key into `teams_seen` |
+| A registration | Conditional write on the thread |
+| An assignment | Conditional write on the channel, with the agents locked first |
+| A click | Conditional write `open → locked` on the card, which notes the activity: whoever handles that one again goes on |
+| Telling people of a block | The first conditional write per thread and kind of block (`teams_threads.told_block`) |

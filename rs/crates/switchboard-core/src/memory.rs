@@ -1,6 +1,4 @@
-//! Memory stores: text files that outlive sessions and are shared between them.
-
-use std::collections::BTreeMap;
+//! Memory stores: text files that outlive agents and are shared between them.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +8,8 @@ use crate::{Error, Result, Timestamp};
 
 pub const MAX_MEMORY_BYTES: usize = 100 * 1024;
 const MAX_PATH_BYTES: usize = 512;
+/// What file systems take as the name of a file or a directory.
+const MAX_NAME_BYTES: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MemoryStore {
@@ -20,12 +20,17 @@ pub struct MemoryStore {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
-    pub metadata: BTreeMap<String, String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
+}
+
+/// What an agent may do with a store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAccess {
+    #[default]
+    ReadWrite,
+    ReadOnly,
 }
 
 /// One file of a store.
@@ -47,9 +52,14 @@ pub struct Memory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MemoryActor {
-    Session { session_id: String },
-    Person { name: String },
-    Import,
+    /// The name stays when the agent is deleted.
+    Agent {
+        agent_id: String,
+        name: String,
+    },
+    Person {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -102,7 +112,7 @@ pub fn validate_memory_path(path: &str) -> Result<()> {
         && !path.chars().any(char::is_control)
         && path
             .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..");
+            .all(|part| (1..=MAX_NAME_BYTES).contains(&part.len()) && part != "." && part != "..");
     if inside {
         Ok(())
     } else {
@@ -134,7 +144,17 @@ mod tests {
         for good in ["state.md", "findings/2026/a b.md", ".hidden"] {
             validate_memory_path(good).expect(good);
         }
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "a/", "a\nb"] {
+        let long = "x".repeat(256);
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "a/../../x",
+            "a//b",
+            "a/",
+            "a\nb",
+            &long,
+        ] {
             assert!(validate_memory_path(bad).is_err(), "{bad:?}");
         }
     }

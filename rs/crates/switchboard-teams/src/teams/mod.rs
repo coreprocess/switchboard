@@ -1,7 +1,6 @@
 //! Microsoft Teams: the bot people talk to, and Teams as a chat platform.
 
 pub(crate) mod activity;
-mod admin;
 pub(crate) mod auth;
 mod bot;
 mod connector;
@@ -10,16 +9,17 @@ mod graph_message;
 pub(crate) mod hosts;
 mod html;
 pub(crate) mod http;
+mod incoming;
+pub(crate) mod limits;
 mod messages;
 mod platform;
-mod settings_card;
 mod status;
 
 use std::sync::Arc;
 
 use axum::Router;
-use sqlx::PgPool;
-use switchboard_core::{azure::TokenSource, service::SessionService};
+use switchboard_core::{azure::TokenSource, service::AgentService};
+use switchboard_db::Db;
 use url::Url;
 
 use crate::{
@@ -57,8 +57,10 @@ impl Default for Endpoints {
     }
 }
 
-/// Switchboard in Microsoft Teams, as one pod runs it. The tables of `db/migrations/0002_teams.sql` must exist.
+/// Switchboard in Microsoft Teams, as one pod runs it: an `Integration` for the engine, the `ChannelService` for the
+/// API, and the bot's endpoint. The tables of `db/migrations/0002_teams.sql` must exist.
 pub struct Teams {
+    db: Db,
     switchboard: Arc<Switchboard>,
     messages: Arc<Messages>,
 }
@@ -67,24 +69,24 @@ impl Teams {
     /// Fails only when the HTTP client cannot be set up.
     pub fn new(
         config: TeamsConfig,
-        pool: PgPool,
-        sessions: Arc<dyn SessionService>,
+        db: Db,
+        agents: Arc<dyn AgentService>,
         tokens: Arc<dyn TokenSource>,
     ) -> reqwest::Result<Self> {
-        Self::with(config, pool, sessions, tokens, Endpoints::default(), |_| {})
+        Self::with(config, db, agents, tokens, Endpoints::default(), |_| {})
     }
 
     /// Like `new`, with other endpoints and changes to the pod's parts.
     pub(crate) fn with(
         config: TeamsConfig,
-        pool: PgPool,
-        sessions: Arc<dyn SessionService>,
+        db: Db,
+        agents: Arc<dyn AgentService>,
         tokens: Arc<dyn TokenSource>,
         endpoints: Endpoints,
         change: impl FnOnce(&mut Parts),
     ) -> reqwest::Result<Self> {
         let http = http::client()?;
-        let store = Store::new(pool);
+        let store = Store::new(db.pool().clone());
         let connector = Connector::new(
             http.clone(),
             Arc::clone(&tokens),
@@ -95,36 +97,48 @@ impl Teams {
         let platform = Arc::new(TeamsPlatform::new(store.clone(), connector, graph));
         let auth = Authenticator::new(config.app_id.clone(), endpoints.openid_metadata, http);
         let as_port: Arc<dyn ChannelPlatform> = Arc::clone(&platform) as _;
-        let mut parts = Parts::new(Arc::new(config), store, sessions, as_port);
+        let mut parts = Parts::new(Arc::new(config), store, agents, as_port);
         change(&mut parts);
         let switchboard = Switchboard::new(parts);
         let bot = TeamsBot::new(Arc::clone(&switchboard), Arc::clone(&platform));
+        let bot = Arc::new(bot);
         let messages = Messages::new(auth, bot, platform, switchboard.tasks.clone());
         Ok(Self {
+            db,
             switchboard,
             messages: Arc::new(messages),
         })
     }
 
-    /// `POST /api/messages`, the address of the bot.
+    /// `POST /api/messages`, the address of the bot. It needs no sign-in: Microsoft's token stands for it.
     pub fn router(&self) -> Router {
         messages::router(Arc::clone(&self.messages))
     }
 
-    /// Starts the background work: following sessions, the scheduler of jobs, waits, the daily cleanup and the
-    /// check of read access. Call it once, inside a Tokio runtime.
+    /// Starts the background work: activities that were left behind, signs of work, the regular look at teams and
+    /// channels, and the cleanup. Call it once, inside a Tokio runtime.
     pub fn start(&self) {
         self.switchboard.start();
+        let bot = Arc::clone(&self.messages.bot);
+        self.switchboard.tasks.spawn(bot.handle_left_regularly());
     }
 
-    /// Finishes what has begun (for at most some seconds) and hands this pod's sessions over to other pods. Stop
-    /// taking requests first.
+    /// One look at the activities other pods left behind.
+    #[cfg(test)]
+    pub(crate) async fn handle_left(&self) -> crate::error::Result<()> {
+        self.messages.bot.handle_left().await
+    }
+
+    /// Finishes what has begun, for at most some seconds. Stop taking requests first.
     pub async fn stop(&self) {
         self.switchboard.stop().await;
     }
 
-    #[cfg(test)]
-    pub(crate) fn switchboard(&self) -> &Arc<Switchboard> {
+    pub(crate) const fn switchboard(&self) -> &Arc<Switchboard> {
         &self.switchboard
+    }
+
+    pub(crate) const fn db(&self) -> &Db {
+        &self.db
     }
 }

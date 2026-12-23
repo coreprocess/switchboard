@@ -1,434 +1,219 @@
-//! Agent definitions: model, instructions, tools, MCP servers, skills and the agents an agent may call.
+//! Agents: what runs. An agent has a conversation, a state and a place in a crew; what it works with follows from its
+//! source and its deviations.
 
-use std::collections::{BTreeMap, HashSet};
-
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
-use url::Url;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{Error, Result, Timestamp};
+use crate::{
+    Result, Timestamp,
+    setup::{Deviations, Setup},
+    space::Person,
+};
 
-/// The tools an agent toolset offers; they act inside the session's sandbox.
-pub const TOOLSET_TOOLS: [&str; 10] = [
-    "bash",
-    "read",
-    "write",
-    "edit",
-    "glob",
-    "grep",
-    "web_fetch",
-    "share_file",
-    "mcp_download",
-    "mcp_upload",
-];
-
-/// Those of them that move files between the sandbox and the agent's MCP servers: an agent without such a server
-/// does not get them.
-pub const MCP_FILE_TOOLS: [&str; 2] = ["mcp_download", "mcp_upload"];
-
-/// The tools Switchboard offers to agents that may bring in other agents or an advisor.
-pub const PLATFORM_TOOLS: [&str; 3] = ["start_subagent", "message_subagent", "consult_advisor"];
-
-const MAX_NAME_CHARS: usize = 128;
-const MAX_SYSTEM_CHARS: usize = 400_000;
-
-/// How much a model thinks before it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Effort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
-
-impl<'de> Deserialize<'de> for Effort {
-    /// Takes `"high"` as well as `{"type": "high"}`.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum Name {
-            Low,
-            Medium,
-            High,
-            Xhigh,
-            Max,
-        }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Form {
-            Plain(Name),
-            Tagged { r#type: Name },
-        }
-        let (Form::Plain(name) | Form::Tagged { r#type: name }) = Form::deserialize(deserializer)?;
-        Ok(match name {
-            Name::Low => Self::Low,
-            Name::Medium => Self::Medium,
-            Name::High => Self::High,
-            Name::Xhigh => Self::Xhigh,
-            Name::Max => Self::Max,
-        })
-    }
-}
-
+/// Where an agent has everything from that its deviations don't say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ModelConfig {
-    /// The name of a deployed model (see `GET /v1/models`).
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Source {
+    Profession {
+        profession_id: String,
+    },
+    /// The agent that started it.
+    Caller,
+    /// Nowhere: its deviations are its complete setup.
+    Own,
 }
 
+/// Whose files and processes an agent works with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum PermissionPolicy {
+#[serde(rename_all = "snake_case")]
+pub enum SandboxChoice {
+    /// The caller's sandbox, in a working directory of its own. Everyone in a sandbox has the same memory.
     #[default]
-    AlwaysAllow,
-    /// A person confirms every call.
-    AlwaysAsk,
+    Shared,
+    Own,
 }
 
-const fn enabled_by_default() -> bool {
-    true
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Working,
+    /// It has nothing to do; a message, a result it waits for or a loop wakes it.
+    Sleeping,
+    /// It would work but cannot; `blocked` says why.
+    Blocked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ToolDefaults {
-    #[serde(default = "enabled_by_default")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub permission_policy: PermissionPolicy,
-}
+impl AgentStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Sleeping => "sleeping",
+            Self::Blocked => "blocked",
+        }
+    }
 
-impl Default for ToolDefaults {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            permission_policy: PermissionPolicy::AlwaysAllow,
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "working" => Some(Self::Working),
+            "sleeping" => Some(Self::Sleeping),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
         }
     }
 }
 
-/// Settings of one tool that differ from the toolset's defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    /// The crew's budget is used up.
+    BudgetReached,
+    /// The model is not deployed any more, or has no price while the crew has a budget.
+    ModelMissing,
+    /// Which models are deployed is not known at the moment.
+    ModelsUnknown,
+    /// The model could not be reached or failed several times.
+    ModelFailed,
+    /// The model declined to go on.
+    Refused,
+    /// The setup cannot be used as it is.
+    SetupInvalid,
+    Internal,
+}
+
+impl BlockKind {
+    /// Whether the agent goes on without a new message as soon as the cause is gone.
+    pub const fn ends_by_itself(self) -> bool {
+        matches!(
+            self,
+            Self::BudgetReached | Self::ModelMissing | Self::ModelsUnknown | Self::SetupInvalid
+        )
+    }
+}
+
+/// Why an agent cannot work; the text is for people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ToolConfig {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_policy: Option<PermissionPolicy>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Tool {
-    /// The built-in tools that work inside the sandbox.
-    #[serde(rename = "agent_toolset_20260401")]
-    AgentToolset {
-        #[serde(default)]
-        default_config: ToolDefaults,
-        #[serde(default)]
-        configs: Vec<ToolConfig>,
-    },
-    /// The tools of one of the agent's MCP servers.
-    McpToolset {
-        mcp_server_name: String,
-        #[serde(default)]
-        default_config: ToolDefaults,
-        #[serde(default)]
-        configs: Vec<ToolConfig>,
-    },
-    /// A tool the caller of the session carries out.
-    Custom {
-        name: String,
-        description: String,
-        input_schema: Value,
-    },
-}
-
-/// Whether a toolset offers the tool, and under which policy.
-pub fn tool_policy(
-    name: &str,
-    defaults: &ToolDefaults,
-    configs: &[ToolConfig],
-) -> Option<PermissionPolicy> {
-    let config = configs.iter().find(|config| config.name == name);
-    let enabled = config
-        .and_then(|config| config.enabled)
-        .unwrap_or(defaults.enabled);
-    enabled.then(|| {
-        config
-            .and_then(|config| config.permission_policy)
-            .unwrap_or(defaults.permission_policy)
-    })
+pub struct Block {
+    pub kind: BlockKind,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct McpServer {
-    pub name: String,
-    pub url: String,
-}
-
-/// A skill of the agent; without a version, the newest one when a session starts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct SkillRef {
-    pub skill_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<i32>,
-}
-
-/// Another agent; without a version, the newest one when a session starts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct AgentRef {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<i32>,
-}
-
-/// Which other models and agents an agent may bring in.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
-pub struct Multiagent {
-    /// The deployed model that gives advice on the session's transcript.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advisor: Option<ModelConfig>,
-    /// The agent may start subagents with instructions it writes itself.
-    #[serde(default)]
-    pub inline_subagents: bool,
-    /// Agents it may start as subagents.
-    #[serde(default)]
-    pub subagents: Vec<AgentRef>,
-}
-
-/// What a person configures; every change saves a new version.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct AgentSpec {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub model: ModelConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
-    #[serde(default)]
-    pub tools: Vec<Tool>,
-    #[serde(default)]
-    pub mcp_servers: Vec<McpServer>,
-    #[serde(default)]
-    pub skills: Vec<SkillRef>,
-    #[serde(default)]
-    pub multiagent: Multiagent,
-    #[serde(default)]
-    pub metadata: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Agent {
     pub id: String,
     /// The workspace it belongs to.
     pub space_id: String,
-    pub version: i32,
-    #[serde(flatten)]
-    pub spec: AgentSpec,
-    pub created_at: Timestamp,
-    /// When this version was saved.
-    pub updated_at: Timestamp,
+    pub crew_id: String,
+    /// The agent that started it; absent for the lead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
+    pub caller_id: Option<String>,
+    pub name: String,
+    /// The beginning of its first message.
+    pub task: String,
+    pub source: Source,
+    /// How it differs from its source. Empty for people who may not configure the workspace.
+    pub deviations: Deviations,
+    /// The agent whose sandbox it works in: itself, or one above it.
+    pub sandbox_of: String,
+    pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Block>,
+    /// Someone stopped it: its loops rest until it gets a message again.
+    pub is_stopped: bool,
+    /// Tool calls that wait for a person's decision.
+    pub waiting_approvals: i64,
+    /// Tool calls that still run.
+    pub running_calls: i64,
+    pub loops: i64,
+    /// The names of the channels that belong to it.
+    pub channels: Vec<String>,
+    /// The person who started its crew; absent when an integration did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<Person>,
+    pub created_at: Timestamp,
+    /// The last message or the last step of work; what the retention of the workspace counts from.
+    pub last_active_at: Timestamp,
+    /// Grows with every change of the name or the deviations; a change says which one it is based on.
+    pub revision: i32,
 }
 
-/// Whether a custom tool may have this name: the built-in tools and those of MCP servers (`server__tool`) keep theirs.
-pub fn is_custom_tool_name(name: &str) -> bool {
-    is_tool_name(name)
-        && !name.contains("__")
-        && !TOOLSET_TOOLS.contains(&name)
-        && !PLATFORM_TOOLS.contains(&name)
+impl Agent {
+    pub const fn is_lead(&self) -> bool {
+        self.caller_id.is_none()
+    }
+
+    /// What people see who may not configure the workspace.
+    #[must_use]
+    pub fn summary(self) -> Self {
+        Self {
+            deviations: Deviations::default(),
+            ..self
+        }
+    }
 }
 
-/// Names of tools, MCP servers and the like: what every model provider accepts in a tool name.
-pub fn is_tool_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+/// One step on the way from an agent to the end of its sources: the agent's deviations, and the setup of its
+/// profession if that is where the way ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub deviations: Deviations,
+    pub profession: Option<Setup>,
 }
 
-impl AgentSpec {
-    /// Checks everything that can be told without looking anything up.
-    pub fn validate(&self) -> Result<()> {
-        let name_chars = self.name.trim().chars().count();
-        if name_chars == 0 || name_chars > MAX_NAME_CHARS {
-            return Err(Error::invalid(format!(
-                "name: 1 to {MAX_NAME_CHARS} characters"
-            )));
-        }
-        if self.model.id.trim().is_empty() {
-            return Err(Error::invalid("model: choose a deployed model"));
-        }
-        if self
-            .system
-            .as_ref()
-            .is_some_and(|text| text.chars().count() > MAX_SYSTEM_CHARS)
-        {
-            return Err(Error::invalid(format!(
-                "system: at most {MAX_SYSTEM_CHARS} characters"
-            )));
-        }
-        self.validate_servers()?;
-        self.validate_tools()
-    }
-
-    fn validate_servers(&self) -> Result<()> {
-        let mut names = HashSet::new();
-        for server in &self.mcp_servers {
-            if !is_tool_name(&server.name) || server.name.len() > 40 {
-                return Err(Error::invalid(format!(
-                    "MCP server '{}': the name takes 1 to 40 letters, digits, '-' and '_'",
-                    server.name
-                )));
-            }
-            if !names.insert(&server.name) {
-                return Err(Error::invalid(format!(
-                    "MCP server '{}' is listed twice",
-                    server.name
-                )));
-            }
-            let url = Url::parse(&server.url)
-                .map_err(|_| Error::invalid(format!("MCP server '{}': not a URL", server.name)))?;
-            if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
-                return Err(Error::invalid(format!(
-                    "MCP server '{}': not a web address",
-                    server.name
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_tools(&self) -> Result<()> {
-        let mut toolsets = 0;
-        let mut servers = HashSet::new();
-        let mut names = HashSet::new();
-        for tool in &self.tools {
-            match tool {
-                Tool::AgentToolset { configs, .. } => {
-                    toolsets += 1;
-                    if let Some(unknown) = configs
-                        .iter()
-                        .find(|config| !TOOLSET_TOOLS.contains(&config.name.as_str()))
-                    {
-                        return Err(Error::invalid(format!(
-                            "there is no tool '{}'",
-                            unknown.name
-                        )));
-                    }
-                }
-                Tool::McpToolset {
-                    mcp_server_name, ..
-                } => {
-                    if !self
-                        .mcp_servers
-                        .iter()
-                        .any(|server| &server.name == mcp_server_name)
-                    {
-                        return Err(Error::invalid(format!(
-                            "the toolset '{mcp_server_name}' names no MCP server of the agent"
-                        )));
-                    }
-                    if !servers.insert(mcp_server_name) {
-                        return Err(Error::invalid(format!(
-                            "the toolset of '{mcp_server_name}' is listed twice"
-                        )));
-                    }
-                }
-                Tool::Custom {
-                    name, input_schema, ..
-                } => {
-                    if !is_custom_tool_name(name) {
-                        return Err(Error::invalid(format!(
-                            "'{name}' cannot be the name of a tool"
-                        )));
-                    }
-                    if !names.insert(name) {
-                        return Err(Error::invalid(format!("the tool '{name}' is listed twice")));
-                    }
-                    if input_schema.get("type").and_then(Value::as_str) != Some("object") {
-                        return Err(Error::invalid(format!(
-                            "tool '{name}': the input schema must be of type 'object'"
-                        )));
-                    }
-                }
-            }
-        }
-        if toolsets > 1 {
-            return Err(Error::invalid("the agent toolset is listed twice"));
-        }
-        Ok(())
-    }
+/// The setup an agent has now. The chain begins with the agent itself and ends with the first one whose source is not
+/// its caller. A change above may have made it one that nobody can work with (`Setup::validate`): what it names counts
+/// as used all the same, and people have to see it to repair it.
+pub fn resolve(chain: &[Link]) -> Result<Setup> {
+    let Some((last, before)) = chain.split_last() else {
+        return Err(crate::Error::internal("an agent without a setup"));
+    };
+    let base = match &last.profession {
+        Some(profession) => profession.with(&last.deviations),
+        None => last.deviations.merged(),
+    };
+    Ok(before
+        .iter()
+        .rev()
+        .fold(base, |setup, link| setup.with(&link.deviations)))
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
-    fn spec(value: Value) -> AgentSpec {
-        serde_json::from_value(value).expect("a readable agent")
-    }
-
-    #[test]
-    fn effort_has_two_forms() {
-        let plain = spec(json!({"name": "a", "model": {"id": "m", "effort": "high"}}));
-        let tagged = spec(json!({"name": "a", "model": {"id": "m", "effort": {"type": "high"}}}));
-        assert_eq!(plain, tagged);
-        assert_eq!(
-            serde_json::to_value(&plain.model).expect("json")["effort"],
-            "high"
-        );
-    }
-
-    #[test]
-    fn a_tool_config_overrides_the_defaults() {
-        let defaults = ToolDefaults {
-            enabled: false,
-            ..ToolDefaults::default()
-        };
-        let configs = [ToolConfig {
-            name: "read".into(),
-            enabled: Some(true),
-            permission_policy: None,
-        }];
-        assert_eq!(
-            tool_policy("read", &defaults, &configs),
-            Some(PermissionPolicy::AlwaysAllow)
-        );
-        assert_eq!(tool_policy("bash", &defaults, &configs), None);
-    }
-
-    #[test]
-    fn toolsets_need_their_server() {
-        let agent = spec(json!({
-            "name": "a", "model": {"id": "m"},
-            "tools": [{"type": "mcp_toolset", "mcp_server_name": "logs"}],
-        }));
-        assert!(agent.validate().is_err());
-        let agent = spec(json!({
-            "name": "a", "model": {"id": "m"},
-            "mcp_servers": [{"name": "logs", "type": "url", "url": "https://logs.example.com/mcp"}],
-            "tools": [{"type": "mcp_toolset", "mcp_server_name": "logs"}, {"type": "agent_toolset_20260401"}],
-        }));
-        agent.validate().expect("a valid agent");
-    }
-
-    #[test]
-    fn custom_tools_do_not_take_reserved_names() {
-        for name in ["bash", "start_subagent", "logs__query", "with space", ""] {
-            let agent = spec(json!({
-                "name": "a", "model": {"id": "m"},
-                "tools": [{"type": "custom", "name": name, "description": "", "input_schema": {"type": "object"}}],
-            }));
-            assert!(agent.validate().is_err(), "{name}");
+    fn link(deviations: Value, profession: Option<Value>) -> Link {
+        Link {
+            deviations: serde_json::from_value(deviations).expect("deviations"),
+            profession: profession.map(|setup| serde_json::from_value(setup).expect("a setup")),
         }
+    }
+
+    #[test]
+    fn a_setup_comes_down_the_whole_chain() {
+        let profession = json!({
+            "environment_id": "env_ops", "model": {"id": "sol", "effort": "high"}, "system": "Watch.",
+        });
+        let chain = [
+            link(json!({"effort": "low"}), None),
+            link(
+                json!({"system": {"type": "extend", "text": "Read logs."}}),
+                None,
+            ),
+            link(json!({"model": "astra"}), Some(profession)),
+        ];
+        let setup = resolve(&chain).expect("a setup");
+        assert_eq!(setup.model.id, "astra");
+        assert_eq!(setup.model.effort, Some(crate::setup::Effort::Low));
+        assert_eq!(setup.system.as_deref(), Some("Watch.\n\nRead logs."));
+        assert_eq!(setup.environment_id, "env_ops");
+    }
+
+    #[test]
+    fn an_unusable_setup_can_be_looked_at() {
+        let setup = resolve(&[link(json!({"model": "sol"}), None)]).expect("a setup");
+        assert_eq!(setup.model.id, "sol");
+        assert!(setup.validate().is_err());
+        assert!(resolve(&[]).is_err());
     }
 }

@@ -5,30 +5,28 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgListener;
-use switchboard_core::{Error, Result, text::cut_bytes};
+use switchboard_core::{Error, Result, service::Signal, text::cut_bytes};
 use tokio::sync::broadcast;
 
-use crate::Db;
+use crate::{Db, json_text};
 
 const EVENTS: &str = "switchboard_events";
 const TEXT: &str = "switchboard_text";
-/// PostgreSQL takes at most 8000 bytes per notification; JSON escapes can double the text.
-const MAX_TEXT_BYTES: usize = 3_500;
+/// PostgreSQL takes at most 8000 bytes per notification; JSON writes a control character with six.
+const MAX_TEXT_BYTES: usize = 1_250;
 const RECONNECT: Duration = Duration::from_secs(2);
 
 /// Text a model is writing at this moment. It is only a preview: the complete message follows as an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextDelta {
-    pub session_id: String,
-    /// Absent for the session's main thread.
-    pub thread_id: Option<String>,
+    pub agent_id: String,
     pub text: String,
 }
 
 /// Receives the signals of all pods and hands them to this pod's followers.
 #[derive(Clone)]
 pub struct Wake {
-    events: broadcast::Sender<String>,
+    events: broadcast::Sender<Signal>,
     text: broadcast::Sender<TextDelta>,
 }
 
@@ -43,8 +41,8 @@ impl Wake {
         wake
     }
 
-    /// IDs of sessions with new events.
-    pub fn events(&self) -> broadcast::Receiver<String> {
+    /// Agents something happened to.
+    pub fn events(&self) -> broadcast::Receiver<Signal> {
         self.events.subscribe()
     }
 
@@ -69,20 +67,20 @@ async fn receive(db: &Db, wake: &Wake) -> std::result::Result<(), sqlx::Error> {
         let signal = listener.recv().await?;
         // sending fails only while nobody follows
         if signal.channel() == EVENTS {
-            let _ = wake.events.send(signal.payload().to_owned());
+            if let Ok(event) = serde_json::from_str(signal.payload()) {
+                let _ = wake.events.send(event);
+            }
         } else if let Ok(delta) = serde_json::from_str(signal.payload()) {
             let _ = wake.text.send(delta);
         }
     }
 }
 
-pub(crate) async fn notify_events(
-    tx: &mut sqlx::PgTransaction<'_>,
-    session_id: &str,
-) -> Result<()> {
+/// Wakes everyone who follows the agent, once the transaction is committed.
+pub(crate) async fn notify(tx: &mut sqlx::PgTransaction<'_>, signal: &Signal) -> Result<()> {
     sqlx::query("select pg_notify($1, $2)")
         .bind(EVENTS)
-        .bind(session_id)
+        .bind(json_text(signal)?)
         .execute(&mut **tx)
         .await
         .map_err(Error::internal)?;
@@ -90,25 +88,19 @@ pub(crate) async fn notify_events(
 }
 
 impl Db {
-    /// Shows everyone who follows the session the text that was just written.
-    pub async fn send_text(
-        &self,
-        session_id: &str,
-        thread_id: Option<&str>,
-        text: &str,
-    ) -> Result<()> {
+    /// Shows everyone who follows the agent the text that was just written.
+    pub async fn send_text(&self, agent_id: &str, text: &str) -> Result<()> {
         let mut rest = text;
         while !rest.is_empty() {
             let part = cut_bytes(rest, MAX_TEXT_BYTES);
             rest = &rest[part.len()..];
             let delta = TextDelta {
-                session_id: session_id.to_owned(),
-                thread_id: thread_id.map(str::to_owned),
+                agent_id: agent_id.to_owned(),
                 text: part.to_owned(),
             };
             sqlx::query("select pg_notify($1, $2)")
                 .bind(TEXT)
-                .bind(serde_json::to_string(&delta).map_err(Error::internal)?)
+                .bind(json_text(&delta)?)
                 .execute(&self.pool)
                 .await
                 .map_err(Error::internal)?;

@@ -90,6 +90,10 @@ impl GraphMessage {
         written && self.deleted_date_time.is_none()
     }
 
+    pub const fn is_deleted(&self) -> bool {
+        self.deleted_date_time.is_some()
+    }
+
     pub fn created(&self) -> PlatformResult<OffsetDateTime> {
         parse_iso(&self.created_date_time)
             .ok_or_else(|| PlatformError::failed("Graph: a message without a time"))

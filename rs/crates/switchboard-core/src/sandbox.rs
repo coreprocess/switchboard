@@ -25,7 +25,8 @@ pub struct EgressHook {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSpec {
-    pub session_id: String,
+    /// The agent the sandbox belongs to; others of its crew may work in it, too.
+    pub agent_id: String,
     pub network: NetworkPolicy,
     pub hook: Option<EgressHook>,
     /// Environment variables of every command.
@@ -43,7 +44,7 @@ pub struct ExecOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxRecord {
     pub id: String,
-    pub session_id: String,
+    pub agent_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -71,6 +72,9 @@ pub trait SandboxProvider: Send + Sync {
     /// Creates and starts a sandbox and returns its ID.
     async fn create(&self, spec: &SandboxSpec) -> Result<String, SandboxError>;
 
+    /// Gives a running sandbox the network and the hook of `spec` instead of those it was created with.
+    async fn set_network(&self, id: &str, spec: &SandboxSpec) -> Result<(), SandboxError>;
+
     /// Resumes the sandbox if it is suspended; returns once it takes commands.
     async fn ensure_running(&self, id: &str) -> Result<(), SandboxError>;
 
@@ -87,9 +91,6 @@ pub trait SandboxProvider: Send + Sync {
 
     /// Writes a file, creating its directories.
     async fn write_file(&self, id: &str, path: &str, content: &[u8]) -> Result<(), SandboxError>;
-
-    /// Stops the sandbox but keeps its memory and files; does nothing when it is suspended already.
-    async fn suspend(&self, id: &str) -> Result<(), SandboxError>;
 
     /// Deletes the sandbox; a sandbox that is gone already counts as deleted.
     async fn delete(&self, id: &str) -> Result<(), SandboxError>;

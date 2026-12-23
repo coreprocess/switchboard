@@ -111,15 +111,6 @@ pub(crate) fn storable_content(content: Vec<ContentBlock>) -> Vec<ContentBlock> 
         .collect()
 }
 
-/// Whether the message says something itself, instead of only carrying results of tools.
-pub(crate) fn is_spoken(message: &Message) -> bool {
-    message.role == Role::User
-        && !message
-            .content
-            .iter()
-            .any(|block| matches!(block, Block::ToolResult { .. }))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -161,7 +152,6 @@ mod tests {
             render(&messages, 1_000),
             "[USER]\nlook\n\n[TOOL CALL bash]\n{\"command\":\"ls\"}\n\n[TOOL RESULT]\na.txt\n\n"
         );
-        assert!(is_spoken(&messages[0]) && !is_spoken(&messages[2]));
     }
 
     #[test]

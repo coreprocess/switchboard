@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { isLastRight, withRight } from './rights.ts';
 
-test('writing to all sessions comes with reading them', () => {
+test('writing to all agents comes with reading them', () => {
     expect(withRight({ run: true }, 'continue_all', true)).toEqual({ run: true, read_all: true, continue_all: true });
     const both = { read_all: true, continue_all: true, configure: true };
     expect(withRight(both, 'read_all', false)).toEqual({ read_all: false, continue_all: false, configure: true });

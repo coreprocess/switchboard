@@ -8,19 +8,21 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
     moment::iso,
-    platform::{Fetched, Outbound},
+    platform::{Fetched, Mention, Outbound, Picture},
+    teams::activity::split_conversation_id,
     tests::support::{
-        CHANNEL, TEAM,
+        TEAM,
         world::{Post, Reading, World},
     },
 };
@@ -126,7 +128,11 @@ fn routes(server: Arc<TeamsServer>) -> Router {
         .route("/v3/conversations/{conversation}/activities", post(send))
         .route(
             "/v3/conversations/{conversation}/activities/{id}",
-            put(update).delete(remove).post(answer),
+            put(update).post(answer),
+        )
+        .route(
+            "/v3/conversations/{conversation}/activities/{id}/reactions/{reaction}",
+            put(react).delete(unreact),
         )
         .route("/attachments/{id}", get(attachment))
         .route(
@@ -201,17 +207,48 @@ async fn team(Path(team): Path<String>) -> Response {
     Json(json!({ "id": TEAM, "name": "Dev Agents", "aadGroupId": GROUP })).into_response()
 }
 
-async fn channels() -> Json<Value> {
-    // the General channel has no name there
-    Json(
-        json!({ "conversations": [{ "id": TEAM, "name": null }, { "id": CHANNEL, "name": "ops" }] }),
-    )
+async fn channels(State(server): Server) -> Json<Value> {
+    let listed = locked(&server.world.listed);
+    let channels: Vec<Value> = listed
+        .iter()
+        .map(|channel| {
+            // the General channel has no name there
+            let name = (channel.channel_id != TEAM).then_some(&channel.name);
+            json!({ "id": channel.channel_id, "name": name })
+        })
+        .collect();
+    Json(json!({ "conversations": channels }))
+}
+
+fn picture(attachment: &Value) -> Picture {
+    let url = attachment["contentUrl"].as_str().expect("an address");
+    let data = url.strip_prefix("data:image/png;base64,");
+    Picture {
+        name: attachment["name"].as_str().expect("a name").to_owned(),
+        media_type: "image/png",
+        data: BASE64_STANDARD
+            .decode(data.expect("a PNG"))
+            .expect("Base64"),
+    }
+}
+
+fn mention(entity: &Value) -> Mention {
+    let text = |pointer: &str| entity.pointer(pointer).and_then(Value::as_str);
+    Mention {
+        id: text("/mentioned/id").expect("an ID").to_owned(),
+        name: text("/mentioned/name").expect("a name").to_owned(),
+    }
 }
 
 fn content(activity: &Value) -> Outbound {
-    match activity.pointer("/attachments/0/content") {
-        Some(card) => Outbound::Card(card.as_object().expect("a card").clone()),
-        None => Outbound::text(activity["text"].as_str().unwrap_or_default()),
+    if let Some(card) = activity.pointer("/attachments/0/content") {
+        return Outbound::Card(card.as_object().expect("a card").clone());
+    }
+    let list = |name: &str| activity[name].as_array().cloned().unwrap_or_default();
+    Outbound::Text {
+        text: activity["text"].as_str().unwrap_or_default().to_owned(),
+        mentions: list("entities").iter().map(mention).collect(),
+        pictures: list("attachments").iter().map(picture).collect(),
     }
 }
 
@@ -268,11 +305,28 @@ async fn update(
     Json(json!({ "id": id })).into_response()
 }
 
-async fn remove(State(server): Server, Path((_, id)): Path<(String, String)>) -> Response {
-    if !server.world.delete(&id) {
-        return gone();
+fn reacted(server: &TeamsServer, path: &(String, String, String), remove: bool) -> Response {
+    let (conversation, id, reaction) = path;
+    let root_id = split_conversation_id(conversation).1.expect("a thread");
+    if !server.world.react(root_id, id, reaction, remove) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     StatusCode::OK.into_response()
+}
+
+async fn react(
+    State(server): Server,
+    Path(path): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !headers.contains_key(header::CONTENT_LENGTH) {
+        return StatusCode::LENGTH_REQUIRED.into_response();
+    }
+    reacted(&server, &path, false)
+}
+
+async fn unreact(State(server): Server, Path(path): Path<(String, String, String)>) -> Response {
+    reacted(&server, &path, true)
 }
 
 fn file(fetched: Option<Fetched>) -> Response {

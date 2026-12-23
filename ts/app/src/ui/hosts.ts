@@ -9,6 +9,16 @@ export function isHostPattern(pattern: string): boolean {
     return host.length <= 253 && labels.length > 1 && labels.every((label) => LABEL.test(label));
 }
 
+/** Whether the pattern covers the host or the pattern of hosts, as the server decides it (`host_matches`). */
+function covers(pattern: string, host: string): boolean {
+    const [known, wanted] = [pattern.toLowerCase(), host.toLowerCase()];
+    return known.startsWith('*.') ? wanted.endsWith(known.slice(1)) && wanted.length >= known.length : wanted === known;
+}
+
+/** The hosts that a list does not cover yet. */
+export const newHosts = (hosts: string[], known: string[]) =>
+    hosts.filter((host) => !known.some((pattern) => covers(pattern, host)));
+
 export function hostProblem(hosts: string[]): string | undefined {
     const bad = hosts.find((host) => host.trim() !== '' && !isHostPattern(host.trim()));
     return bad === undefined

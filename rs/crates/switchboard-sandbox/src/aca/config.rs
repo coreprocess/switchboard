@@ -69,9 +69,9 @@ pub struct AcaConfig {
     pub vnet: Option<Vnet>,
     /// Request headers the hook sees, and so the only ones a credential can be put into.
     pub hook_headers: Vec<String>,
-    /// Suspends a sandbox nobody used for this long, in case Switchboard did not.
+    /// Azure suspends a sandbox nobody used for this long.
     pub suspend_after: Duration,
-    /// Deletes a sandbox that has been suspended for this long, in case Switchboard did not. Its files are lost.
+    /// Azure deletes a sandbox that has been suspended for this long. Its files are lost.
     pub delete_after: Duration,
 }
 

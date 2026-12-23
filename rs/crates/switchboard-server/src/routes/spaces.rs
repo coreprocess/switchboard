@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use switchboard_core::{
     Error,
     space::{Member, Person, Rights, Space, SpaceSpec},
@@ -24,6 +24,23 @@ use crate::{
 pub struct SpaceView {
     #[serde(flatten)]
     pub space: Space,
+    pub rights: Rights,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SpaceUpdate {
+    /// The revision that was changed. When the workspace has another one by now, nothing is saved.
+    pub based_on: i32,
+    #[serde(flatten)]
+    pub spec: SpaceSpec,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MemberUpdate {
+    /// What the member could do when the change was made; left out for someone who was no member. When this is not so
+    /// any more, nothing is saved.
+    pub based_on: Option<Rights>,
+    #[serde(flatten)]
     pub rights: Rights,
 }
 
@@ -59,19 +76,20 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(space)))
 }
 
-/// Changes the name and the MCP servers the workspace allows. An agent that names a server which is not allowed
-/// any more starts no new session.
+/// Changes the name, the MCP servers the workspace allows, and for how long agents that do nothing are kept. Agents
+/// lose a server that is not allowed any more.
 #[utoipa::path(put, path = "/v1/spaces/{id}", tag = "spaces", operation_id = "update_space",
-    params(("id" = String, Path)), request_body = SpaceSpec, responses((status = 200, body = Space), Failures))]
+    params(("id" = String, Path)), request_body = SpaceUpdate, responses((status = 200, body = Space), Failures))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
     Ids(id): Ids<String>,
-    Body(spec): Body<SpaceSpec>,
+    Body(update): Body<SpaceUpdate>,
 ) -> ApiResult<Json<Space>> {
-    Ok(Json(state.db.update_space(&id, &spec).await?))
+    let SpaceUpdate { based_on, spec } = update;
+    Ok(Json(state.db.update_space(&id, based_on, &spec).await?))
 }
 
-/// Deletes a workspace that holds no sessions, no skills and nothing that is not archived.
+/// Deletes a workspace that holds nothing any more.
 #[utoipa::path(delete, path = "/v1/spaces/{id}", tag = "spaces", operation_id = "delete_space",
     params(("id" = String, Path)), responses((status = 204), Failures))]
 pub async fn delete(
@@ -98,17 +116,18 @@ pub async fn members(
 
 /// Makes someone who signed in before a member, or changes what a member may do.
 #[utoipa::path(put, path = "/v1/spaces/{id}/members/{person_id}", tag = "spaces", operation_id = "set_space_member",
-    params(("id" = String, Path), ("person_id" = String, Path)), request_body = Rights,
+    params(("id" = String, Path), ("person_id" = String, Path)), request_body = MemberUpdate,
     responses((status = 204), Failures))]
 pub async fn set_member(
     State(state): State<Arc<AppState>>,
     identity: Identity,
     Ids((id, person_id)): Ids<(String, String)>,
-    Body(rights): Body<Rights>,
+    Body(update): Body<MemberUpdate>,
 ) -> ApiResult<StatusCode> {
+    let MemberUpdate { based_on, rights } = update;
     state
         .db
-        .set_member(&id, &person_id, rights, &identity.id)
+        .set_member(&id, &person_id, based_on, rights, &identity.id)
         .await?;
     Ok(DONE)
 }

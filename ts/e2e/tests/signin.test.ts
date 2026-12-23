@@ -11,7 +11,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const ENDED = { error: 'invalid_grant', error_description: 'The refresh token has expired.' };
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const signedIn = (page: Page) => page.getByRole('heading', { level: 1, name: 'Sessions' });
+const signedIn = (page: Page) => page.getByRole('heading', { level: 1, name: 'Agents' });
 
 /** Lets everyone in who comes to the sign-in page; counts them by how they were asked. */
 async function playEntra(page: Page) {
@@ -79,7 +79,7 @@ async function playEntra(page: Page) {
 
 test('a tab that stayed open overnight signs in again when it is reloaded', async ({ page }) => {
     const { visits } = await playEntra(page);
-    await page.goto('/sessions');
+    await page.goto('/agents');
     await expect(signedIn(page)).toBeVisible();
     await page.reload();
     await expect(signedIn(page)).toBeVisible();
@@ -96,7 +96,7 @@ test('an account that the server refuses can be exchanged for another one', asyn
     const { visits } = await playEntra(page);
     const refusal = { error: { type: 'permission_error', message: 'You have no role in Switchboard.' } };
     await page.route('**/v1/me', (route) => route.fulfill({ status: 403, json: refusal }));
-    await page.goto('/sessions');
+    await page.goto('/agents');
     await expect(page.getByText('You have no role in Switchboard.')).toBeVisible();
     expect(visits).toHaveLength(1);
 
@@ -104,4 +104,28 @@ test('an account that the server refuses can be exchanged for another one', asyn
     await page.getByRole('button', { name: 'Use another account' }).click();
     await expect(signedIn(page)).toBeVisible();
     expect(visits.at(-1)?.get('prompt')).toBe('select_account');
+});
+
+test('the sign-in to an MCP server is finished by who comes back without being signed in', async ({ page }) => {
+    const { visits } = await playEntra(page);
+    const results: unknown[] = [];
+    await page.route('**/v1/credential_sign_ins', (route) => {
+        results.push(route.request().postDataJSON());
+        const error = { type: 'invalid_request_error', message: 'The server refused the code.' };
+        return route.fulfill({ status: 400, json: { error } });
+    });
+    // both sign-ins hand over a `code` and a `state`; Entra's must not get the server's, nor the other way round
+    const back = new URLSearchParams({ code: 'of the server', state: 'started here', iss: 'https://mcp.example.com' });
+    await page.goto(`/oauth/callback?${back}`);
+    await expect(page.getByText('The server refused the code.')).toBeVisible();
+    expect(visits).toHaveLength(1);
+    expect(results).toEqual([
+        {
+            code: 'of the server',
+            state: 'started here',
+            iss: 'https://mcp.example.com',
+            error: null,
+            error_description: null,
+        },
+    ]);
 });

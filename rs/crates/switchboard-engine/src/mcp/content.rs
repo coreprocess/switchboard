@@ -55,13 +55,35 @@ pub(crate) fn tool_result(result: Value) -> (Vec<ContentBlock>, bool) {
         return (vec![ContentBlock::text(text)], true);
     };
     let mut content: Vec<ContentBlock> = result.content.into_iter().map(part).collect();
+    if let Some(value) = result.structured_content {
+        let texts: Vec<&str> = content.iter().filter_map(ContentBlock::as_text).collect();
+        if !is_said(&value, &texts) {
+            content.push(ContentBlock::text(value.to_string()));
+        }
+    }
     if content.is_empty() {
-        content.push(ContentBlock::text(match result.structured_content {
-            Some(value) => value.to_string(),
-            None => "(empty result)".to_owned(),
-        }));
+        content.push(ContentBlock::text("(empty result)"));
     }
     (content, result.is_error)
+}
+
+/// Whether the texts of a result have its structured content already. Servers repeat it there as JSON, for clients that
+/// do not know it; many wrap a plain value or a list, whose items are texts of their own, in an object with one field.
+fn is_said(value: &Value, texts: &[&str]) -> bool {
+    let is_text = |text: &&str| match value {
+        Value::String(string) => string == text,
+        value => serde_json::from_str(text).is_ok_and(|said: Value| said == *value),
+    };
+    if texts.iter().any(is_text) {
+        return true;
+    }
+    match value {
+        Value::Array(items) => !items.is_empty() && items.iter().all(|item| is_said(item, texts)),
+        Value::Object(fields) if fields.len() == 1 => {
+            fields.values().all(|inner| is_said(inner, texts))
+        }
+        _ => false,
+    }
 }
 
 fn part(value: Value) -> ContentBlock {
@@ -123,6 +145,31 @@ mod tests {
         assert!(content[2].as_text().is_some(), "these bytes are no image");
         assert_eq!(content[3].as_text(), Some("file:///a\ninner"));
         assert_eq!(content[4].as_text(), Some("b https://example.com/b"));
+    }
+
+    #[test]
+    fn structured_content_comes_along_unless_the_texts_have_it() {
+        let texts = |texts: &[&str], structured: Value| {
+            let parts: Vec<Value> = texts
+                .iter()
+                .map(|text| json!({"type": "text", "text": text}))
+                .collect();
+            let (content, _) =
+                tool_result(json!({"content": parts, "structuredContent": structured}));
+            let said = content.iter().filter_map(ContentBlock::as_text);
+            said.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(&["Found 3 rows."], json!({"rows": 3})),
+            ["Found 3 rows.", "{\"rows\":3}"]
+        );
+        for (said, structured) in [
+            (vec!["{\n  \"rows\": 3\n}"], json!({"rows": 3})),
+            (vec!["plain"], json!({"result": "plain"})),
+            (vec!["1", "{\"a\": 2}"], json!({"result": [1, {"a": 2}]})),
+        ] {
+            assert_eq!(texts(&said, structured), said);
+        }
     }
 
     #[test]

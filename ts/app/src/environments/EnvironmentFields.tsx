@@ -3,10 +3,11 @@ import { useIsAdmin } from '../signin/SignInContext.ts';
 import { useIsEditing } from '../ui/Editing.ts';
 import { LinesField, SwitchField, TextField } from '../ui/fields.tsx';
 import { hostProblem } from '../ui/hosts.ts';
-import { MetadataField } from '../ui/MetadataField.tsx';
 import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
+import { BuiltInTools } from './BuiltInTools.tsx';
 import { type EnvironmentForm, lacksPackageHosts, packageProblem } from './environmentForm.ts';
+import { McpServers } from './McpServers.tsx';
 
 const MANAGERS = [
     { key: 'apt', label: 'apt (Ubuntu)', placeholder: 'jq' },
@@ -30,7 +31,10 @@ export function EnvironmentFields({ form, onChange }: Props) {
                     onChange={(description) => onChange({ description })}
                 />
             </Section>
-            <Section title="Packages" about="Installed when a sandbox is created, one name per line.">
+            <Section
+                title="Packages"
+                about="Installed when a sandbox is created, one name per line. After a change, agents get a new sandbox."
+            >
                 <div className={row}>
                     {MANAGERS.map(({ key, label, placeholder }) => (
                         <LinesField
@@ -79,7 +83,7 @@ export function EnvironmentFields({ form, onChange }: Props) {
                             onChange={(allowsPackageManagers) => onChange({ allowsPackageManagers })}
                         />
                         <SwitchField
-                            label="Also the hosts of the agent’s MCP servers"
+                            label="Also the hosts of the MCP servers below"
                             value={form.allowsMcpServers}
                             onChange={(allowsMcpServers) => onChange({ allowsMcpServers })}
                         />
@@ -93,9 +97,8 @@ export function EnvironmentFields({ form, onChange }: Props) {
                     </MessageBar>
                 )}
             </Section>
-            <Section title="Metadata" about="Names and values of your own. Agents do not see them.">
-                <MetadataField value={form.metadata} onChange={(metadata) => onChange({ metadata })} />
-            </Section>
+            <BuiltInTools rules={form.tools} onChange={(tools) => onChange({ tools })} />
+            <McpServers servers={form.servers} onChange={(servers) => onChange({ servers })} />
         </>
     );
 }

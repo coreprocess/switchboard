@@ -7,7 +7,3 @@ export function download(name: string, content: Blob) {
     link.click();
     URL.revokeObjectURL(url);
 }
-
-export function downloadText(name: string, text: string, type = 'text/plain') {
-    download(name, new Blob([text], { type }));
-}

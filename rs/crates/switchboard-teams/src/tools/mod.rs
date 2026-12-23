@@ -1,189 +1,126 @@
-//! Switchboard's tools for agents. They act in the session's own channel only. Each call is carried out at most
-//! once: its row is inserted before it runs and its result is stored, so a pod that takes over a session answers
-//! pending calls from the stored result instead of repeating them.
+//! Switchboard's tools for agents whose crew has a channel. Everybody in the crew may read all threads of its channels;
+//! to write in one, an agent has to be registered for it. Results say plainly what happened.
 
 pub mod definitions;
-mod handlers;
 mod inputs;
+mod managing;
 mod reading;
-pub mod waits;
+mod writing;
 
-use serde_json::Value;
-use switchboard_core::{content::ContentBlock, event::IncomingEvent};
-use time::OffsetDateTime;
+use switchboard_core::{
+    Error as CoreError,
+    agent::Agent,
+    service::{IntegrationCall, SandboxFiles, ToolOutput},
+    text::quoted,
+};
 
 use crate::{
     error::{Error, Result},
     platform::PlatformError,
-    store::{
-        bindings::Binding,
-        sessions::SessionEntry,
-        tool_calls::{CallStatus, ToolCall, Watched},
-    },
+    store::{channels::ChannelEntry, threads::ThreadKey},
     switchboard::Switchboard,
 };
 use definitions::ToolName;
 
-const READ_ACCESS_DENIED: &str = "Switchboard is currently not allowed to read this channel’s messages. \
-    Switchboard has warned the channel and notified its admins, so there is no need to report it. Posting (your \
-    answers, send_update, start_new_conversation) still works.";
-const INTERRUPTED: &str = "Switchboard was restarted while carrying out this call; it may or may not have taken \
-    effect. Check before repeating it.";
+const READ_ACCESS_DENIED: &str = "Switchboard is currently not allowed to read this channel's messages. It has told \
+    the channel and its admins, so there is no need to report it. Posting still works.";
 
-/// The calling session and its channel.
-pub struct ToolContext {
-    pub entry: SessionEntry,
-    pub binding: Binding,
+/// The agent that calls a tool, with the channels of its crew.
+struct Caller<'a> {
+    agent: &'a Agent,
+    channels: Vec<ChannelEntry>,
+    sandbox: &'a dyn SandboxFiles,
 }
 
-/// What a tool call comes to.
-enum Reply {
-    /// A result for the agent.
-    Value(Value),
-    /// A `wait`, answered later: until when at the latest, and the conversation it watches.
-    Wait {
-        until: OffsetDateTime,
-        watched: Option<Watched>,
-    },
-}
+impl Caller<'_> {
+    fn channel(&self, id: &str) -> Result<&ChannelEntry> {
+        let found = self.channels.iter().find(|channel| channel.id == id.trim());
+        found.ok_or_else(|| {
+            Error::refused(format!(
+                "your crew has no such channel; it has: {}",
+                self.channel_list()
+            ))
+        })
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallState {
-    Answered,
-    /// A `wait` call; it is answered when the wait ends.
-    Waiting,
-    /// Another pod started the call moments ago and its result is not stored yet; look again later.
-    Pending,
+    /// The named channel, or the only one there is.
+    fn channel_or_only(&self, id: Option<&str>) -> Result<&ChannelEntry> {
+        match (id, self.channels.as_slice()) {
+            (Some(id), _) => self.channel(id),
+            (None, [only]) => Ok(only),
+            (None, _) => Err(Error::refused(format!(
+                "channel_id: your crew has several channels, name one: {}",
+                self.channel_list()
+            ))),
+        }
+    }
+
+    fn thread(&self, id: &str) -> Result<(ThreadKey, &ChannelEntry)> {
+        let thread = ThreadKey::parse(id).ok_or_else(|| {
+            Error::refused("thread_id: use an ID as messages and teams_list_threads give it")
+        })?;
+        let channel = self.channel(&thread.channel_id)?;
+        Ok((thread, channel))
+    }
+
+    fn channel_list(&self) -> String {
+        let names = self.channels.iter();
+        names
+            .map(|channel| format!("{} ({})", channel.id, quoted(&channel.place())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 impl Switchboard {
-    /// Answers a call, carrying it out the first time.
-    pub async fn answer_call(
+    /// Carries out a call. What the agent can solve or work around is an answer; an error is one of Switchboard's own.
+    pub async fn call_tool(
         &self,
-        session_id: &str,
-        event_id: &str,
-        tool: &str,
-        input: &Value,
-    ) -> Result<CallState> {
-        if !self
-            .store
-            .start_call(session_id, event_id, tool, self.now())
-            .await?
-        {
-            return self.answer_known_call(session_id, event_id).await;
-        }
-        let (result, is_error) = match self.run_call(session_id, tool, input).await {
-            Ok(Reply::Value(value)) => (value.to_string(), false),
-            Ok(Reply::Wait { until, watched }) => {
-                self.store
-                    .start_wait(session_id, event_id, until, watched.as_ref())
-                    .await?;
-                tracing::info!(session_id, watching = watched.is_some(), "wait started");
-                self.end_wait_for_queued_message(session_id).await?;
-                return Ok(CallState::Waiting);
+        call: IntegrationCall<'_>,
+    ) -> switchboard_core::Result<ToolOutput> {
+        let done = self.run_tool(&call).await;
+        let (agent_id, tool) = (&call.agent.id, call.tool);
+        tracing::info!(
+            agent_id,
+            tool,
+            is_error = done.is_err(),
+            "tool call carried out"
+        );
+        match done {
+            Ok(output) => Ok(output),
+            Err(error @ (Error::Database(_) | Error::Core(CoreError::Internal(_)))) => {
+                Err(error.into())
             }
-            Err(error) => (failure(tool, &error), true),
-        };
-        tracing::info!(session_id, tool, is_error, "tool call carried out");
-        let finished = self
-            .store
-            .finish_call(session_id, event_id, &result, is_error)
-            .await?;
-        if let Some(call) = finished {
-            self.send_result(&call).await?;
-        }
-        Ok(CallState::Answered)
-    }
-
-    /// A call seen before: its result is sent unless it reached the session already.
-    async fn answer_known_call(&self, session_id: &str, event_id: &str) -> Result<CallState> {
-        let Some(call) = self.store.call(session_id, event_id).await? else {
-            return Ok(CallState::Pending);
-        };
-        match call.status {
-            CallStatus::Waiting => return Ok(CallState::Waiting),
-            CallStatus::Done => {
-                self.send_result(&call).await?;
-                return Ok(CallState::Answered);
+            Err(Error::Platform(PlatformError::ReadDenied)) => {
+                Ok(ToolOutput::error(READ_ACCESS_DENIED))
             }
-            CallStatus::Started => {}
+            Err(error) => Ok(ToolOutput::error(format!("{tool}: {}", error.reason()))),
         }
-        // only the pod with the lease carries out calls; a started call without a result for longer than a lease
-        // was cut off (its pod died): it is answered as interrupted rather than carried out twice
-        if call.started_at + self.timing.lease > self.now() {
-            return Ok(CallState::Pending);
-        }
-        let interrupted = self
-            .store
-            .finish_call(session_id, event_id, INTERRUPTED, true)
-            .await?;
-        let Some(call) = interrupted else {
-            return Ok(CallState::Pending);
+    }
+
+    async fn run_tool(&self, call: &IntegrationCall<'_>) -> Result<ToolOutput> {
+        let tool = ToolName::try_from(call.tool.to_owned()).map_err(Error::Refused)?;
+        let caller = Caller {
+            agent: call.agent,
+            channels: self.store.crew_channels(&call.agent.crew_id).await?,
+            sandbox: call.sandbox,
         };
-        self.send_result(&call).await?;
-        Ok(CallState::Answered)
-    }
-
-    /// Sends a finished call's result to its session, once.
-    pub async fn send_result(&self, call: &ToolCall) -> Result<()> {
-        if call.answered_at.is_some() {
-            return Ok(());
+        if caller.channels.is_empty() {
+            return Err(Error::refused("your crew has no channel any more"));
         }
-        let result = IncomingEvent::CustomToolResult {
-            custom_tool_use_id: call.event_id.clone(),
-            content: vec![ContentBlock::text(
-                call.result.as_deref().unwrap_or_default(),
-            )],
-            is_error: call.is_error,
-        };
-        match self.sessions.send(&call.session_id, vec![result]).await {
-            Ok(_) | Err(switchboard_core::Error::NotFound(_)) => {}
-            // a session waits for the result from the moment its log shows the call, so it was answered another way:
-            // by an interrupt, or by an admin in the web app
-            Err(switchboard_core::Error::Conflict(_)) => {
-                tracing::info!(
-                    session_id = call.session_id,
-                    "tool result not needed any more"
-                );
-            }
-            Err(error) => return Err(error.into()),
-        }
-        self.store
-            .set_answered(&call.session_id, &call.event_id, self.now())
-            .await?;
-        Ok(())
-    }
-
-    async fn run_call(&self, session_id: &str, tool: &str, input: &Value) -> Result<Reply> {
-        let name = ToolName::parse(tool)
-            .ok_or_else(|| Error::refused(format!("unknown tool '{tool}'")))?;
-        let entry = self
-            .store
-            .session_entry(session_id)
-            .await?
-            .filter(SessionEntry::is_active)
-            .ok_or_else(|| Error::refused("this session has ended"))?;
-        // after a disconnect nothing reaches the channel any more, also not from sessions still running
-        let binding =
-            self.store.binding(&entry.channel()).await?.ok_or_else(|| {
-                Error::refused("the channel is no longer connected to Switchboard")
-            })?;
-        self.run_tool(name, &ToolContext { entry, binding }, input)
-            .await
-    }
-}
-
-/// A failure as the agent reads it, so it can act on it.
-fn failure(tool: &str, error: &Error) -> String {
-    match error {
-        Error::Refused(reason) => format!("{tool}: {reason}"),
-        Error::Platform(PlatformError::InvalidCursor) => format!("{tool}: {error}"),
-        Error::Platform(PlatformError::ReadDenied) => {
-            format!("{tool} failed: {READ_ACCESS_DENIED}")
-        }
-        _ => {
-            tracing::warn!(%error, tool, "tool call failed");
-            format!("{tool} failed: {}", error.reason())
+        let input = call.input;
+        match tool {
+            ToolName::Reply => self.reply(&caller, inputs::read(input)?).await,
+            ToolName::OpenThread => self.open(&caller, inputs::read(input)?).await,
+            ToolName::Register => self.register(&caller, inputs::read(input)?).await,
+            ToolName::Release => self.release(&caller, inputs::read(input)?).await,
+            ToolName::ListThreads => self.list_threads(&caller, inputs::read(input)?).await,
+            ToolName::ReadThread => self.read_thread(&caller, inputs::read(input)?).await,
+            ToolName::DescribeThread => self.describe(&caller, inputs::read(input)?).await,
+            ToolName::React => self.react(&caller, inputs::read(input)?).await,
+            ToolName::PostCard => self.show_new_card(&caller, inputs::read(input)?).await,
+            ToolName::UpdateCard => self.change_card(&caller, inputs::read(input)?).await,
+            ToolName::NotifyAdmins => self.notify_admins(&caller, inputs::read(input)?).await,
         }
     }
 }

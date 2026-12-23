@@ -5,10 +5,10 @@ use std::{path::PathBuf, sync::Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use switchboard_core::{
-    agent::Effort,
     azure::{TokenError, TokenSource},
     content::Message,
     model::{ModelInfo, ModelRequest, Processing, Provider, TextSink},
+    setup::Effort,
 };
 use url::Url;
 

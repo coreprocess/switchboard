@@ -35,7 +35,7 @@ pub enum McpError {
     Cancelled,
 }
 
-/// What calls of MCP servers need; shared by all sessions of a pod.
+/// What calls of MCP servers need; shared by everything a pod runs.
 #[derive(Clone)]
 pub struct McpHttp {
     http: reqwest::Client,
@@ -70,8 +70,13 @@ impl McpHttp {
     }
 }
 
-/// An error of the HTTP client with its causes, but without the URL, whose query may hold secrets.
+/// What went wrong, in words for people. The causes go to the log, without the URL, whose query may hold secrets.
 fn describe(error: &reqwest::Error) -> String {
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        tracing::debug!(cause = %inner, "a request to an MCP server failed");
+        cause = inner.source();
+    }
     let kind = if error.is_timeout() {
         "the server took too long to answer"
     } else if error.is_connect() {
@@ -79,11 +84,5 @@ fn describe(error: &reqwest::Error) -> String {
     } else {
         "the connection to the server broke"
     };
-    let mut text = kind.to_owned();
-    let mut cause = std::error::Error::source(error);
-    while let Some(inner) = cause {
-        text = format!("{text}: {inner}");
-        cause = inner.source();
-    }
-    text
+    kind.to_owned()
 }

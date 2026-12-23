@@ -1,7 +1,7 @@
 import { Button, MessageBar, MessageBarBody, makeStyles, mergeClasses } from '@fluentui/react-components';
 import { FolderOpenRegular } from '@fluentui/react-icons';
 import type { EncodedFile, Skill } from '@this/switchboard-api/types.ts';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { CodeBlock } from '../ui/CodeBlock.tsx';
 import { FormDialog } from '../ui/FormDialog.tsx';
 import { formatBytes } from '../ui/format.ts';
@@ -15,13 +15,15 @@ const useStyles = makeStyles({ input: { display: 'none' }, choose: { alignSelf: 
 type Props = {
     title: string;
     submitLabel: string;
+    /** Who feels the change. */
+    notice?: ReactNode;
     submit: (files: EncodedFile[]) => Promise<Skill>;
     onDone: (skill: Skill) => void;
     onClose: () => void;
 };
 
 /** Takes a whole folder and shows what is in it before it is sent. */
-export function UploadDialog({ title, submitLabel, submit, onDone, onClose }: Props) {
+export function UploadDialog({ title, submitLabel, notice, submit, onDone, onClose }: Props) {
     const styles = useStyles();
     const { flush, quiet } = useLayoutStyles();
     const input = useRef<HTMLInputElement>(null);
@@ -39,6 +41,7 @@ export function UploadDialog({ title, submitLabel, submit, onDone, onClose }: Pr
                 A skill is a folder with a file {MAIN_FILE} at its top, which begins with the skill’s name and
                 description.
             </p>
+            {notice !== undefined && <p className={flush}>{notice}</p>}
             <Button className={styles.choose} icon={<FolderOpenRegular />} onClick={() => input.current?.click()}>
                 Choose a folder
             </Button>
