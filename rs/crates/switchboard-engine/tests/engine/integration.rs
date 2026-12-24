@@ -231,7 +231,8 @@ async fn a_result_without_its_file_reaches_the_agent() {
     stage.start_with(vec![board(&stage)]);
     let lead = stage.lead("Hello").await;
     let lose = [("lose", json!({}))];
-    let out = tokio::time::timeout(Duration::from_secs(15), stage.run(&lead, &lose)).await;
+    // a new sandbox can take long while all tests run
+    let out = tokio::time::timeout(Duration::from_secs(60), stage.run(&lead, &lose)).await;
     let (text, is_error) = out.expect("nothing hangs").remove(0);
     assert!(is_error && text.starts_with("Here it is."), "{text}");
     assert!(text.contains("are missing"), "{text}");

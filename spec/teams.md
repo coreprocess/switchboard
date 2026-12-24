@@ -100,7 +100,7 @@ with the channel, and links to the web app. It checks the read access on the spo
 - **The first one wins.** One conditional write decides, whichever pods the agents run on. Everybody else is told who is
   registered.
 - **Writing registers.** An agent that replies or posts a card in a thread nobody is registered for is registered by
-  that. What Switchboard or Teams refuses, a card or a file for example, registers nobody. When Teams does not say
+  that. What Switchboard or Teams refuses, a card or a picture for example, registers nobody. When Teams does not say
   whether it took a message, the agent is registered and told so. An agent that opens a thread is registered for it,
   unless another one was faster: then it learns that it opened the thread, but may not write there.
 - **It lasts** until the agent releases the thread, the agent is deleted, or the channel goes to another crew or to
@@ -121,8 +121,8 @@ nothing else. What an agent writes in its own turn never appears in Teams; only 
 
 | Tool | Input | Effect |
 |---|---|---|
-| `teams_reply` | `thread_id`, `text`, `mentions`, `files`, `more_follows` | Posts in a thread. `more_follows` marks an interim message: the thread keeps waiting. |
-| `teams_open_thread` | `channel_id`, `text`, `mentions`, `files`, `title`, `summary`, `tags` | Starts a thread and registers the agent |
+| `teams_reply` | `thread_id`, `text`, `mentions`, `pictures`, `more_follows` | Posts in a thread. `more_follows` marks an interim message: the thread keeps waiting. |
+| `teams_open_thread` | `channel_id`, `text`, `mentions`, `pictures`, `title`, `summary`, `tags` | Starts a thread and registers the agent |
 | `teams_register` | `thread_id` | Registers the agent and answers with the latest messages |
 | `teams_release` | `thread_id` | Ends the registration and says who is told from now on |
 | `teams_list_threads` | `channel_id`, `waiting`, `registered` (`me`, `anyone`, `nobody` or an agent's ID), `tags`, `text`, `page` | Threads by latest activity, 20 per page |
@@ -139,12 +139,18 @@ registered now, or that only a part of a long text was posted.
 **Text** is Markdown, at most 100,000 characters. A long text becomes several messages. Mentions (at most 20) go to the
 end of the last one.
 
-**Files** come from the sandbox, at most five per message and `ATTACHMENT_MAX_MB` each. Pictures show in the message; a
-large one is scaled down and linked as well. Teams does not let bots post other files in channels, so they appear as
-links to a page of the web app. It asks for the sign-in and then offers the file for download. Everyone with a role in
-Switchboard who has the link gets the file, whatever their rights in the workspaces; without a role nobody does. The
-token in the link cannot be guessed, and Switchboard keeps only its hash. The link ends after 90 days or when the
-channel is removed.
+**Pictures** come from the sandbox, at most five per message and `ATTACHMENT_MAX_MB` each, and show in the message. A
+large one is scaled down, and the agent is told so. Teams does not let bots attach other files in channels.
+
+**Artifacts.** Everything else goes into an artifact, whose address the agent writes into its message or card. An
+address opens nothing by itself. So the result of posting says when somebody the message mentions cannot open the
+artifact, and when it is not shared with the channel's team as a whole. For private and shared channels nobody can say
+who is in them, and the result says that. When the artifacts' service does not answer, the message is posted all the
+same.
+
+An address in a message of a person works like an attachment: the agent that gets the message may use the artifact as
+long as the person may. Addresses the agent only finds in a thread's history give nothing, and neither do those it wrote
+on a card itself when someone clicks there.
 
 ## Cards
 

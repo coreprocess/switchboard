@@ -103,18 +103,6 @@ create table teams_posts (
 create index teams_posts_thread on teams_posts (channel_id, root_id);
 create index teams_posts_agent on teams_posts (agent_id) where agent_id is not null;
 
--- Files agents posted. Bots cannot attach files to messages in channels, so people get a link.
-create table teams_files (
-    -- SHA-256 of the token in the link
-    token_hash bytea primary key,
-    channel_id text not null references channels on delete cascade,
-    name       text not null,
-    content    bytea not null,
-    created_at timestamptz not null default now()
-);
-create index teams_files_channel on teams_files (channel_id);
-create index teams_files_age on teams_files (created_at);
-
 -- What Teams reported and nobody has handled yet. An activity is kept from its arrival until it is handled, so that
 -- another pod goes on with it when the first one dies. This is no copy of messages: a handled activity is emptied. Its key
 -- stays for some days and tells that it was there, since Teams may deliver an activity twice.

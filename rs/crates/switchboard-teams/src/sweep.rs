@@ -7,8 +7,6 @@ use crate::{error::Result, moment::utc_day, store::seen::Once, switchboard::Swit
 
 /// Longer than edits of messages count (`teams::bot`), which look at what arrived.
 const SEEN_KEPT_FOR: Duration = Duration::from_secs(8 * 24 * 60 * 60);
-/// Links to files agents posted work this long.
-pub const FILES_KEPT_FOR_DAYS: i32 = 90;
 
 /// Pods that started together do not sweep together.
 pub fn jittered(base: Duration) -> Duration {
@@ -61,7 +59,6 @@ impl Switchboard {
             return Ok(());
         }
         self.store.prune_seen(now - SEEN_KEPT_FOR).await?;
-        self.store.prune_activities(now - SEEN_KEPT_FOR).await?;
-        Ok(self.store.prune_files(FILES_KEPT_FOR_DAYS).await?)
+        Ok(self.store.prune_activities(now - SEEN_KEPT_FOR).await?)
     }
 }

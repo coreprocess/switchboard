@@ -3,6 +3,8 @@
 use serde_json::json;
 use switchboard_core::model::ToolSpec;
 
+use super::artifacts;
+
 /// What the model is told about a tool.
 pub(crate) fn spec(name: &str) -> ToolSpec {
     let (description, properties, required) = match name {
@@ -101,35 +103,9 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
             }),
             json!(["file_path"]),
         ),
-        "mcp_download" => (
-            "Fetches the file behind a link of one of your MCP servers and writes it into the sandbox. Use it for \
-             the download links the servers' tools return, such as the files of a result, even if a server's \
-             description tells you to use curl: the sandbox may not reach the server. The link must have the \
-             scheme, host and port of one of your MCP servers. The request is a plain GET without credentials or \
-             other headers, and a redirect is not followed. At most 30 MB per file.",
-            json!({
-                "url": {"type": "string", "description": "The link, complete, as the server's tool returned it."},
-                "file_path": {
-                    "type": "string",
-                    "description": "Where the file is written, from the working directory; directories are created \
-                                    and an existing file is replaced.",
-                },
-            }),
-            json!(["url", "file_path"]),
-        ),
-        "mcp_upload" => (
-            "Sends a file from the sandbox to an upload link of one of your MCP servers, in place of `curl -T` in \
-             the sandbox, which may not reach the server. The request is a plain PUT with the file as its body, \
-             without credentials or other headers, and a redirect is not followed. The link must have the scheme, \
-             host and port of one of your MCP servers. If a server gives you a link to upload into and asks for the \
-             file's name after it, add the name yourself, percent-encoded. At most 30 MB per file.",
-            json!({
-                "url": {"type": "string", "description": "The address the file is sent to."},
-                "file_path": {"type": "string", "description": "The file in the sandbox."},
-            }),
-            json!(["url", "file_path"]),
-        ),
-        other => unreachable!("'{other}' is no built-in tool"),
+        other => {
+            artifacts::spec(other).unwrap_or_else(|| unreachable!("'{other}' is no built-in tool"))
+        }
     };
     ToolSpec {
         name: name.to_owned(),

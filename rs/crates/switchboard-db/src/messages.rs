@@ -6,7 +6,7 @@ use sqlx::types::Json;
 use switchboard_core::{
     Error, Result,
     event::EventBody,
-    message::{CardAction, NewMessage, Sender},
+    message::{CardAction, MessageArtifact, NewMessage, Sender},
     space::Person,
 };
 
@@ -37,6 +37,7 @@ async fn append(
                 text: message.text.clone(),
                 files,
                 card: message.card.clone(),
+                artifacts: message.artifacts.clone(),
             },
         )
         .await?;
@@ -131,6 +132,15 @@ pub(crate) async fn set_working(
 }
 
 impl Db {
+    /// Whether a message with this key was delivered.
+    pub async fn is_delivered(&self, key: &str) -> Result<bool> {
+        sqlx::query_scalar("select exists (select 1 from events where delivery_key = $1)")
+            .bind(key)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Error::internal)
+    }
+
     /// See `AgentService::send`.
     pub async fn send(&self, agent_id: &str, message: &NewMessage, by: By<'_>) -> Result<String> {
         let mut tx = self.begin().await?;
@@ -158,6 +168,7 @@ impl Db {
         action: CardAction,
         version: i32,
         by: &Person,
+        artifacts: Vec<MessageArtifact>,
     ) -> Result<String> {
         let mut tx = self.begin().await?;
         let agent = lock(&mut tx, agent_id).await?;
@@ -190,6 +201,7 @@ impl Db {
         }
         let message = NewMessage {
             card: Some(action),
+            artifacts,
             ..NewMessage::text(Sender::Person { person: by.clone() }, "")
         };
         let mut log = EventLog::of(&agent);

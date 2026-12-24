@@ -1,5 +1,6 @@
 //! What people write, on its way to the agent that is registered for the thread or has the channel.
 
+use serde_json::Value;
 use switchboard_core::{
     Error as CoreError,
     id::random_token,
@@ -93,6 +94,7 @@ impl Switchboard {
                 text,
                 file_ids: &taken.file_ids,
                 card: None,
+                card_content: None,
                 activity: &activity,
             })
             .await?;
@@ -154,6 +156,7 @@ impl Switchboard {
             let message = NewMessage {
                 file_ids: notice.file_ids.to_vec(),
                 card: notice.card.clone(),
+                card_content: notice.card_content.clone(),
                 delivery_key: Some(notice.activity.to_owned()),
                 ..NewMessage::text(from, notice.text)
             };
@@ -219,6 +222,8 @@ pub struct Notice<'a> {
     pub text: &'a str,
     pub file_ids: &'a [String],
     pub card: Option<CardAction>,
+    /// The card as the person saw it.
+    pub card_content: Option<Value>,
     /// The activity that brought it.
     pub activity: &'a str,
 }

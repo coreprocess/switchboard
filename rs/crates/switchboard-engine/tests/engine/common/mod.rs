@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use switchboard_artifacts::testing::Shelf;
 use switchboard_core::{
     agent::{Agent, AgentStatus, BlockKind, Source},
     azure::{TokenError, TokenSource},
@@ -67,6 +68,16 @@ pub fn from_person(text: &str) -> NewMessage {
 impl Stage {
     pub async fn new(script: impl Fn(&ModelRequest) -> Answer + Send + Sync + 'static) -> Self {
         Self::with_config(EngineConfig::default(), script).await
+    }
+
+    /// With a service that keeps artifacts.
+    pub async fn with_shelf(
+        script: impl Fn(&ModelRequest) -> Answer + Send + Sync + 'static,
+    ) -> (Self, Arc<Shelf>) {
+        let mut stage = Self::new(script).await;
+        let shelf = Arc::new(Shelf::default());
+        stage.engine = stage.engine.clone().with_artifacts(Some(shelf.clone()));
+        (stage, shelf)
     }
 
     pub async fn with_config(

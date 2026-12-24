@@ -5,7 +5,6 @@ mod connection;
 mod content;
 mod credentials;
 pub mod oauth;
-mod transfer;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 

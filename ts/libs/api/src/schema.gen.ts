@@ -675,26 +675,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/posted_files/{token}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * A file an agent posted elsewhere, such as in a Teams channel. The link decides who may have it: its token cannot be
-         *     guessed, and people of that place need no right in a workspace.
-         */
-        get: operations["get_posted_file"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/professions": {
         parameters: {
             query?: never;
@@ -1006,6 +986,31 @@ export interface components {
             /** @description Replaces all deviations the agent has. */
             deviations: components["schemas"]["Deviations"];
         };
+        ArtifactDetails: {
+            /** @description What the crew may do, as long as the sender may. */
+            right: components["schemas"]["Right"];
+            title: string;
+            address: string;
+            /**
+             * Format: int32
+             * @description 0 when nothing was uploaded yet.
+             */
+            version: number;
+            /** Format: int32 */
+            file_count: number;
+            /** Format: int64 */
+            bytes: number;
+            /** @description The first files. */
+            files: components["schemas"]["ArtifactFile"][];
+            /** @description Who can open it, as far as the sender may know. */
+            open_to: string[];
+        };
+        ArtifactFile: {
+            /** @description Relative, with `/` between folders. */
+            path: string;
+            /** Format: int64 */
+            size: number;
+        };
         /** @description Why an agent cannot work; the text is for people. */
         Block: {
             kind: components["schemas"]["BlockKind"];
@@ -1284,6 +1289,8 @@ export interface components {
             text: string;
             files?: components["schemas"]["FileRef"][];
             card?: components["schemas"]["CardAction"] | null;
+            /** @description The artifacts whose addresses are in the message. */
+            artifacts?: components["schemas"]["MessageArtifact"][];
             /** @enum {string} */
             type: "message.received";
         } | {
@@ -1724,6 +1731,13 @@ export interface components {
             /** @description What to pass as `before` for the next page; absent on the last one. */
             next?: string | null;
         };
+        /** @description An artifact whose address is in a message, as it was when the message came. */
+        MessageArtifact: {
+            id: string;
+            /** @description Whether the crew can use it now. If it cannot, everything else is absent. */
+            outcome: components["schemas"]["Outcome"];
+            details?: components["schemas"]["ArtifactDetails"] | null;
+        };
         /** @description A text, files or both. */
         MessageInput: {
             text?: string;
@@ -1776,6 +1790,11 @@ export interface components {
             /** @enum {string} */
             type: "limited";
         };
+        /**
+         * @description What came of an address.
+         * @enum {string}
+         */
+        Outcome: "given" | "no_access" | "ended" | "unknown" | "unavailable";
         /** @description Packages installed when a sandbox is created. */
         Packages: {
             apt?: string[];
@@ -1889,6 +1908,8 @@ export interface components {
             /** @enum {string} */
             type: "cron";
         };
+        /** @enum {string} */
+        Right: "read" | "edit";
         /** @description What a person may do in a workspace. */
         Rights: {
             /** @description Start agents from professions; read, message, stop and delete one's own. */
@@ -4394,49 +4415,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["List_Person"];
-                };
-            };
-            /** @description The request was refused */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: components["schemas"]["ErrorDetail"];
-                    };
-                };
-            };
-            /** @description The request failed */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: components["schemas"]["ErrorDetail"];
-                    };
-                };
-            };
-        };
-    };
-    get_posted_file: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                token: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/octet-stream": components["schemas"]["Content"];
                 };
             };
             /** @description The request was refused */

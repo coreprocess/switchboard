@@ -17,7 +17,7 @@ use switchboard_db::run::Worker;
 
 use super::{
     Basis,
-    toolbox::{Toolbox, has_built_in, reads_files},
+    toolbox::{Toolbox, has_artifacts, has_sandbox, reads_files},
 };
 use crate::{
     crew::Member,
@@ -26,6 +26,8 @@ use crate::{
 };
 
 const APPENDIX: &str = include_str!("../../../../../prompt/switchboard-appendix.md");
+/// For agents that have the tools.
+const ARTIFACTS: &str = include_str!("../../../../../prompt/switchboard-artifacts.md");
 
 /// What an agent finds around it.
 pub(super) struct Surroundings {
@@ -109,9 +111,12 @@ pub(super) fn write(
     let mut parts = Vec::new();
     parts.extend(basis.setup.system.clone());
     parts.push(APPENDIX.trim().to_owned());
+    if has_artifacts(&toolbox.routes) {
+        parts.push(ARTIFACTS.trim().to_owned());
+    }
     parts.push(describe_agent(agent, around));
     parts.push(describe_model(basis));
-    if has_built_in(&toolbox.routes) {
+    if has_sandbox(&toolbox.routes) {
         parts.push(describe_sandbox(basis, around));
     }
     if reads_files(&toolbox.routes) {

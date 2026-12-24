@@ -7,7 +7,7 @@ use axum::{
 use serde_json::{Value, json};
 use switchboard_server::identity::Authenticator;
 
-use crate::common::{Server, data_of, id_of};
+use crate::common::{Server, data_of, id_of, read};
 
 /// "---\nname: ops\ndescription: Looks at logs\n---\n"
 const SKILL: &str = "LS0tCm5hbWU6IG9wcwpkZXNjcmlwdGlvbjogTG9va3MgYXQgbG9ncwotLS0K";
@@ -435,11 +435,31 @@ async fn files_come_back_as_downloads_of_the_agent_that_has_them() {
         response.headers()[header::X_CONTENT_TYPE_OPTIONS],
         "nosniff"
     );
+}
 
-    let upload = Request::post("/v1/files?name=..%2Fx")
-        .body(Body::from("x"))
-        .expect("a request");
-    assert_eq!(server.raw(upload).await.status(), StatusCode::BAD_REQUEST);
+#[tokio::test]
+async fn uploads_are_checked() {
+    let server = Server::open().await;
+    let upload = async |name: &str, content: Vec<u8>| {
+        let request = Request::post(format!("/v1/files?name={name}")).body(Body::from(content));
+        read(server.raw(request.expect("a request")).await).await
+    };
+    for (name, content) in [
+        ("..%2Fx", "x"),
+        // becomes a slash when look-alikes are folded
+        ("a%EF%BC%8Fb", "x"),
+        ("a%0Ab", "x"),
+        // not as many characters as a name may have bytes, but more bytes
+        (&"%C3%BC".repeat(130), "x"),
+        ("empty", ""),
+    ] {
+        let (status, _) = upload(name, content.into()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
+    let (status, _) = upload("large", vec![b'x'; 30 * 1024 * 1024 + 1]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let (_, stored) = upload("%5Bteams%5D.csv", b"x".to_vec()).await;
+    assert_eq!(stored["name"], "[user-typed teams].csv");
 }
 
 #[tokio::test]

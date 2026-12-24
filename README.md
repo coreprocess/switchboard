@@ -7,6 +7,7 @@ Switchboard is a self-hosted agent platform. It runs agents, gives them isolated
 - **Models** are the Claude and OpenAI deployments of your Azure AI resources. The web app shows where each model processes data and what it costs.
 - **Sandboxes** are Azure Container Apps Sandboxes with limited network access and without secrets.
 - **Memory** is a set of files with history, shared between the agents that have it.
+- **Artifacts** are what agents make for people, such as reports and tables. They are kept in Lighttable, where people open them in the browser.
 - **Teams channels** are assigned to an agent, which answers there, opens threads and places cards.
 - **Local agents** such as Claude Code work with Switchboard's agents for their person, over the Model Context Protocol (MCP).
 - **Workspaces** keep things apart, and each person has rights per workspace.
@@ -22,11 +23,14 @@ Switchboard is a self-hosted agent platform. It runs agents, gives them isolated
 | **Profession** | A stored setup for agents: environment, skills, memory, system prompt, model and effort, a budget, and the professions its agents may start themselves. It never runs itself. |
 | **Agent** | What runs: a conversation with a state. It is *working*, *sleeping* or *blocked*, and says why it is blocked. It starts from a profession, or someone assembles it. It keeps only what differs from its profession and follows it in everything else. |
 | **Crew** | An agent, its **lead**, and everyone started below it. They see and message each other. The crew has the budget. |
+| **Artifact** | A file or a folder with an address of its own, kept in [Lighttable](https://github.com/coreprocess/lighttable). A crew makes them, shares them with people, groups or other crews, and works with those whose address someone sends it. |
 | **Channel** | A channel in Teams that the bot was added to. An admin assigns it to an agent in the web app; one agent can have several. |
 
 **Agents and subagents.** An agent starts a subagent like itself, in the same sandbox or in one of its own, or from a profession it was given for that. It can change prompt, model, skills and memory of the subagent, but passes on only what it has itself. What the subagent says last comes back to it as a message.
 
 **Nothing blocks.** Tool calls that take long, subagents and approvals go on in the background; their results reach the agent like messages. You can write to an agent at any time, also with files, and it reads the message between two steps.
+
+**Artifacts.** Write the address of an artifact into a message, and the agent may use it like an attached file, as long as you may open it. The address with `/edit` at its end lets it change the artifact, too. The conversation shows whether it got it.
 
 **Loops.** To have something done every morning, tell an agent. It sets the loop itself, and the web app shows and ends it.
 
@@ -69,6 +73,7 @@ flowchart LR
     end
     P[(PostgreSQL)]
     X[MCP servers]
+    F[Lighttable]
     T <--> A
     W <--> A
     L <-- MCP --> A
@@ -77,6 +82,9 @@ flowchart LR
     E --> M
     E --> S
     E --> X
+    E --> F
+    X -- links --> F
+    W --> F
     S -. egress hook puts in credentials .-> A
 ```
 
@@ -134,7 +142,15 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 
 [spec/teams.md](spec/teams.md) describes how channels, threads and cards behave.
 
-### 6. Run it
+### 6. Artifacts (optional)
+
+With [Lighttable](https://github.com/coreprocess/lighttable), agents put files where people open them in the browser: reports, tables, documents. Without it they have no tools for that, and files stay in their conversations.
+
+1. Run Lighttable, with an app registration of its own.
+2. Give the identity of step 1 the app role `Lighttable.Service` there.
+3. Set `LIGHTTABLE_URL` and `LIGHTTABLE_CLIENT_ID`; `LIGHTTABLE_INTERNAL_URL` if the pods reach it under another address, such as that of its service in the cluster.
+
+### 7. Run it
 
 [examples/kubernetes/switchboard.yaml](examples/kubernetes/switchboard.yaml) has a service account, configuration, a deployment with two replicas, a disruption budget, a service and an ingress. Switchboard migrates its database on start. People and the Bot Framework reach it over public or private HTTPS, as your setup requires; only `/api/messages` has to be reachable for the Bot Framework.
 
@@ -170,6 +186,10 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 | `EGRESS_HOOK_URL` | no | Default `<PUBLIC_URL>/hooks/egress` |
 | **MCP servers** | | |
 | `MCP_IDENTITY_SERVERS` | no | The MCP servers Switchboard may sign in to with its own identity: `<address>=<client ID of the server's app registration>`, separated by commas |
+| **Artifacts** | | |
+| `LIGHTTABLE_URL` | no | Where people reach Lighttable; addresses of artifacts begin with it. Without it agents have no artifacts |
+| `LIGHTTABLE_CLIENT_ID` | with `LIGHTTABLE_URL`, unless that is on this machine | Client ID of Lighttable's app registration |
+| `LIGHTTABLE_INTERNAL_URL` | no | Where Switchboard calls it, default `LIGHTTABLE_URL` |
 | **Teams** | | |
 | `TEAMS_APP_ID` | no | The bot's app ID; without it the Teams part is off |
 | `TEAMS_TENANT_ID` | no | The bot's tenant; needed when `SWITCHBOARD_TENANTS` has several |
@@ -196,7 +216,6 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 | `/v1/agents/{id}/messages`, `…/stop`, `…/calls/{call_id}/decision`, `…/cards/{card_id}/click`, `DELETE …/loops/{loop_id}` | who may continue the agent | Writing to it, halting it, deciding a call that waits for approval, answering its cards, ending a loop |
 | `/v1/files` | *Run agents*, *Continue everything* or *Configure* in any workspace | Uploading a file for a message; only its uploader names it there |
 | `/v1/agents/{id}/files/{file_id}` | who may read the agent | A file one of its messages names |
-| `/v1/posted_files/{token}` | everyone with a role who has the link | A file an agent posted in a Teams channel |
 | `/v1/models`, `/v1/me` | everyone with a role | The models with place of processing, price and what they are good at; who is signed in |
 | `/v1/models/{id}/note` | admins | How strong a model is and what it is good at, for the agents that choose one |
 | `/v1/channels`, `/v1/channels/{id}/agent` | admins | The Teams channels and the agent of each |
@@ -206,7 +225,6 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 | `/hooks/egress` | token of a sandbox | Puts credentials into requests |
 | `/mcp` | users, with a token of `/oauth/mcp` | MCP server for local agents |
 | `/oauth/mcp/register`, `/authorize`, `/callback`, `/token`, `/.well-known/oauth-*` | everyone; a token needs a role | Sign-in of MCP clients |
-| `/transfers/{token}/{name}` | whoever has the link | Files of local agents: up (`PUT`) and down (`GET`) |
 | `/v1/sign_in_config` | everyone | What the web app needs to sign people in |
 | `/healthz`, `/readyz` | everyone | Liveness; readiness (the database answers) |
 
@@ -228,13 +246,12 @@ The second command, or `/mcp` in Claude Code, opens the browser for the sign-in.
 | `list_agents` | Lists the agents the person started, here or in the web app, with their subagents; with `all`, also those of others the person may read |
 | `get_status` | Tells whether an agent works, sleeps or is blocked and why, which of its calls run, which calls of it and its subagents wait for approval, its subagents, its loops and its cost |
 | `send_message` | Writes to an agent, which wakes it |
-| `read_messages` | Pages through what was said: messages, the agent's texts, files with links to download them, and calls that wait for approval |
+| `read_messages` | Pages through what was said: messages with the artifacts in them, the agent's texts, the names of its files, and calls that wait for approval |
 | `stop_agent` | Halts an agent and its subagents until the next message |
-| `create_upload` | Returns an address to upload files to, for `curl` |
 
 An agent is not a request with an answer: it works for as long as it needs, whether or not somebody waits. The tools that start, write and read can wait up to 50 seconds (`wait_seconds`) for an answer that may come soon.
 
-**Files** don't pass through the local agent's context. It uploads them with `curl` and names their IDs in a message; the agent finds them in its sandbox. A file the agent offers comes back as a download link. Nothing else of the sandbox leaves it this way. A file has at most 30 MB.
+**Files** go as [artifacts](#6-artifacts-optional): the local agent puts them into one with Lighttable's own MCP server and writes its address into the message, and the agent may use it as far as the person can. What the agent makes comes back the same way. Files an agent offered in its conversation are downloaded on its page in the web app.
 
 A local agent has its person's rights in each workspace; an admin's local agent has no more than a member, so an admin who wants to use one is entered as a member of the workspace. A tool call that a person has to approve cannot be decided through MCP: the local agent gets the link to the call in the web app for its person. What tools returned to an agent, what its model thought, and what agents wrote that are not open to local agents is left out.
 
@@ -246,11 +263,11 @@ A local agent has its person's rights in each workspace; an admin's local agent 
 - **Backup.** Back up the database, and keep `MASTER_KEY` separately. The database holds everything: definitions, agents, memory, skills and files.
 - **OAuth sign-ins.** An MCP server's authorisation server must allow the redirect URI `<PUBLIC_URL>/oauth/callback`, a page of the web app. Only the person who began a sign-in can finish it. Whoever may configure a workspace connects credentials in the web app; Switchboard refreshes the tokens.
 - **MCP servers without a sign-in.** An MCP server that takes tokens of applications (Microsoft Entra ID, client credentials) needs neither a token nor a person's sign-in: name it in `MCP_IDENTITY_SERVERS`, give Switchboard's identity the app role the server asks for, and, as an admin, add a credential of the kind *Switchboard's own identity*; **Check** signs in. An agent has it when its environment has it. A role counts from the next token on, within about an hour.
-- **Files of MCP servers.** Agents fetch files from their MCP servers and send files to them with `mcp_download` and `mcp_upload`: Switchboard makes the request, so a server needs to be reachable from Switchboard only, not from the sandboxes. A link must have the scheme, host and port of the server's address in the environment; links elsewhere, such as to an object store, are not carried, and a server that builds its links from a configured address has to be given the one Switchboard calls it at. At most 30 MB per file. Every environment with an MCP server offers the two tools unless they are turned off there.
+- **Files of MCP servers.** A server that hands out large results, or takes files, works with links of Lighttable: the agent makes one for a single artifact with `artifact_link` and passes it to the server's tool, which reads from it or uploads to it within the hour. So the server has to reach Lighttable; the agent's sandbox needs to reach neither. [Lighttable describes the links](https://github.com/coreprocess/lighttable/blob/main/spec/links.md).
 - **GitHub Apps.** Agents can work on GitHub as a GitHub App, without any stored secret. Import the app's private key into Azure Key Vault as an RSA key that may only `sign`, and let Switchboard's identity sign with it (role *Key Vault Crypto User*, or a custom role with the action `keys/sign`), or a managed identity per app that trusts the pods' service account with a federated credential. As an admin, add a credential of the kind *GitHub App* with the app's client ID, the key's address and the accounts the app is installed for; **Check** gets a token for each of them. Scripts and GitHub's MCP server then get tokens of one hour, each for the account the request is about. Put apps with different rights into different environments: an agent uses those of its own.
-- **MCP clients** stay signed in for up to 30 days. Switchboard asks Entra for the person's role at least once an hour while a client is in use; whoever lost it is signed out. A proxy in front must allow requests of 60 seconds and pass `/mcp`, `/oauth/mcp/*` and `/.well-known/oauth-*`, and `/transfers/*` with bodies of 30 MB. After a change of `MASTER_KEY`, clients have to be added and signed in again.
+- **MCP clients** stay signed in for up to 30 days. Switchboard asks Entra for the person's role at least once an hour while a client is in use; whoever lost it is signed out. A proxy in front must allow requests of 60 seconds and pass `/mcp`, `/oauth/mcp/*` and `/.well-known/oauth-*`. After a change of `MASTER_KEY`, clients have to be added and signed in again.
 - **Local agents.** Nothing is reachable over MCP unless a profession or an agent says so.
-- **Sandboxes** sleep after 15 minutes without use and are deleted with their agent. They are a work surface, not a store: after a change of an environment's packages, its agents get new sandboxes, and the files in the old ones are gone. Lasting results belong into memory, files the agent offers, or a system it writes to.
+- **Sandboxes** sleep after 15 minutes without use and are deleted with their agent. They are a work surface, not a store: after a change of an environment's packages, its agents get new sandboxes, and the files in the old ones are gone. Lasting results belong into memory, artifacts, files the agent offers, or a system it writes to.
 - **Budgets** block a crew when its cost at list prices reaches the limit, in total or per day, week or month. It goes on in the next period, or when someone raises the budget. Requests that are under way when the limit is reached may exceed it a little.
 - **Changes reach running agents.** Whoever saves a profession, an environment or a skill changes every agent that uses it, from its next step on; the web app says how many these are. A model whose prompt or tools change reads the conversation once more at full price and loses its earlier reasoning.
 - **Update to version 5.** It has a new model and takes nothing over from earlier versions: start it with an empty database.
@@ -259,16 +276,16 @@ A local agent has its person's rights in each workspace; an admin's local agent 
 
 - **Nothing secret enters a sandbox.** Scripts see a random placeholder; the egress hook replaces it in the headers of requests to the credential's hosts only. Switchboard itself calls MCP servers, so their tokens never reach a sandbox either.
 - **Switchboard's identity** signs in only to the MCP servers the configuration names, so an admin cannot send its tokens elsewhere. Each token is valid for that server's app registration alone. Only admins add such a credential, so it reaches the workspaces they choose.
-- **Network.** An environment's sandboxes reach the hosts it lists and nothing else, unless it is `unrestricted`. Beside that, an agent can move files between its sandbox and the hosts of its own MCP servers (`mcp_download`, `mcp_upload`): Switchboard then calls any path on such a host and port from its own place in the network, without a credential, and the settings of the server's single tools do not apply to it. Don't put an MCP server on a host that serves other things to whoever reaches it, or turn the two tools off in the environment.
+- **Network.** An environment's sandboxes reach the hosts it lists and nothing else, unless it is `unrestricted`. Artifacts pass by it: Switchboard itself moves files between Lighttable and the sandbox. An agent whose results must not leave its environment needs the artifact tools turned off there.
 - **Credentials** are encrypted with AES-256-GCM; the API never returns a secret. A secret for scripts goes only to the hosts it was entered for: when a host is added to the credential, the stored secret is removed and has to be entered again.
 - **Roles and rights.** The role is checked for whole groups of routes, the right in the workspace by every route, on every request, from the database: a right that was taken away is gone at once. An open stream of events is the exception: it ends after 30 minutes at the latest. Who may configure a workspace decides what its agents do, within what admins allow: the MCP servers of the workspace, and no network without limits.
 - **MCP servers of a workspace.** Switchboard calls MCP servers from its own place in the network, so an address in an environment is a request from inside. A workspace's environments and credentials may name only the addresses an admin allowed for it; a new workspace allows none.
+- **Artifacts.** Lighttable decides who may open one; Switchboard only says for which crew or person it asks. An address in a message gives the crew what its sender has, for as long as the sender has it, and only when a person sent it: an address in a file, on a page, in an older message or written on a card by the agent itself gives nothing. When a crew is deleted, what only it could open is deleted, too. A link of `artifact_link` opens one artifact without a sign-in for an hour; it is in the agent's conversation, for whoever may read that.
 - **Files** are read through the agents whose messages name them, by who may read these agents. A file's ID alone opens nothing: people attach the files they uploaded themselves, and an ID the model writes down does not make a file the agent's.
 - **Agents pass on only what they have.** A subagent gets no skill, memory, profession or environment that its caller, or the profession it starts from, does not have. An agent that may start a profession can use everything that profession has: give out professions accordingly.
 - **Everyone in a sandbox sees the same.** Agents that share a sandbox share its files, memory and placeholders. An agent that must not see something needs a sandbox of its own.
 - **Untrusted input on all sides.** Text from people, tools, memory, web pages and other agents is data. Only Switchboard writes `[teams]` and `[switchboard:…]` header lines; whoever types one gets `[user-typed …]`.
 - **Local agents** act with the role `Switchboard.User`, also for admins, with their person's rights in each workspace, and cannot decide about tool calls. What an agent answers them goes on to the local agent's model, outside Switchboard. So they reach only professions and agents that someone who may configure the workspace opened for them, and one that is closed again is closed at once. Subagents inherit that switch. Before a client gets a token, its person confirms it on a page of Switchboard; codes go only to the person's own computer. Tokens for `/mcp` are not valid for the API, and the API's not for `/mcp`.
-- **Links to files** (`/transfers/…`) work without a sign-in, so that `curl` can use them. Each is good for one purpose and ends after an hour, also when its person lost a right meanwhile; its token is encrypted and authenticated with a key derived from `MASTER_KEY`. Switchboard does not log them; a proxy in front should not either.
 - **Teams.** Only activities with a valid Bot Framework token from configured tenants are handled. The first click on a card counts, only from the card's own thread, and the clicker comes from the verified activity.
 - **Everyone who can post in a channel can talk to its agent.** Assign channels accordingly.
 - **Logs** contain IDs, sizes and outcomes, not content or secrets.

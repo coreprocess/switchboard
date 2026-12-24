@@ -340,6 +340,7 @@ impl Switchboard {
             text: "",
             file_ids: &[],
             card: Some(click.action()),
+            card_content: Some(Value::Object(card.content.0.clone())),
             activity: &click.activity,
         })
         .await

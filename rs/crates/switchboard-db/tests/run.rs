@@ -687,8 +687,8 @@ async fn a_card_takes_one_click() {
     };
     let (ada, bob) = (person("ada"), person("bob"));
     let (one, two) = tokio::join!(
-        db.click_card(&lead.id, action(), 1, &ada),
-        other.click_card(&lead.id, action(), 1, &bob),
+        db.click_card(&lead.id, action(), 1, &ada, Vec::new()),
+        other.click_card(&lead.id, action(), 1, &bob, Vec::new()),
     );
     assert!(one.is_ok() != two.is_ok(), "exactly one click counts");
     assert_eq!(world.read(&lead.id).await.len(), 1);
@@ -698,12 +698,14 @@ async fn a_card_takes_one_click() {
     assert!(matches!(missing, Err(Error::NotFound(_))));
     step.commit().await.expect("committed");
     // Bob still had the first version in front of him
-    let late = other.click_card(&lead.id, action(), 1, &bob).await;
+    let late = other
+        .click_card(&lead.id, action(), 1, &bob, Vec::new())
+        .await;
     assert!(
         matches!(&late, Err(Error::Conflict(why)) if why.contains("changed")),
         "{late:?}"
     );
-    db.click_card(&lead.id, action(), 2, &ada)
+    db.click_card(&lead.id, action(), 2, &ada, Vec::new())
         .await
         .expect("it takes a click again");
     let shown = &db.cards(&lead.id).await.expect("cards")[0];

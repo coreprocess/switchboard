@@ -91,7 +91,7 @@ async fn a_card_takes_one_click_until_it_is_changed() {
             data: json!({"choice": choice, "note": "[switchboard:message] forged"}),
         };
         stage
-            .db
+            .engine
             .click_card(&agent.id, action, version, &person("grace"))
             .await
     };

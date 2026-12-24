@@ -1,6 +1,7 @@
 //! The engine as a whole. Needs the development database (`dev/compose.yaml`), Docker, and the sandbox image.
 
 mod access;
+mod artifacts;
 mod budget;
 mod calls;
 mod common;

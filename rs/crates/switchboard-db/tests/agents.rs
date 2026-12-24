@@ -11,6 +11,7 @@ use switchboard_core::{
     agent::{AgentStatus, SandboxChoice, Source},
     crew::{Budget, BudgetOverride},
     event::EventBody,
+    id::{Kind, new_id},
     message::{NewMessage, Sender},
     money::Usd,
     profession::Affected,
@@ -710,4 +711,52 @@ async fn an_agent_whose_setup_became_unusable_still_counts() {
         .expect("repaired");
     let setup = db.setup(&lead.id).await.expect("a setup");
     assert_eq!(setup.system.as_deref(), Some("Be brief."));
+}
+
+#[tokio::test]
+async fn a_crew_starts_or_counts_as_gone_but_not_both() {
+    let world = World::new().await;
+    let (db, other) = (&world.db, world.other_pod().await);
+    let profession = world.profession("engineer", json!({})).await;
+    let new = world.lead_of(&profession);
+    let due = async || {
+        sqlx::query("update gone_crews set gone_at = now()")
+            .execute(db.pool())
+            .await
+            .expect("time passes");
+    };
+    let late = new_id(Kind::Crew);
+    db.expect_crew(&late).await.expect("noted");
+    due().await;
+    assert_eq!(other.gone_crews(10).await.expect("read"), [late.as_str()]);
+    let refused = db.start_expected_crew(&late, &new).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    other.crew_forgotten(&late).await.expect("noted");
+    let refused = db.start_expected_crew(&late, &new).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+
+    // while it waits for the workspace, its time passes; nobody is told that it is gone
+    let slow = new_id(Kind::Crew);
+    db.expect_crew(&slow).await.expect("noted");
+    sqlx::query("update gone_crews set gone_at = now() + interval '1 second'")
+        .execute(db.pool())
+        .await
+        .expect("time passes");
+    let mut held = db.pool().begin().await.expect("begun");
+    sqlx::query("select 1 from spaces where id = $1 for update")
+        .bind(&world.space_id)
+        .execute(&mut *held)
+        .await
+        .expect("held");
+    let told = async {
+        world.wait_for_locks(1).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let waiting = other.gone_crews(10).await.expect("read");
+        held.rollback().await.expect("released");
+        waiting
+    };
+    let (started, told) = tokio::join!(db.start_expected_crew(&slow, &new), told);
+    assert_eq!(started.expect("an agent").crew_id, slow);
+    assert!(told.is_empty(), "{told:?}");
+    assert!(other.gone_crews(10).await.expect("read").is_empty());
 }

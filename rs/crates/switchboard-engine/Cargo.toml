@@ -34,6 +34,7 @@ regex.workspace = true
 html2text.workspace = true
 
 [dev-dependencies]
+switchboard-artifacts = { workspace = true, features = ["testing"] }
 switchboard-db = { workspace = true, features = ["testing"] }
 axum.workspace = true
 sqlx.workspace = true

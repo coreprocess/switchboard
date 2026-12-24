@@ -1,0 +1,33 @@
+[package]
+name = "switchboard-artifacts"
+description = "Artifacts in Lighttable: the service that keeps files for people and agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A service in memory for the tests of other crates.
+testing = []
+
+[dependencies]
+switchboard-core.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

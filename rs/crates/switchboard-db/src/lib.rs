@@ -13,6 +13,7 @@ pub mod crews;
 pub mod environments;
 pub mod events;
 pub mod files;
+mod gone;
 pub mod loops;
 pub mod mcp_sign_ins;
 pub mod memories;

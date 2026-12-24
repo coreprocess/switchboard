@@ -7,6 +7,7 @@ import { Markdown } from '../ui/Markdown.tsx';
 import { TextLink } from '../ui/TextLink.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { WebLink } from '../ui/WebLink.tsx';
+import { ArtifactView } from './ArtifactView.tsx';
 import type { MessageEntry } from './conversation.ts';
 import { FileView } from './FileView.tsx';
 import { senderName, senderWay } from './words.ts';
@@ -57,7 +58,7 @@ type Props = { entry: MessageEntry; isUnread: boolean };
 export function MessageView({ entry, isUnread }: Props) {
     const styles = useStyles();
     const { small, rowCentered } = useLayoutStyles();
-    const { from, text, files, card } = entry;
+    const { from, text, files, artifacts, card } = entry;
     return (
         <div
             className={mergeClasses(styles.bubble, PEOPLE.includes(from.type) && styles.byPerson)}
@@ -81,6 +82,9 @@ export function MessageView({ entry, isUnread }: Props) {
                 ))}
             {files.map((file) => (
                 <FileView key={file.id} file={file} />
+            ))}
+            {artifacts.map((artifact) => (
+                <ArtifactView key={artifact.id} artifact={artifact} />
             ))}
             {card !== undefined && (
                 <Disclosure header={<span className={small}>Answered the card</span>}>

@@ -1,8 +1,12 @@
 //! The port `AgentService` over the real tables, without an engine: tests decide what agents do.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use async_trait::async_trait;
+use serde_json::Value;
 use switchboard_core::{
     Error, Result,
     agent::Agent,
@@ -27,6 +31,8 @@ pub struct Agents {
     pub after_send: Meanwhile,
     /// Before a file is taken.
     pub before_file: Meanwhile,
+    /// The cards people clicked, as they saw them.
+    pub clicked: Mutex<Vec<Value>>,
 }
 
 impl Agents {
@@ -39,6 +45,7 @@ impl Agents {
             before_send: Meanwhile::default(),
             after_send: Meanwhile::default(),
             before_file: Meanwhile::default(),
+            clicked: Mutex::default(),
         }
     }
 }
@@ -65,6 +72,8 @@ impl AgentService for Agents {
         if one_of(&self.outages) {
             return Err(Error::internal("the service does not answer"));
         }
+        let clicked = message.card_content.clone();
+        self.clicked.lock().expect("no poison").extend(clicked);
         let id = self.db.send(agent_id, &message, By::Outside).await?;
         self.after_send.happen().await;
         if one_of(&self.lost_answers) {

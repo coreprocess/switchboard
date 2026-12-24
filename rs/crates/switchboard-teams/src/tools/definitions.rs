@@ -3,10 +3,7 @@
 use serde_json::{Value, json};
 use switchboard_core::{agent::Agent, model::ToolSpec, text::quoted};
 
-use crate::{
-    store::{channels::ChannelEntry, text_enum},
-    sweep::FILES_KEPT_FOR_DAYS,
-};
+use crate::store::{channels::ChannelEntry, text_enum};
 
 text_enum! {
     ToolName {
@@ -62,13 +59,10 @@ fn mentions() -> Value {
     })
 }
 
-fn files() -> Value {
+fn pictures() -> Value {
     json!({
         "type": "array",
-        "description": format!(
-            "Paths of files in your sandbox. Pictures show in the message; other files appear as links that work for \
-             {FILES_KEPT_FOR_DAYS} days."
-        ),
+        "description": "Paths of pictures in your sandbox, which show in the message. Other files cannot be attached.",
         "items": { "type": "string" },
     })
 }
@@ -114,7 +108,7 @@ pub fn tools() -> Vec<ToolSpec> {
                 "thread_id": thread_id(),
                 "text": text(),
                 "mentions": mentions(),
-                "files": files(),
+                "pictures": pictures(),
                 "more_follows": {
                     "type": "boolean",
                     "description": "True for an interim message: the thread still counts as waiting for your answer.",
@@ -129,7 +123,7 @@ pub fn tools() -> Vec<ToolSpec> {
                 "channel_id": channel_id(),
                 "text": text(),
                 "mentions": mentions(),
-                "files": files(),
+                "pictures": pictures(),
                 "title": title(),
                 "summary": summary(),
                 "tags": tags(),

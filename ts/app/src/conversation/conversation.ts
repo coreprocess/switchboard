@@ -11,6 +11,7 @@ import type {
     CardAction,
     ContentBlock,
     FileRef,
+    MessageArtifact,
     ProblemKind,
     Sender,
     TextPreview,
@@ -19,7 +20,10 @@ import type {
 
 type Happened<Kind extends string, Details = unknown> = { kind: Kind; id: string; at: string } & Details;
 
-export type MessageEntry = Happened<'message', { from: Sender; text: string; files: FileRef[]; card?: CardAction }>;
+export type MessageEntry = Happened<
+    'message',
+    { from: Sender; text: string; files: FileRef[]; artifacts: MessageArtifact[]; card?: CardAction }
+>;
 
 export type Entry =
     | MessageEntry
@@ -168,8 +172,8 @@ class Draft {
         const { id, created_at: at } = event;
         switch (event.type) {
             case 'message.received': {
-                const { from, text, files = [], card, read_at } = event;
-                this.#add({ kind: 'message', id, at, from, text, files, card: card ?? undefined });
+                const { from, text, files = [], artifacts = [], card, read_at } = event;
+                this.#add({ kind: 'message', id, at, from, text, files, artifacts, card: card ?? undefined });
                 if (!read_at) {
                     this.#unread.add(id);
                 }

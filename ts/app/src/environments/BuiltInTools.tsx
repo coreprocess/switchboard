@@ -12,8 +12,16 @@ const TOOLS = {
     grep: 'searches in files',
     web_fetch: 'loads a web address',
     share_file: 'offers a file for download',
-    mcp_download: 'fetches a file from an MCP server; only where there is one',
-    mcp_upload: 'sends a file to an MCP server; only where there is one',
+    artifact_list: 'lists the artifacts the crew can open',
+    artifact_get: 'tells what an artifact is and who can open it',
+    artifact_create: 'creates an empty artifact',
+    artifact_upload: 'puts files of the sandbox into an artifact',
+    artifact_download: 'puts files of an artifact into the sandbox',
+    artifact_link: 'makes a link over which a program reads or fills an artifact',
+    artifact_recipients: 'finds people and groups to share with',
+    artifact_share: 'gives people, groups and crews access to an artifact, or takes it away',
+    artifact_update: 'renames an artifact or keeps it longer',
+    artifact_delete: 'deletes an artifact',
 };
 
 function rowsOf(rules: ToolRules, onChange: (rules: ToolRules) => void) {
@@ -41,7 +49,7 @@ export function BuiltInTools({ rules, onChange }: Props) {
     return (
         <Section
             title="Built-in tools"
-            about="They work inside the agent’s sandbox. A tool that always asks waits until a person allows the call here in the web app."
+            about="They work inside the agent’s sandbox and, where Lighttable is set up, with artifacts. A tool that always asks waits until a person allows the call here in the web app."
         >
             <ToolRulesTable label="Built-in tools" rows={rowsOf(rules, onChange)} />
         </Section>

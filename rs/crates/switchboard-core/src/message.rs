@@ -5,6 +5,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::{
+    artifact::{ArtifactFile, Grant, Outcome, Passed, Recipient, Right},
     space::Person,
     text::{bare, quoted},
 };
@@ -88,6 +89,69 @@ pub struct FileRef {
     pub size_bytes: i64,
 }
 
+/// An artifact whose address is in a message, as it was when the message came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MessageArtifact {
+    pub id: String,
+    /// Whether the crew can use it now. If it cannot, everything else is absent.
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ArtifactDetails>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArtifactDetails {
+    /// What the crew may do, as long as the sender may.
+    pub right: Right,
+    pub title: String,
+    pub address: String,
+    /// 0 when nothing was uploaded yet.
+    pub version: u32,
+    pub file_count: u32,
+    pub bytes: u64,
+    /// The first files.
+    pub files: Vec<ArtifactFile>,
+    /// Who can open it, as far as the sender may know.
+    pub open_to: Vec<String>,
+}
+
+/// So many files and names of an artifact come with a message.
+const LISTED: usize = 20;
+
+impl From<Passed> for MessageArtifact {
+    fn from(passed: Passed) -> Self {
+        let details = passed.given.map(|(right, artifact)| {
+            let current = artifact.current.as_ref();
+            ArtifactDetails {
+                right,
+                title: artifact.title,
+                address: artifact.address,
+                version: current.map_or(0, |version| version.number),
+                file_count: current.map_or(0, |version| version.files),
+                bytes: current.map_or(0, |version| version.bytes),
+                files: artifact.files.into_iter().take(LISTED).collect(),
+                open_to: artifact.grants.iter().take(LISTED).map(who).collect(),
+            }
+        });
+        Self {
+            id: passed.address.id,
+            outcome: passed.outcome,
+            details,
+        }
+    }
+}
+
+/// Who has a right, in words.
+pub fn who(grant: &Grant) -> String {
+    let right = grant.right.name();
+    match grant.to {
+        Recipient::Organisation => format!("everyone in the organisation ({right})"),
+        Recipient::Group { .. } => format!("the group {} ({right})", grant.name),
+        Recipient::Crew { .. } => format!("the crew {} ({right})", grant.name),
+        Recipient::Person { .. } => format!("{} ({right})", grant.name),
+    }
+}
+
 /// What someone chose on a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CardAction {
@@ -103,6 +167,10 @@ pub struct NewMessage {
     pub text: String,
     pub file_ids: Vec<String>,
     pub card: Option<CardAction>,
+    /// The card as whoever chose saw it. What stands on it is the agent's, not that person's.
+    pub card_content: Option<Value>,
+    /// The artifacts whose addresses are in it. The engine finds them out.
+    pub artifacts: Vec<MessageArtifact>,
     /// Names what led to the message. Of all messages with the same key only the first is delivered, whoever it went
     /// to, so sending it again after an error does no harm.
     pub delivery_key: Option<String>,
@@ -115,6 +183,8 @@ impl NewMessage {
             text: text.into(),
             file_ids: Vec::new(),
             card: None,
+            card_content: None,
+            artifacts: Vec::new(),
             delivery_key: None,
         }
     }

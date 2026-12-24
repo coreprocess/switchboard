@@ -1,4 +1,4 @@
-//! MCP servers: tools, sign-in, failures and files, against a small server in the test.
+//! MCP servers: tools, sign-in and failures, against a small server in the test.
 
 mod server;
 
@@ -526,103 +526,6 @@ async fn nobody_has_to_wait_for_a_silent_server() {
     stage.shutdown.cancel();
     let stopped = tokio::time::timeout(Duration::from_secs(10), pod).await;
     stopped.expect("at once").expect("without a panic");
-}
-
-#[tokio::test]
-async fn files_travel_between_a_server_and_the_sandbox() {
-    let server = serve(Some("the-token")).await;
-    let address = address(&server);
-    let stage = Stage::new(obedient).await;
-    stage.start();
-    let (environment, caller) = with_server(&stage, &address, json!({})).await;
-    let auth = CredentialAuth::StaticBearer {
-        mcp_server_url: format!("{address}/mcp"),
-    };
-    let token = Secret::Token {
-        token: "the-token".to_owned(),
-    };
-    let created = stage
-        .db
-        .create_credential(&environment, "Demo", &auth, Some(&token))
-        .await;
-    created.expect("a credential");
-    let agent = begin(&stage, &caller, "Hello").await;
-    let link = |path: &str| format!("{address}{path}");
-    let get = |url: String, path: &str| ("mcp_download", json!({"url": url, "file_path": path}));
-    let put = |url: String, path: &str| ("mcp_upload", json!({"url": url, "file_path": path}));
-    let bash = |command: &str| ("bash", json!({"command": command}));
-    let out = stage
-        .run(
-            &agent,
-            &[
-                get(link("/r/data.csv"), "in/data.csv"),
-                bash("tr 12 34 < in/data.csv > out.csv"),
-                put(link("/u/out.csv"), "out.csv"),
-                get(link("/r/moved.csv"), "a"),
-                get(link("/r/missing.csv"), "b"),
-                get(link("/r/large.bin"), "c"),
-                get(link("/r/endless.bin"), "d"),
-                get(link("/r/later.csv"), "e"),
-                get("http://127.0.0.1:9/r/data.csv".to_owned(), "f"),
-                put(link("/u/none.csv"), "none.csv"),
-                put(link("/u/refused.csv"), "out.csv"),
-                bash("ls a b c d e f 2>/dev/null | wc -l"),
-            ],
-        )
-        .await;
-    let uploads = server.lock().expect("no panic").uploads.clone();
-    assert_eq!(uploads, [("out.csv".to_owned(), b"a,b\n3,4\n".to_vec())]);
-    let results: Vec<&str> = out.iter().map(|(text, _)| text.as_str()).collect();
-    assert_eq!(
-        results[0],
-        "/workspace/in/data.csv was written (8 bytes, text/csv)."
-    );
-    assert!(
-        results[2].starts_with("/workspace/out.csv was uploaded"),
-        "{results:?}"
-    );
-    let foreign = format!(
-        "The address belongs to none of your MCP servers ({address}). This tool moves files only to and from them; for \
-         other addresses use the sandbox."
-    );
-    assert_eq!(
-        results[3..],
-        [
-            "The file was not downloaded: the server answered with a redirect (307), which is not followed.",
-            "The file was not downloaded: the server answered with status 404: no such file.",
-            "The file was not downloaded: the file has more than 30 MB.",
-            "The file was not downloaded: the file has more than 30 MB.",
-            "The file was not downloaded: the server answered with status 202 in place of the file.",
-            foreign.as_str(),
-            "There is no file /workspace/none.csv.",
-            "The file was not uploaded: the server answered with status 403: not here.",
-            "0",
-        ]
-    );
-}
-
-#[tokio::test]
-async fn only_an_agent_with_servers_gets_the_tools_for_their_files() {
-    let server = serve(None).await;
-    let stage = Stage::new(|request| says(&tool_names(request).join(" "))).await;
-    stage.start();
-    let (_, caller) = with_server(&stage, &address(&server), json!({})).await;
-    let with = begin(&stage, &caller, "Go").await;
-    let without = stage.lead("Go").await;
-    let tools = async |agent: &Agent| {
-        stage.rests(agent).await;
-        stage.texts(agent).await.remove(0)
-    };
-    let (with, without) = (tools(&with).await, tools(&without).await);
-    assert!(
-        with.contains("share_file mcp_download mcp_upload list_crew"),
-        "{with}"
-    );
-    assert!(
-        with.ends_with("list_models demo__echo demo__forget"),
-        "{with}"
-    );
-    assert!(without.contains("share_file list_crew"), "{without}");
 }
 
 #[tokio::test]

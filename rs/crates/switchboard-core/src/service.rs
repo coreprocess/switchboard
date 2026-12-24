@@ -147,13 +147,6 @@ pub struct Registration {
     pub url: Option<String>,
 }
 
-/// A file an agent posted elsewhere, where only a link to it could be shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostedFile {
-    pub name: String,
-    pub content: Vec<u8>,
-}
-
 /// What an integration adds to agents. The engine calls it in its own process.
 #[async_trait]
 pub trait Integration: Send + Sync {
@@ -168,11 +161,6 @@ pub trait Integration: Send + Sync {
 
     /// The threads these agents are registered for.
     async fn registrations(&self, agent_ids: &[String]) -> Result<Vec<Registration>>;
-
-    /// The file whose link has this token. Everyone who signed in and has the link may read it.
-    async fn posted_file(&self, _token: &str) -> Result<Option<PostedFile>> {
-        Ok(None)
-    }
 }
 
 /// The assignment of channels, which belongs to the integration that knows them.

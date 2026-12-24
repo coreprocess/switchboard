@@ -6,13 +6,10 @@ use switchboard_core::{
     agent::Agent,
     channel::Channel,
     model::ToolSpec,
-    service::{ChannelService, Integration, IntegrationCall, PostedFile, Registration, ToolOutput},
+    service::{ChannelService, Integration, IntegrationCall, Registration, ToolOutput},
     space::Person,
 };
 use switchboard_db::Db;
-
-/// The token in the link of a file that was posted.
-pub const POSTED: &str = "posted";
 
 pub struct Teams {
     pub db: Db,
@@ -42,13 +39,6 @@ impl Integration for Teams {
             url: None,
         };
         Ok(agent_ids.iter().map(one).collect())
-    }
-
-    async fn posted_file(&self, token: &str) -> Result<Option<PostedFile>> {
-        Ok((token == POSTED).then(|| PostedFile {
-            name: "report.json".to_owned(),
-            content: b"[1, 2]".to_vec(),
-        }))
     }
 }
 

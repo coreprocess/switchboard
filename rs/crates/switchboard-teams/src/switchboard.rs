@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use switchboard_core::service::AgentService;
+use switchboard_core::{artifact::Artifacts, service::AgentService};
 use time::OffsetDateTime;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use url::Url;
@@ -53,6 +53,8 @@ pub struct Parts {
     pub store: Store,
     pub agents: Arc<dyn AgentService>,
     pub platform: Arc<dyn ChannelPlatform>,
+    /// Where agents keep files for others, when there is such a service.
+    pub artifacts: Option<Arc<dyn Artifacts>>,
     pub clock: Clock,
     pub timing: Timing,
 }
@@ -69,6 +71,7 @@ impl Parts {
             store,
             agents,
             platform,
+            artifacts: None,
             clock: Arc::new(system_now),
             timing: Timing::default(),
         }
@@ -81,6 +84,7 @@ pub struct Switchboard {
     pub store: Store,
     pub agents: Arc<dyn AgentService>,
     pub platform: Arc<dyn ChannelPlatform>,
+    pub artifacts: Option<Arc<dyn Artifacts>>,
     pub timing: Timing,
     pub followers: Followers,
     /// Asks everything in the background to finish.
@@ -98,6 +102,7 @@ impl Switchboard {
             store: parts.store,
             agents: parts.agents,
             platform: parts.platform,
+            artifacts: parts.artifacts,
             timing: parts.timing,
             followers: Followers::default(),
             stopping: CancellationToken::new(),

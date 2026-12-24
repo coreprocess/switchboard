@@ -1,6 +1,6 @@
 // What senders, calls and states are called in front of people.
 
-import type { ProblemKind, Sender } from '@this/switchboard-api/types.ts';
+import type { MessageArtifact, ProblemKind, Sender } from '@this/switchboard-api/types.ts';
 import { formatBytes } from '../ui/format.ts';
 import type { Call } from './conversation.ts';
 
@@ -89,4 +89,20 @@ export function callTitle({ name, server }: Pick<Call, 'name' | 'server'>): stri
 
 export function fileLabel({ name, size_bytes }: { name: string; size_bytes: number }): string {
     return `${name} (${formatBytes(size_bytes)})`;
+}
+
+/** Why the agent did not get an artifact. */
+const NOT_GIVEN: Record<Exclude<MessageArtifact['outcome'], 'given'>, string> = {
+    no_access: 'whoever wrote the message cannot open it',
+    ended: 'it has expired or was deleted',
+    unknown: 'there is no such artifact',
+    unavailable: 'Lighttable did not answer; send the address again',
+};
+
+/** What an agent may do with an artifact whose address someone sent it. */
+export function artifactNote({ outcome, details }: MessageArtifact): string {
+    if (outcome !== 'given') {
+        return `The agent did not get this artifact: ${NOT_GIVEN[outcome]}.`;
+    }
+    return details?.right === 'edit' ? 'The agent may read and edit it.' : 'The agent may read it.';
 }

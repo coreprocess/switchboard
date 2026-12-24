@@ -11,7 +11,9 @@ use switchboard_core::{
     event::ProblemKind,
     model::ToolSpec,
     text::neutralise,
-    tool::{BUILT_IN_TOOLS, MCP_FILE_TOOLS, Permission, READING_TOOLS, SERVER_SEPARATOR},
+    tool::{
+        BUILT_IN_TOOLS, Permission, READING_TOOLS, SERVER_SEPARATOR, is_for_artifacts, uses_sandbox,
+    },
 };
 
 use super::{
@@ -19,6 +21,7 @@ use super::{
     servers::{ConnectedServer, ServerState},
 };
 use crate::{
+    Engine,
     crew::Member,
     flow::{Flow, Halt},
     mcp::McpError,
@@ -62,10 +65,20 @@ impl Route {
 }
 
 /// Whether one of the tools works in a sandbox.
-pub(crate) fn has_built_in(routes: &BTreeMap<String, Route>) -> bool {
+pub(crate) fn has_sandbox(routes: &BTreeMap<String, Route>) -> bool {
+    built_in(routes).any(uses_sandbox)
+}
+
+/// Whether the agent can do something with an artifact.
+pub(crate) fn has_artifacts(routes: &BTreeMap<String, Route>) -> bool {
+    built_in(routes).any(is_for_artifacts)
+}
+
+fn built_in(routes: &BTreeMap<String, Route>) -> impl Iterator<Item = &str> {
     routes
-        .values()
-        .any(|route| matches!(route, Route::BuiltIn { .. }))
+        .iter()
+        .filter(|(_, route)| matches!(route, Route::BuiltIn { .. }))
+        .map(|(name, _)| name.as_str())
 }
 
 /// Whether the agent can read what is in its sandbox: files, skills and memory are of use only then.
@@ -150,6 +163,14 @@ impl Toolbox {
     }
 }
 
+impl Engine {
+    /// Whether agents in the environment have the built-in tool, and with which permission.
+    pub(crate) fn permission(&self, environment: &Environment, tool: &str) -> Option<Permission> {
+        let exists = self.artifacts.is_some() || !is_for_artifacts(tool);
+        environment.spec.tools.permission(tool).filter(|_| exists)
+    }
+}
+
 impl Member {
     pub(super) async fn toolbox(
         &self,
@@ -161,10 +182,7 @@ impl Member {
         let (allowed, refused) = self.split_servers(environment).await?;
         let mut toolbox = Toolbox::default();
         for name in BUILT_IN_TOOLS {
-            if allowed.is_empty() && MCP_FILE_TOOLS.contains(&name) {
-                continue;
-            }
-            if let Some(permission) = environment.spec.tools.permission(name) {
+            if let Some(permission) = self.engine().permission(environment, name) {
                 toolbox.add(tools::spec(name), Route::BuiltIn { permission });
             }
         }

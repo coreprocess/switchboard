@@ -2678,6 +2678,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "switchboard-artifacts"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "futures",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "switchboard-core",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "switchboard-core"
 version = "0.0.0"
 dependencies = [
@@ -2733,6 +2753,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "switchboard-artifacts",
  "switchboard-core",
  "switchboard-db",
  "switchboard-sandbox",
@@ -2810,6 +2831,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "switchboard-artifacts",
  "switchboard-core",
  "switchboard-db",
  "switchboard-engine",
@@ -2847,6 +2869,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "switchboard-artifacts",
  "switchboard-core",
  "switchboard-db",
  "switchboard-openid",

@@ -27,11 +27,6 @@ export function fileContent(agentId: string, id: string): Promise<Blob> {
     return answer(api.GET('/v1/agents/{id}/files/{file_id}', { params, parseAs: 'blob' }));
 }
 
-/** A file an agent posted elsewhere, by the token in its link. */
-export function postedFile(token: string): Promise<Blob> {
-    return answer(api.GET('/v1/posted_files/{token}', { params: { path: { token } }, parseAs: 'blob' }));
-}
-
 export function agentStream(id: string, afterSeq: number, signal: AbortSignal): Promise<Response> {
     const path = `/v1/agents/${encodeURIComponent(id)}/stream?after_seq=${afterSeq}`;
     return fetchStream(options, path, { signal });

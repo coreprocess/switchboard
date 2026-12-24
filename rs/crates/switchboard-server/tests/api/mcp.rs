@@ -6,11 +6,13 @@ use std::{
 };
 
 use axum::{
-    body::{Body, to_bytes},
+    body::Body,
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use switchboard_artifacts::testing::URL;
 use switchboard_core::{
+    artifact::Right,
     event::EventBody,
     message::{NewMessage, Sender},
     space::Person,
@@ -233,7 +235,6 @@ async fn nobody_approves_through_mcp() {
         "send_message",
         "read_messages",
         "stop_agent",
-        "create_upload",
     ];
     assert_eq!(names, known, "a new tool must not decide for a person");
     let yes = json!({"agent_id": id, "message": "I allow it."});
@@ -568,7 +569,7 @@ async fn both_kinds_of_clients_are_served() {
     let (status, body) = post(&server, &version, &ready).await;
     assert_eq!((status, body), (StatusCode::ACCEPTED, Value::Null));
     let (_, list) = post(&server, &version, &request("tools/list", json!({}))).await;
-    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(8));
+    assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(7));
     assert!(list["result"].get("resultType").is_none());
 
     for wrong in [json!([]), json!({"id": 1}), json!("text")] {
@@ -593,87 +594,51 @@ async fn web_pages_of_others_get_nothing() {
     assert_eq!(response.await.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
-async fn put(server: &Server, url: &str, content: impl Into<Body>) -> (StatusCode, Value) {
-    let request = Request::put(url).body(content.into());
-    read(server.raw(request.expect("a request")).await).await
-}
-
 #[tokio::test]
-async fn files_go_to_the_agent_and_come_back() {
+async fn files_reach_the_agent_as_artifacts() {
     let (server, _) = reachable().await;
-    let target = server.tool("create_upload", json!({})).await.facts;
-    let target = target["upload_url"].as_str().expect("an address");
-    assert!(target.starts_with("http://localhost:8080/transfers/") && target.ends_with('/'));
-    let (status, upload) = put(&server, &format!("{target}my%20data.csv"), "a,b\n1,2\n").await;
-    assert_eq!(status, StatusCode::CREATED, "{upload}");
-    assert_eq!(upload["name"], "my data.csv");
-    let start = json!({
-        "profession": "ops", "message": "Turn it into a page", "file_ids": [upload["file_id"]],
-    });
-    let id = agent_of(&server.tool("start_agent", start).await.facts);
+    let (_, list) = server.mcp("tools/list", json!({})).await;
+    let hint = list["result"]["tools"][1]["inputSchema"]["properties"]["message"].to_string();
+    assert!(
+        hint.contains("artifacts of https://lighttable.example.com"),
+        "{hint}"
+    );
+
+    // the server lets everyone in as this person
+    let developer = Person {
+        id: "developer".to_owned(),
+        name: "Developer".to_owned(),
+    };
+    let grace = Person {
+        id: "grace".to_owned(),
+        name: "Grace".to_owned(),
+    };
+    let mine = server.shelf.put(&developer, "Numbers", &[("a.csv", b"1")]);
+    let foreign = server.shelf.put(&grace, "Secret", &[("b.csv", b"2")]);
+    let task = format!("Turn {URL}/a/{mine} into a page, like {URL}/a/{foreign}");
+    let id = started(&server, &task).await;
+    let agent = server.db().agent(&id).await.expect("read").expect("there");
+    let can = |artifact: &str| server.shelf.crew_can(&agent.crew_id, artifact);
+    assert_eq!((can(&mine), can(&foreign)), (Some(Right::Read), None));
+
     let pod = Pod::of(server.db(), &id).await;
     pod.read().await;
     pod.offers("my page.html", "<p>").await;
-
     let read = json!({"agent_id": id, "after": 0});
-    let said = server.tool("read_messages", read).await.said;
-    assert_eq!(said[0]["files"][0]["name"], "my data.csv");
-    let file = &said[1]["files"][0];
+    let read = server.tool("read_messages", read).await;
+    let address = format!("{URL}/a/{mine}");
     assert_eq!(
-        (&said[1]["kind"], &file["name"], &file["size_bytes"]),
-        (&json!("agent_file"), &json!("my page.html"), &json!(3))
+        read.said[0]["artifacts"],
+        json!([
+            {"id": mine, "outcome": "given", "title": "Numbers", "address": address, "agent_may": "read"},
+            {"id": foreign, "outcome": "no_access"},
+        ])
     );
-    let link = file["download_url"].as_str().expect("an address");
-    assert!(link.ends_with("/my%20page.html"), "{link}");
-    let response = server.send("GET", link, None).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let files = json!([{"name": "my page.html", "size_bytes": 3}]);
     assert_eq!(
-        response.headers()[header::CONTENT_DISPOSITION],
-        "attachment"
+        (&read.said[1]["kind"], &read.said[1]["files"]),
+        (&json!("agent_file"), &files)
     );
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/octet-stream"
-    );
-    let content = to_bytes(response.into_body(), usize::MAX).await;
-    assert_eq!(content.expect("a body"), "<p>");
-
-    // each link is good for one purpose
-    assert_eq!(put(&server, link, "x").await.0, StatusCode::NOT_FOUND);
-    let wrong_way = format!("{target}my%20data.csv");
-    let (status, _) = server.call("GET", &wrong_way, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let unknown = json!({"agent_id": id, "message": "x", "file_ids": ["file_unknown"]});
-    let why = server.refused_tool("send_message", unknown).await;
-    assert!(why.contains("file_unknown"), "{why}");
-
-    server.ok("DELETE", &format!("/v1/agents/{id}"), None).await;
-    let (status, _) = server.call("GET", link, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "deleted with the agent");
-}
-
-#[tokio::test]
-async fn uploads_are_checked() {
-    let server = Server::open().await;
-    let target = server.tool("create_upload", json!({})).await.facts;
-    let target = target["upload_url"].as_str().expect("an address");
-    for (name, content) in [
-        ("..%2Fx", "x"),
-        // becomes a slash when look-alikes are folded
-        ("a%EF%BC%8Fb", "x"),
-        ("a%0Ab", "x"),
-        // not as many characters as a name may have bytes, but more bytes
-        (&"%C3%BC".repeat(130), "x"),
-        ("empty", ""),
-    ] {
-        let (status, _) = put(&server, &format!("{target}{name}"), content).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
-    }
-    let too_large = vec![b'x'; 30 * 1024 * 1024 + 1];
-    let (status, _) = put(&server, &format!("{target}large"), too_large).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (_, upload) = put(&server, &format!("{target}%5Bteams%5D.csv"), "x").await;
-    assert_eq!(upload["name"], "[user-typed teams].csv");
-    let (status, _) = put(&server, "http://localhost:8080/transfers/forged/a.csv", "x").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let hint = read.facts["files_hint"].as_str().expect("a hint");
+    assert!(hint.contains("on the agent's page"), "{hint}");
 }

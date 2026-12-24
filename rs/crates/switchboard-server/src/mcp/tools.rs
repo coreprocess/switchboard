@@ -10,6 +10,7 @@ use switchboard_core::{
     service::AgentService,
     setup::{Deviations, Effort},
 };
+use url::Url;
 
 use super::{
     catalog,
@@ -17,17 +18,15 @@ use super::{
     pretty,
     reach::{Use, reach},
     status::{self, Listing},
-    transfers,
 };
 use crate::{
     AppState,
-    access::{Access, WRITE},
-    error::{ApiError, ApiResult, ErrorKind},
+    access::Access,
+    error::{ApiError, ApiResult},
     identity::Identity,
     routes::{
         agents::send_as,
         crews::{CrewStart, MessageInput, start_as},
-        files::MAX_FILE_BYTES,
     },
 };
 
@@ -37,7 +36,6 @@ const LIST_LENGTH: i64 = 20;
 const MAX_LIST_LENGTH: i64 = 100;
 const MESSAGES: usize = 20;
 const MAX_MESSAGES: usize = 100;
-const MAX_FILES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -48,10 +46,9 @@ pub enum Tool {
     SendMessage,
     ReadMessages,
     StopAgent,
-    CreateUpload,
 }
 
-const TOOLS: [(Tool, &str); 8] = [
+const TOOLS: [(Tool, &str); 7] = [
     (Tool::ListProfessions, "list_professions"),
     (Tool::StartAgent, "start_agent"),
     (Tool::ListAgents, "list_agents"),
@@ -59,7 +56,6 @@ const TOOLS: [(Tool, &str); 8] = [
     (Tool::SendMessage, "send_message"),
     (Tool::ReadMessages, "read_messages"),
     (Tool::StopAgent, "stop_agent"),
-    (Tool::CreateUpload, "create_upload"),
 ];
 
 pub fn find(name: &str) -> Option<Tool> {
@@ -68,11 +64,13 @@ pub fn find(name: &str) -> Option<Tool> {
         .find_map(|(tool, known)| (known == name).then_some(tool))
 }
 
-pub fn definitions() -> Vec<Value> {
+pub fn definitions(state: &AppState) -> Vec<Value> {
+    let artifacts = state.config.lighttable.as_ref();
+    let files = artifacts.map_or_else(String::new, |artifacts| files_hint(&artifacts.public_url));
     TOOLS
         .into_iter()
         .map(|(tool, name)| {
-            let (description, properties, required) = describe(tool);
+            let (description, properties, required) = describe(tool, &files);
             let reads = matches!(
                 tool,
                 Tool::ListProfessions | Tool::ListAgents | Tool::GetStatus | Tool::ReadMessages
@@ -92,16 +90,21 @@ pub fn definitions() -> Vec<Value> {
         .collect()
 }
 
-fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
+/// How a message comes with files.
+fn files_hint(url: &Url) -> String {
+    format!(
+        " Files go as artifacts of {url}: put them into one, there or with its own MCP server, and write its address \
+         into the message. The agent may use it as far as your user can; an address with `/edit` at its end lets it \
+         change the artifact, too."
+    )
+}
+
+fn describe(tool: Tool, files: &str) -> (&'static str, Value, &'static [&'static str]) {
     let agent_id = json!({"type": "string", "description": "As another tool returned it."});
     let wait_seconds = json!({
         "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "default": 0,
         "description": "Wait so long at most until the agent has nothing to do any more or needs a person; the \
                         result then has what it said.",
-    });
-    let file_ids = json!({
-        "type": "array", "items": {"type": "string"}, "maxItems": MAX_FILES,
-        "description": "`file_id`s of uploads (create_upload). The agent finds the files in its sandbox.",
     });
     match tool {
         Tool::ListProfessions => (
@@ -119,7 +122,9 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
                 "profession": {"type": "string", "description": "ID or name from list_professions."},
                 "message": {
                     "type": "string",
-                    "description": "The task, with all the context the agent needs: it sees nothing else of yours.",
+                    "description": format!(
+                        "The task, with all the context the agent needs: it sees nothing else of yours.{files}"
+                    ),
                 },
                 "name": {"type": "string", "description": "A few words that tell this agent from others."},
                 "model": {"type": "string", "description": "Another model than the profession's."},
@@ -127,7 +132,6 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
                     "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"],
                     "description": "How much the model thinks before it answers.",
                 },
-                "file_ids": file_ids,
                 "wait_seconds": wait_seconds,
             }),
             &["profession", "message"],
@@ -165,15 +169,14 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
              what came shortly before it.",
             json!({
                 "agent_id": agent_id,
-                "message": {"type": "string"},
-                "file_ids": file_ids,
+                "message": {"type": "string", "description": files.trim_start()},
                 "wait_seconds": wait_seconds,
             }),
             &["agent_id", "message"],
         ),
         Tool::ReadMessages => (
-            "Returns what was said in an agent's conversation, oldest first: messages to it, its texts, its files \
-             with download links, and calls that wait for approval. Without `after` and `before` it returns the \
+            "Returns what was said in an agent's conversation, oldest first: messages to it, its texts, the \
+             names of its files, artifacts it was sent, and calls that wait for approval. Without `after` and `before` it returns the \
              latest. What tools returned is not included; ask the agent for it.",
             json!({
                 "agent_id": agent_id,
@@ -196,12 +199,6 @@ fn describe(tool: Tool) -> (&'static str, Value, &'static [&'static str]) {
             json!({"agent_id": agent_id}),
             &["agent_id"],
         ),
-        Tool::CreateUpload => (
-            "Returns an address to upload files to that an agent is to work with. Upload each file with `curl`, then \
-             name the returned `file_id`s in start_agent or send_message.",
-            json!({}),
-            &[],
-        ),
     }
 }
 
@@ -217,8 +214,6 @@ struct StartInput {
     name: Option<String>,
     model: Option<String>,
     effort: Option<Effort>,
-    #[serde(default)]
-    file_ids: Vec<String>,
     wait_seconds: Option<u64>,
 }
 
@@ -244,8 +239,6 @@ struct AgentInput {
 struct SendInput {
     agent_id: String,
     message: String,
-    #[serde(default)]
-    file_ids: Vec<String>,
     wait_seconds: Option<u64>,
 }
 
@@ -329,15 +322,11 @@ async fn carry_out(
             let reached = reach(state, access, &agent_id, Use::Read).await?;
             Ok(vec![pretty(&status::of(state, &reached).await?)])
         }
-        Tool::CreateUpload => {
-            let NoInput {} = parse(arguments)?;
-            upload(state, access)
-        }
     }
 }
 
 async fn start(state: &AppState, access: &Access, input: StartInput) -> ApiResult<Vec<String>> {
-    let message = message(input.message, input.file_ids)?;
+    let message = message(input.message)?;
     let profession = catalog::find(state, access, &input.profession).await?;
     let new = CrewStart {
         space_id: profession.space_id,
@@ -361,7 +350,7 @@ async fn start(state: &AppState, access: &Access, input: StartInput) -> ApiResul
 }
 
 async fn send(state: &AppState, access: &Access, input: SendInput) -> ApiResult<Vec<String>> {
-    let message = message(input.message, input.file_ids)?;
+    let message = message(input.message)?;
     let agent = reach(state, access, &input.agent_id, Use::Write)
         .await?
         .agent;
@@ -369,22 +358,6 @@ async fn send(state: &AppState, access: &Access, input: SendInput) -> ApiResult<
     let own = state.db.last_seq_of(&agent.id, &[event_id]).await?;
     let range = Range::after(own.unwrap_or_default(), MESSAGES);
     messages::read(state, access, &agent.id, range, wait(input.wait_seconds)).await
-}
-
-fn upload(state: &AppState, access: &Access) -> ApiResult<Vec<String>> {
-    if !access.has_anywhere(WRITE) {
-        return Err(ApiError::new(
-            ErrorKind::PermissionError,
-            "Your user has no workspace to use a file in.",
-        ));
-    }
-    let url = transfers::upload_url(state, &access.identity)?;
-    Ok(vec![pretty(&json!({
-        "upload_url": url,
-        "how": format!("curl --fail-with-body -T <file> '{url}'"),
-        "max_bytes_per_file": MAX_FILE_BYTES,
-        "valid_for": "one hour, for any number of files; whoever has the address can upload",
-    }))])
 }
 
 /// The person's program, not the person: agents are told the difference.
@@ -399,14 +372,14 @@ fn parse<T: DeserializeOwned>(arguments: Value) -> ApiResult<T> {
         .map_err(|error| ApiError::invalid(format!("The arguments do not fit: {error}")))
 }
 
-fn message(text: String, file_ids: Vec<String>) -> ApiResult<MessageInput> {
+fn message(text: String) -> ApiResult<MessageInput> {
     if text.trim().is_empty() {
         return Err(ApiError::invalid("message: it is empty"));
     }
-    if file_ids.len() > MAX_FILES {
-        return Err(ApiError::invalid(format!("file_ids: at most {MAX_FILES}")));
-    }
-    Ok(MessageInput { text, file_ids })
+    Ok(MessageInput {
+        text,
+        file_ids: Vec::new(),
+    })
 }
 
 fn wait(seconds: Option<u64>) -> Duration {

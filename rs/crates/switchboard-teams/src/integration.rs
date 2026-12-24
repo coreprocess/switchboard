@@ -6,7 +6,7 @@ use switchboard_core::{
     agent::Agent,
     channel::Channel,
     model::ToolSpec,
-    service::{ChannelService, Integration, IntegrationCall, PostedFile, Registration, ToolOutput},
+    service::{ChannelService, Integration, IntegrationCall, Registration, ToolOutput},
     space::Person,
 };
 
@@ -63,11 +63,6 @@ impl Integration for Teams {
 
     async fn registrations(&self, agent_ids: &[String]) -> Result<Vec<Registration>> {
         Ok(self.switchboard().registrations_of(agent_ids).await?)
-    }
-
-    async fn posted_file(&self, token: &str) -> Result<Option<PostedFile>> {
-        let file = self.switchboard().store.posted_file(token).await;
-        Ok(file.map_err(Error::from)?)
     }
 }
 

@@ -18,6 +18,7 @@ mod live;
 pub mod mcp;
 mod media;
 mod model_call;
+mod passing;
 mod platform;
 mod record;
 mod runner;
@@ -30,7 +31,8 @@ mod workspace;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use switchboard_core::{
-    azure::TokenSource, id::random_token, model::Models, sandbox::SandboxProvider,
+    artifact::Artifacts, azure::TokenSource, id::random_token, model::Models,
+    sandbox::SandboxProvider,
 };
 use switchboard_db::{Db, wake::Wake};
 
@@ -77,6 +79,8 @@ pub struct Engine {
     wake: Wake,
     models: Arc<dyn Models>,
     sandboxes: Arc<dyn SandboxProvider>,
+    /// The service that keeps artifacts, if there is one.
+    artifacts: Option<Arc<dyn Artifacts>>,
     mcp: McpHttp,
     github: GithubApps,
     config: Arc<EngineConfig>,
@@ -102,9 +106,17 @@ impl Engine {
             wake,
             models,
             sandboxes,
+            artifacts: None,
             config: Arc::new(config),
             owner: random_token(24).into(),
         }
+    }
+
+    /// Offers agents the tools for artifacts, and lets crews use those whose addresses people send them.
+    #[must_use]
+    pub fn with_artifacts(mut self, artifacts: Option<Arc<dyn Artifacts>>) -> Self {
+        self.artifacts = artifacts;
+        self
     }
 
     /// Signing in to MCP servers.

@@ -1,9 +1,10 @@
 //! What every pod does from time to time, whoever runs the crews: ticks of loops, blocks whose cause is gone, agents
-//! nobody needs any more, and forgotten sandboxes and files. Several pods may do the same at once; the database
-//! decides whose work counts.
+//! nobody needs any more, artifacts of crews that are gone, and forgotten sandboxes and files. Several pods may do the
+//! same at once; the database decides whose work counts.
 
 use std::{collections::HashSet, time::Duration};
 
+use switchboard_core::artifact::ArtifactError;
 use switchboard_db::loops::Tick;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -12,9 +13,11 @@ use crate::Engine;
 
 const LOOPS: Duration = Duration::from_secs(10);
 const UNBLOCK: Duration = Duration::from_secs(60);
+const ARTIFACTS: Duration = Duration::from_secs(60);
 const CLEANUP: Duration = Duration::from_secs(30 * 60);
 const TICKS_AT_ONCE: i64 = 200;
 const EXPIRED_AT_ONCE: i64 = 100;
+const GONE_AT_ONCE: i64 = 100;
 
 impl Engine {
     pub(crate) fn start_chores(&self, shutdown: &CancellationToken) -> JoinSet<()> {
@@ -26,6 +29,10 @@ impl Engine {
         let engine = self.clone();
         chores.spawn(repeat(UNBLOCK, shutdown.clone(), async move || {
             engine.unblock(None).await;
+        }));
+        let engine = self.clone();
+        chores.spawn(repeat(ARTIFACTS, shutdown.clone(), async move || {
+            engine.forget_crews().await;
         }));
         let engine = self.clone();
         chores.spawn(repeat(CLEANUP, shutdown.clone(), async move || {
@@ -86,6 +93,40 @@ impl Engine {
             };
             if let Err(error) = outcome.await {
                 tracing::warn!(agent = id, %error, "a blocked agent was not looked at");
+            }
+        }
+    }
+
+    /// Tells the artifact service which crews are gone. Being told twice changes nothing there.
+    async fn forget_crews(&self) {
+        // another pod may have the service already, so nothing is checked off here
+        let Some(artifacts) = &self.artifacts else {
+            if let Err(error) = self.db.drop_old_gone_crews().await {
+                tracing::warn!(%error, "old notes of crews that are gone were not deleted");
+            }
+            return;
+        };
+        let gone = match self.db.gone_crews(GONE_AT_ONCE).await {
+            Ok(gone) => gone,
+            Err(error) => {
+                tracing::warn!(%error, "the crews that are gone could not be looked up");
+                return;
+            }
+        };
+        for id in gone {
+            let noted = match artifacts.forget_crew(&id).await {
+                Ok(()) => self.db.crew_forgotten(&id).await,
+                Err(error) => {
+                    tracing::warn!(crew = id, %error, "the artifacts of a crew were not deleted yet");
+                    if matches!(error, ArtifactError::Unavailable(_)) {
+                        return;
+                    }
+                    self.db.forget_crew_later(&id).await
+                }
+            };
+            if let Err(error) = noted {
+                tracing::warn!(crew = id, %error, "what became of a crew that is gone was not noted");
+                return;
             }
         }
     }

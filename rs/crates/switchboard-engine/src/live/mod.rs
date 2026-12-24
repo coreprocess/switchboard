@@ -20,7 +20,7 @@ use crate::{
 pub(crate) use basis::Basis;
 use facts::Facts;
 pub(crate) use servers::Servers;
-pub(crate) use toolbox::{Route, has_built_in, reads_files};
+pub(crate) use toolbox::{Route, has_artifacts, has_sandbox, reads_files};
 
 /// What precedes an agent's messages in every request, as the last one had it. Models reject their earlier reasoning
 /// when anything before it has changed, and providers find only unchanged beginnings in their caches: it is compared

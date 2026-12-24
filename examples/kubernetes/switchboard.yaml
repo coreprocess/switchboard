@@ -27,6 +27,9 @@ data:
   SANDBOX_GROUP: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.App/sandboxGroups/example
   SANDBOX_REGION: germanywestcentral
   SANDBOX_IMAGE_ID: 00000000-0000-0000-0000-000000000000
+  # Agents have no artifacts without these
+  LIGHTTABLE_URL: https://lighttable.example.com
+  LIGHTTABLE_CLIENT_ID: 00000000-0000-0000-0000-000000000000
   # Teams is off without these
   TEAMS_APP_ID: 00000000-0000-0000-0000-000000000000
   SWITCHBOARD_TENANTS: '["00000000-0000-0000-0000-000000000000"]'

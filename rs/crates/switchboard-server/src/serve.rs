@@ -3,7 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::Router;
+use switchboard_artifacts::Lighttable;
 use switchboard_core::{
+    artifact::Artifacts,
     azure::TokenSource,
     model::Models,
     sandbox::SandboxProvider,
@@ -44,6 +46,7 @@ pub async fn run() -> Result<(), Failure> {
     let wake = Wake::start(&db);
     let tokens = azure::from_env()?;
     let models: Arc<dyn Models> = Arc::new(AzureModels::new(catalog, Arc::clone(&tokens))?);
+    let artifacts = artifacts(&config, &tokens)?;
     let engine = Engine::new(
         db.clone(),
         wake.clone(),
@@ -58,8 +61,9 @@ pub async fn run() -> Result<(), Failure> {
             timezone: config.timezone.clone(),
             ..EngineConfig::default()
         },
-    );
-    let teams = teams(&db, &engine, &tokens)?;
+    )
+    .with_artifacts(artifacts.clone());
+    let teams = teams(&db, &engine, &tokens, artifacts)?;
 
     let listener = TcpListener::bind(config.listen).await?;
     if !mcp::is_offered(&config) {
@@ -110,11 +114,24 @@ pub async fn run() -> Result<(), Failure> {
     Ok(())
 }
 
+/// The service that keeps artifacts, when it is configured.
+fn artifacts(
+    config: &Config,
+    tokens: &Arc<dyn TokenSource>,
+) -> Result<Option<Arc<dyn Artifacts>>, Failure> {
+    let Some(config) = config.lighttable.clone() else {
+        tracing::info!("agents have no artifacts: LIGHTTABLE_URL is not set");
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(Lighttable::new(config, Arc::clone(tokens))?)))
+}
+
 /// Microsoft Teams, when it is configured.
 fn teams(
     db: &Db,
     engine: &Engine,
     tokens: &Arc<dyn TokenSource>,
+    artifacts: Option<Arc<dyn Artifacts>>,
 ) -> Result<Option<Arc<Teams>>, Failure> {
     let Some(config) = TeamsConfig::from_env()? else {
         tracing::info!("Teams is off: TEAMS_APP_ID is not set");
@@ -125,6 +142,7 @@ fn teams(
         db.clone(),
         Arc::new(engine.clone()),
         Arc::clone(tokens),
+        artifacts,
     )?;
     Ok(Some(Arc::new(teams)))
 }

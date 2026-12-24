@@ -200,7 +200,7 @@ impl Member {
         }
         let (environment, servers) = self.allowed_servers().await?;
         if call.kind == CallKind::BuiltIn {
-            let permission = environment.spec.tools.permission(&call.name);
+            let permission = self.engine().permission(&environment, &call.name);
             return Ok(permission
                 .map(|permission| Rule {
                     permission,

@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 # Every third-party crate is declared here once, with its version and features; a member crate names it with
 # `workspace = true` and never carries a version of its own.
 [workspace.dependencies]
+switchboard-artifacts = { path = "crates/switchboard-artifacts" }
 switchboard-core = { path = "crates/switchboard-core" }
 switchboard-db = { path = "crates/switchboard-db" }
 switchboard-openid = { path = "crates/switchboard-openid" }
@@ -29,6 +30,7 @@ axum-extra = { version = "0.12", features = ["typed-header"] }
 aes-gcm = "0.10"
 aws-lc-rs = "1"
 base64 = "0.22"
+bytes = "1"
 croner = { version = "4", default-features = false, features = ["jiff"] }
 diffy = "0.4"
 futures = "0.3"

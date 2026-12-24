@@ -7,7 +7,6 @@
 pub mod activities;
 pub mod cards;
 pub mod channels;
-pub mod files;
 pub mod posts;
 pub mod seen;
 pub mod teams;

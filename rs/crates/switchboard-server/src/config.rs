@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
+use switchboard_artifacts as artifacts;
 use switchboard_core::repeat;
 use switchboard_sandbox::{
     aca::{AcaConfig, DiskImage, HookRouting, Vnet},
@@ -66,6 +67,8 @@ pub struct Config {
     pub min_loop_minutes: u32,
     /// Where days begin for budgets, and what loops and agents take the time from. The name of an IANA time zone.
     pub timezone: String,
+    /// The Lighttable that keeps artifacts; without it agents have no tools for them.
+    pub lighttable: Option<artifacts::Config>,
     /// The built web app; without it only the API is served.
     pub web_dir: Option<PathBuf>,
 }
@@ -141,6 +144,7 @@ impl Config {
                 .map_or(Ok(BTreeMap::new()), |list| identity_servers(&list))?,
             min_loop_minutes: number(&get, "LOOP_MIN_MINUTES")?.unwrap_or(DEFAULT_LOOP_MINUTES),
             timezone,
+            lighttable: lighttable(&get)?,
             web_dir: get("WEB_DIR").map(PathBuf::from),
         })
     }
@@ -161,17 +165,56 @@ impl Config {
 /// Plain HTTP only where it cannot be overheard: on this machine.
 fn web_address(name: &str, value: &str) -> Result<Url> {
     let url = Url::parse(value).map_err(|cause| error(format!("{name}: {cause}")))?;
-    let is_loopback = match url.host() {
+    if url.host().is_none() {
+        return Err(error(format!("{name}: an address with a host")));
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if is_loopback(&url) => Ok(url),
+        _ => Err(error(format!("{name}: it must start with https://"))),
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
         Some(Host::Domain(domain)) => domain == "localhost",
         Some(Host::Ipv4(address)) => address.is_loopback(),
         Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => return Err(error(format!("{name}: an address with a host"))),
-    };
-    match url.scheme() {
-        "https" => Ok(url),
-        "http" if is_loopback => Ok(url),
-        _ => Err(error(format!("{name}: it must start with https://"))),
+        None => false,
     }
+}
+
+fn lighttable(get: &impl Fn(&str) -> Option<String>) -> Result<Option<artifacts::Config>> {
+    let Some(url) = get("LIGHTTABLE_URL") else {
+        return Ok(None);
+    };
+    let public_url = web_address("LIGHTTABLE_URL", &url)?;
+    // inside a cluster services talk to each other without TLS
+    let internal_url = get("LIGHTTABLE_INTERNAL_URL")
+        .map(|url| {
+            Url::parse(&url)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+                .ok_or_else(|| error("LIGHTTABLE_INTERNAL_URL: a web address"))
+        })
+        .transpose()?;
+    let client_id = get("LIGHTTABLE_CLIENT_ID");
+    if client_id.as_deref().is_some_and(|id| !uuid_like(id)) {
+        return Err(error(
+            "LIGHTTABLE_CLIENT_ID: the client ID of Lighttable's app registration",
+        ));
+    }
+    let is_local = is_loopback(internal_url.as_ref().unwrap_or(&public_url));
+    if client_id.is_none() && !is_local {
+        return Err(error(
+            "LIGHTTABLE_CLIENT_ID is required for a Lighttable that is not on this machine",
+        ));
+    }
+    Ok(Some(artifacts::Config {
+        public_url,
+        internal_url,
+        client_id,
+    }))
 }
 
 /// `<address>=<client ID>`, separated by commas.
@@ -329,6 +372,45 @@ mod tests {
             "https://a.example.com/mcp=",
         ] {
             assert!(servers(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lighttable_needs_its_app_registration_unless_it_is_local() {
+        let app = "00000000-0000-0000-0000-000000000000";
+        let with = |variables: &[(&str, &str)]| {
+            load(&[&ENTRA, variables].concat()).map(|config| config.lighttable)
+        };
+        assert_eq!(with(&[]), Ok(None));
+        let url = ("LIGHTTABLE_URL", "https://lighttable.example.com");
+        let inside = ("LIGHTTABLE_INTERNAL_URL", "http://lighttable:8080");
+        let config = with(&[url, inside, ("LIGHTTABLE_CLIENT_ID", app)]).expect("valid");
+        let config = config.expect("a service");
+        assert_eq!(
+            config.public_url.as_str(),
+            "https://lighttable.example.com/"
+        );
+        assert_eq!(
+            config.internal_url.expect("another address").as_str(),
+            "http://lighttable:8080/"
+        );
+        let local = with(&[("LIGHTTABLE_URL", "http://127.0.0.1:8190")]);
+        assert_eq!(local.expect("valid").expect("a service").client_id, None);
+        for bad in [
+            &[url][..],
+            &[url, inside],
+            &[url, ("LIGHTTABLE_CLIENT_ID", "https://vault.azure.net")],
+            &[
+                ("LIGHTTABLE_URL", "http://lighttable.example.com"),
+                ("LIGHTTABLE_CLIENT_ID", app),
+            ],
+            &[
+                url,
+                ("LIGHTTABLE_INTERNAL_URL", "lighttable"),
+                ("LIGHTTABLE_CLIENT_ID", app),
+            ],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
         }
     }
 

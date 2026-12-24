@@ -47,6 +47,7 @@ export type MemoryRef = Schemas['MemoryRef'];
 export type MemoryStore = Schemas['MemoryStore'];
 export type MemoryStoreSpec = Schemas['MemoryStoreSpec'];
 export type MemoryVersion = Schemas['MemoryVersion'];
+export type MessageArtifact = Schemas['MessageArtifact'];
 export type MessageInput = Schemas['MessageInput'];
 export type ModelChoice = Schemas['ModelChoice'];
 export type ModelView = Schemas['ModelView'];

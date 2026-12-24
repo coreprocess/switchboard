@@ -93,6 +93,21 @@ pub fn cut_bytes(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// Every text in the value; the names of fields are left out.
+pub fn texts_of(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(text) => vec![text],
+        Value::Array(items) => items.iter().flat_map(texts_of).collect(),
+        Value::Object(fields) => fields.values().flat_map(texts_of).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `texts_of`, one per line.
+pub fn texts_in(value: &Value) -> String {
+    texts_of(value).join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

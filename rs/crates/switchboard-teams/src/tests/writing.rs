@@ -1,14 +1,21 @@
-//! What agents post: messages, files, new threads, and words to the admins.
+//! What agents post: messages, pictures, new threads, and words to the admins.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use serde_json::json;
-use switchboard_core::agent::Agent;
+use switchboard_artifacts::testing::URL;
+use switchboard_core::{
+    agent::Agent,
+    artifact::{Recipient, Right},
+};
 
 use super::support::{
     ADMIN, CHANNEL, USER, address,
     bench::{Bench, text_of},
-    png,
+    jane, png, team,
     world::{Outage, Post},
 };
 use crate::{
@@ -17,13 +24,12 @@ use crate::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_shows_text_mentions_and_files() {
+async fn a_reply_shows_text_mentions_and_pictures() {
     let mut bench = Bench::new(1).await;
     let (small, large) = (png(20, 10), png(3_000, 300));
     bench.sandbox.0.extend([
         ("chart.png".to_owned(), small.clone()),
         ("/work/large.png".to_owned(), large.clone()),
-        ("/work/report [1].csv".to_owned(), b"a;b".to_vec()),
     ]);
     let otto = bench.assigned_lead().await;
     let thread = bench.write(None, "How many?").await;
@@ -35,44 +41,111 @@ async fn a_reply_shows_text_mentions_and_files() {
                 "thread_id": thread.to_string(),
                 "text": "**Seven**",
                 "mentions": [{ "person": USER, "name": "Jane Doe" }],
-                "files": ["chart.png", "/work/large.png", "/work/report [1].csv"],
+                "pictures": ["chart.png", "/work/large.png"],
             }),
         )
         .await;
     let post = bench.world.own_posts(|_| true).pop().expect("a post");
     assert!(done.contains(&format!("as message {}", post.id)), "{done}");
+    assert!(
+        done.contains("Made smaller to fit into the message: large.png;"),
+        "{done}"
+    );
     assert_eq!(post.root_id, thread.root_id);
+    assert_eq!(post.text, "**Seven**");
     assert_eq!(post.mentions[0].id, USER);
     assert_eq!(post.pictures.len(), 2);
     assert_eq!(post.pictures[0].data, small);
     assert!(post.pictures[1].data.len() < 1024 * 1024);
-    let links: Vec<&str> = post.text.split("\n\n").collect();
-    assert_eq!(links[0], "**Seven**");
-    assert!(links[1].starts_with("📎 [large.png](https://agents.example.com/files/"));
-    assert!(links[2].starts_with("📎 [report (1).csv]("), "{}", links[2]);
-    let token = links[1].rsplit('/').nth(1).expect("a token");
-    let kept = bench.store().posted_file(token).await.expect("read");
-    assert_eq!(kept.expect("a file").content, large);
-    // what is kept does not give the link away
-    let plain: i64 = sqlx::query_scalar("select count(*) from teams_files where token_hash = $1")
-        .bind(token.as_bytes())
-        .fetch_one(bench.db.pool())
-        .await
-        .expect("read");
-    assert_eq!(plain, 0);
     assert!(!bench.is_waiting(&thread).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_is_posted_when_a_file_is_missing() {
-    let bench = Bench::new(1).await;
+async fn nothing_is_posted_when_a_picture_cannot_be_shown() {
+    let mut bench = Bench::new(1).await;
+    let report = ("report.csv".to_owned(), b"a;b".to_vec());
+    bench.sandbox.0.extend([report]);
     let otto = bench.assigned_lead().await;
     let thread = bench.write(None, "How many?").await;
-    let input = json!({ "thread_id": thread.to_string(), "text": "See", "files": ["no.txt"] });
-    let why = bench.refused(&otto, "teams_reply", input).await;
-    assert!(why.contains("no.txt: the file was not found"), "{why}");
+    for (path, reason) in [
+        ("no.png", "no.png: the file was not found"),
+        (
+            "report.csv",
+            "report.csv is no picture Teams can show; put the file into an artifact",
+        ),
+    ] {
+        let input = json!({ "thread_id": thread.to_string(), "text": "See", "pictures": [path] });
+        let why = bench.refused(&otto, "teams_reply", input).await;
+        assert!(why.contains(reason), "{why}");
+    }
     assert!(bench.world.own_posts(|_| true).is_empty());
     assert_eq!(bench.registered(&thread).await, None);
+}
+
+/// The Microsoft 365 group of the team.
+const GROUP: &str = "cccccccc-0000-0000-0000-000000000003";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_learns_who_cannot_open_what_it_links_to() {
+    let bench = Bench::new(1).await;
+    let mut team = team();
+    team.group_id = Some(GROUP.to_owned());
+    bench.store().remember_team(&team).await.expect("saved");
+    let otto = bench.assigned_lead().await;
+    let id = bench.shelf.put(&jane(), "Report", &[("a.html", b"<p>")]);
+    let crew = Recipient::Crew {
+        id: otto.crew_id.clone(),
+    };
+    bench.shelf.set_right(&id, crew, Some(Right::Edit));
+    let thread = bench.write(None, "How many?").await;
+    let address = format!("{URL}/a/{id}");
+    let reply = |mentioned: &str| {
+        json!({
+            "thread_id": thread.to_string(),
+            "text": format!("See {address}"),
+            "mentions": [{ "person": mentioned, "name": "Somebody" }],
+        })
+    };
+    let done = bench.call(&otto, "teams_reply", reply(ADMIN)).await;
+    let expected = format!(
+        "the artifact \"Report\" ({id}) is not shared with the channel's team as a whole, \"Somebody\"."
+    );
+    assert!(done.contains(&expected), "{done}");
+    let done = bench.call(&otto, "teams_reply", reply(USER)).await;
+    assert!(done.ends_with("the channel's team as a whole."), "{done}");
+
+    let group = Recipient::Group {
+        id: GROUP.to_owned(),
+    };
+    bench.shelf.set_right(&id, group, Some(Right::Read));
+    let done = bench.call(&otto, "teams_reply", reply(USER)).await;
+    assert!(!done.contains("Note"), "{done}");
+    let card = json!({
+        "type": "AdaptiveCard", "version": "1.5",
+        "body": [{ "type": "TextBlock", "text": format!("{URL}/a/art_0000unknown") }],
+    });
+    let card = json!({ "thread_id": thread.to_string(), "card": card });
+    let done = bench.call(&otto, "teams_post_card", card).await;
+    assert!(done.contains("is no artifact your crew can open"), "{done}");
+
+    let many: Vec<String> = (0..52).map(|n| format!("{URL}/a/art_{n:0>12}")).collect();
+    let input = json!({ "thread_id": thread.to_string(), "text": many.join(" ") });
+    let done = bench.call(&otto, "teams_reply", input).await;
+    assert!(done.contains("for 2 more artifacts"), "{done}");
+
+    // nobody can tell who is in a private or shared channel
+    bench
+        .sql("update teams_channels set is_listed = false")
+        .await;
+    let done = bench.call(&otto, "teams_reply", reply(USER)).await;
+    assert!(done.contains("cannot be checked"), "{done}");
+
+    // that is no reason not to post
+    bench.shelf.is_down.store(true, Ordering::SeqCst);
+    let open = json!({ "text": format!("News: {address}") });
+    let done = bench.call(&otto, "teams_open_thread", open).await;
+    assert!(done.contains("could not be found out"), "{done}");
+    assert_eq!(bench.world.own_threads("News").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -144,7 +217,7 @@ async fn whoever_opens_a_thread_is_registered() {
     assert!(received.header.contains("registered=\"you\""));
 
     let nothing = bench.refused(&otto, "teams_open_thread", json!({})).await;
-    assert!(nothing.contains("needs a text or files"), "{nothing}");
+    assert!(nothing.contains("needs a text or pictures"), "{nothing}");
 }
 
 /// Someone else of the crew registers for the thread that is being opened.

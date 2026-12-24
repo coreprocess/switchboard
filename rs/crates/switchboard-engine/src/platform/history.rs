@@ -142,6 +142,7 @@ impl Member {
                 text,
                 files,
                 card,
+                artifacts,
             } => {
                 let mut said = vec![neutralise(text)];
                 said.extend(card.as_ref().map(|card| {
@@ -150,6 +151,12 @@ impl Member {
                         card.card_id,
                         neutralise_json(&card.data)
                     )
+                }));
+                said.extend(artifacts.iter().map(|artifact| {
+                    let title = artifact.details.as_ref().map(|details| &details.title);
+                    let title =
+                        title.map_or_else(|| "not passed on".to_owned(), |title| quoted(title));
+                    format!("(artifact {}: {title})", artifact.id)
                 }));
                 said.extend(
                     files

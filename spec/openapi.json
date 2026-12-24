@@ -3661,74 +3661,6 @@
         }
       }
     },
-    "/v1/posted_files/{token}": {
-      "get": {
-        "tags": [
-          "files"
-        ],
-        "summary": "A file an agent posted elsewhere, such as in a Teams channel. The link decides who may have it: its token cannot be\nguessed, and people of that place need no right in a workspace.",
-        "operationId": "get_posted_file",
-        "parameters": [
-          {
-            "name": "token",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/Content"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "The request was refused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "The body of every answer that is not a success.",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "$ref": "#/components/schemas/ErrorDetail"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "The request failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "The body of every answer that is not a success.",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "$ref": "#/components/schemas/ErrorDetail"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/professions": {
       "get": {
         "tags": [
@@ -5386,6 +5318,79 @@
           }
         }
       },
+      "ArtifactDetails": {
+        "type": "object",
+        "required": [
+          "right",
+          "title",
+          "address",
+          "version",
+          "file_count",
+          "bytes",
+          "files",
+          "open_to"
+        ],
+        "properties": {
+          "right": {
+            "$ref": "#/components/schemas/Right",
+            "description": "What the crew may do, as long as the sender may."
+          },
+          "title": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 when nothing was uploaded yet.",
+            "minimum": 0
+          },
+          "file_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            },
+            "description": "The first files."
+          },
+          "open_to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who can open it, as far as the sender may know."
+          }
+        }
+      },
+      "ArtifactFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "size"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative, with `/` between folders."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Block": {
         "type": "object",
         "description": "Why an agent cannot work; the text is for people.",
@@ -6477,6 +6482,13 @@
                     "type": "null"
                   }
                 ]
+              },
+              "artifacts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MessageArtifact"
+                },
+                "description": "The artifacts whose addresses are in the message."
               },
               "type": {
                 "type": "string",
@@ -8179,6 +8191,33 @@
           }
         }
       },
+      "MessageArtifact": {
+        "type": "object",
+        "description": "An artifact whose address is in a message, as it was when the message came.",
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/Outcome",
+            "description": "Whether the crew can use it now. If it cannot, everything else is absent."
+          },
+          "details": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "MessageInput": {
         "type": "object",
         "description": "A text, files or both.",
@@ -8351,6 +8390,17 @@
               }
             }
           }
+        ]
+      },
+      "Outcome": {
+        "type": "string",
+        "description": "What came of an address.",
+        "enum": [
+          "given",
+          "no_access",
+          "ended",
+          "unknown",
+          "unavailable"
         ]
       },
       "Packages": {
@@ -8788,6 +8838,13 @@
               }
             }
           }
+        ]
+      },
+      "Right": {
+        "type": "string",
+        "enum": [
+          "read",
+          "edit"
         ]
       },
       "Rights": {

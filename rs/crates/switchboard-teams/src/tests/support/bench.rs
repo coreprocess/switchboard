@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use switchboard_artifacts::testing::Shelf;
 use switchboard_core::{
     Error, Result,
     agent::{Agent, Block, BlockKind, SandboxChoice, Source},
@@ -39,6 +40,7 @@ pub struct Bench {
     pub pods: Vec<Pod>,
     pub db: Db,
     pub sandbox: Sandbox,
+    pub shelf: Arc<Shelf>,
     profession_id: String,
     space_id: String,
     _test: TestDb,
@@ -133,6 +135,7 @@ pub async fn received(db: &Db, agent_id: &str) -> Vec<Received> {
                 text,
                 files,
                 card,
+                ..
             } => Some(Received {
                 header: from.header(""),
                 from,
@@ -153,6 +156,7 @@ impl Bench {
         let clock = MovedClock::default();
         let world_clock = clock.clone();
         let world = Arc::new(World::new(move || world_clock.now()));
+        let shelf = Arc::new(Shelf::default());
         let mut running = Vec::new();
         for _ in 0..pods {
             let db = Db::connect(&test.url, TestDb::cipher())
@@ -167,6 +171,7 @@ impl Bench {
             );
             parts.clock = clock.as_clock();
             parts.timing = FAST;
+            parts.artifacts = Some(Arc::clone(&shelf) as _);
             let sb = Switchboard::new(parts);
             running.push(Pod { sb, agents });
         }
@@ -179,6 +184,7 @@ impl Bench {
             clock,
             pods: running,
             sandbox: Sandbox::default(),
+            shelf,
             space_id,
             _test: test,
         }

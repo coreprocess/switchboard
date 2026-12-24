@@ -1,18 +1,18 @@
-//! The built-in tools. They all work inside the agent's sandbox.
+//! The built-in tools: those that work inside the agent's sandbox, and those for artifacts.
 
+mod artifacts;
 mod fetch;
 mod files;
 pub(crate) mod input;
 mod search;
 mod shell;
 mod specs;
-mod transfer;
 
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use switchboard_core::{Error, event::ProblemKind, message::FileRef};
+use switchboard_core::{Error, event::ProblemKind, message::FileRef, tool::uses_sandbox};
 use switchboard_db::calls::ToolCall;
 use tokio_util::sync::CancellationToken;
 
@@ -82,6 +82,12 @@ pub(crate) fn parse<T: DeserializeOwned>(input: &Value) -> Result<T, ToolError> 
 
 impl Member {
     pub async fn run_tool(&self, call: &ToolCall, cancel: &CancellationToken) -> Flow<CallEnd> {
+        if !uses_sandbox(&call.name) {
+            return tokio::select! {
+                end = self.artifact_tool(call) => ended(end),
+                () = cancel.cancelled() => Ok(CallEnd::error(INTERRUPTED)),
+            };
+        }
         let desk = self.desk().await?;
         let ready = tokio::select! {
             ready = desk.ready() => ready,
@@ -158,16 +164,7 @@ impl Member {
                 "grep" => search::grep(desk, parse(input)?).await,
                 "web_fetch" => fetch::web_fetch(desk, parse(input)?).await,
                 "share_file" => self.share_file(desk, parse(input)?).await,
-                "mcp_download" | "mcp_upload" => {
-                    let http = &self.engine().mcp;
-                    let (_, servers) = self.allowed_servers().await?;
-                    let input = parse(input)?;
-                    if call.name == "mcp_download" {
-                        transfer::download(desk, http, &servers, input).await
-                    } else {
-                        transfer::upload(desk, http, &servers, input).await
-                    }
-                }
+                "artifact_upload" | "artifact_download" => self.artifact_files(desk, call).await,
                 other => Err(refused(format!("There is no tool '{other}'."))),
             }
         };
@@ -231,7 +228,7 @@ impl Member {
 fn may_write(tool: &str, input: &Value, absolute: impl Fn(&str) -> String) -> bool {
     match tool {
         "bash" => true,
-        "write" | "edit" | "mcp_download" => ["file_path", "path"]
+        "write" | "edit" | "artifact_download" => ["file_path", "path"]
             .iter()
             .find_map(|name| input.get(name).and_then(Value::as_str))
             .is_some_and(|path| absolute(path).starts_with(MEMORY_ROOT)),
@@ -256,8 +253,8 @@ mod tests {
             ("write", json!({"file_path": "/mnt/memory/notes/a.md"})),
             ("edit", json!({"path": "../mnt/memory/notes/a.md"})),
             (
-                "mcp_download",
-                json!({"url": "https://a.example.com/r/x", "file_path": "/mnt/memory/n/b.csv"}),
+                "artifact_download",
+                json!({"artifact": "art_1", "path": "/mnt/memory/n"}),
             ),
         ] {
             assert!(may_write(name, &input, absolute_for_test), "{name}");
@@ -265,12 +262,12 @@ mod tests {
         for (name, input) in [
             ("write", json!({"file_path": "a.md"})),
             (
-                "mcp_download",
-                json!({"url": "https://a.example.com/mnt/memory/x", "file_path": "b.csv"}),
+                "artifact_download",
+                json!({"artifact": "https://a.example.com/mnt/memory/x", "path": "."}),
             ),
             (
-                "mcp_upload",
-                json!({"url": "https://a.example.com/u/x", "file_path": "/mnt/memory/n/b.csv"}),
+                "artifact_upload",
+                json!({"title": "Notes", "path": "/mnt/memory/n/b.csv"}),
             ),
             ("read", json!({"file_path": "/mnt/memory/notes/a.md"})),
         ] {

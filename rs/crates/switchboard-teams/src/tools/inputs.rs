@@ -12,7 +12,7 @@ use crate::{
 };
 
 const MAX_TEXT_CHARS: usize = 100_000;
-const MAX_FILES: usize = 5;
+const MAX_PICTURES: usize = 5;
 const MAX_MENTIONS: usize = 20;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_TITLE_CHARS: usize = 150;
@@ -46,7 +46,7 @@ pub struct Reply {
     #[serde(default)]
     pub mentions: Vec<MentionInput>,
     #[serde(default)]
-    pub files: Vec<String>,
+    pub pictures: Vec<String>,
     #[serde(default)]
     pub more_follows: bool,
 }
@@ -60,7 +60,7 @@ pub struct OpenThread {
     #[serde(default)]
     pub mentions: Vec<MentionInput>,
     #[serde(default)]
-    pub files: Vec<String>,
+    pub pictures: Vec<String>,
     pub title: Option<String>,
     pub summary: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -171,22 +171,22 @@ pub struct Draft {
     pub text: String,
     pub mentions: Vec<Mention>,
     /// Paths in the sandbox.
-    pub files: Vec<String>,
+    pub pictures: Vec<String>,
 }
 
 impl Draft {
-    pub fn new(text: String, mentions: &[MentionInput], files: Vec<String>) -> Result<Self> {
-        if text.trim().is_empty() && files.is_empty() {
-            return Err(Error::refused("text: a message needs a text or files"));
+    pub fn new(text: String, mentions: &[MentionInput], pictures: Vec<String>) -> Result<Self> {
+        if text.trim().is_empty() && pictures.is_empty() {
+            return Err(Error::refused("text: a message needs a text or pictures"));
         }
         if text.chars().count() > MAX_TEXT_CHARS {
             return Err(Error::refused(format!(
-                "text: at most {MAX_TEXT_CHARS} characters; put more into a file"
+                "text: at most {MAX_TEXT_CHARS} characters"
             )));
         }
-        if files.len() > MAX_FILES {
+        if pictures.len() > MAX_PICTURES {
             return Err(Error::refused(format!(
-                "files: at most {MAX_FILES} per message"
+                "pictures: at most {MAX_PICTURES} per message"
             )));
         }
         if mentions.len() > MAX_MENTIONS {
@@ -195,7 +195,7 @@ impl Draft {
         Ok(Self {
             text,
             mentions: mentions.iter().map(mention).collect::<Result<_>>()?,
-            files,
+            pictures,
         })
     }
 }
@@ -274,7 +274,7 @@ mod tests {
             }]
         };
         assert!(Draft::new(" ".to_owned(), &[], Vec::new()).is_err());
-        assert!(Draft::new(String::new(), &[], vec!["a.txt".to_owned()]).is_ok());
+        assert!(Draft::new(String::new(), &[], vec!["a.png".to_owned()]).is_ok());
         assert!(Draft::new("x".to_owned(), &[], vec![String::new(); 6]).is_err());
         assert!(Draft::new("x".to_owned(), &mentions("jane"), Vec::new()).is_err());
         let person = "AAAAAAAA-0000-0000-0000-000000000001";

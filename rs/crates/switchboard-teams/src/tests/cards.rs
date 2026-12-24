@@ -88,6 +88,12 @@ async fn the_first_click_counts_on_whichever_pod() {
             json!({ "comment": "go", "verb": "cancel" })
         }
     );
+    // the engine tells from it what the agent wrote and what the person entered
+    let pods = bench.pods.iter();
+    let clicked = pods.flat_map(|pod| pod.agents.clicked.lock().expect("no poison").clone());
+    let clicked: Vec<Value> = clicked.collect();
+    assert_eq!(clicked.len(), 1);
+    assert_eq!(clicked[0]["actions"][0]["data"]["service"], "shop");
     let status = if by_jane {
         "✅ Jane Doe chose \\\"Yes\\\""
     } else {

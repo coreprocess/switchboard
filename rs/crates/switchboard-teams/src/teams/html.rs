@@ -160,6 +160,9 @@ pub fn to_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use switchboard_artifacts::testing::{Shelf, URL};
+    use switchboard_core::artifact::{Artifacts, Right};
+
     use super::to_markdown;
 
     /// HTML as Teams sends it, and the Markdown agents read.
@@ -252,5 +255,26 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn addresses_are_found_in_what_people_write_in_teams() {
+        let id = "art_0123456789abcdefABCDEF01";
+        let url = format!("{URL}/a/{id}");
+        for html in [
+            format!("<p>See {url}/edit</p>"),
+            format!("<p>See <a href=\"{url}/edit\">{url}/edit</a>, please</p>"),
+            format!("<p>See <a href=\"{url}/edit\">this</a></p>"),
+            format!("{url}/edit"),
+        ] {
+            let text = to_markdown(&html);
+            let found = Shelf::default().addresses(&text);
+            assert_eq!(found.len(), 1, "{text}");
+            assert_eq!(
+                (found[0].id.as_str(), found[0].right),
+                (id, Right::Edit),
+                "{text}"
+            );
+        }
     }
 }

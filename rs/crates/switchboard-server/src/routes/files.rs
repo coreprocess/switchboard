@@ -25,12 +25,12 @@ use crate::{
     error::{ApiError, ApiResult, ErrorKind, Failures, Ids, Params},
 };
 
-pub const MAX_FILE_BYTES: usize = 30 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 30 * 1024 * 1024;
 /// File systems take 255.
 const MAX_NAME_BYTES: usize = 200;
 
 /// Files come from people and agents: a browser must never show one as a page of this site.
-pub const UNTRUSTED: [(HeaderName, &str); 2] = [
+const UNTRUSTED: [(HeaderName, &str); 2] = [
     (header::CONTENT_DISPOSITION, "attachment"),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
 ];
@@ -46,11 +46,10 @@ pub fn routes() -> ApiRouter {
         .routes(routes!(create))
         .layer(DefaultBodyLimit::max(MAX_FILE_BYTES))
         .routes(routes!(content))
-        .routes(routes!(posted))
 }
 
 /// A file's name without a folder, safe to be read by agents.
-pub fn file_name(name: &str) -> ApiResult<String> {
+fn file_name(name: &str) -> ApiResult<String> {
     // first: what looks like a slash may become one
     let name = neutralise(&plain(name.trim()));
     let is_name = !name.is_empty()
@@ -67,7 +66,7 @@ pub fn file_name(name: &str) -> ApiResult<String> {
 }
 
 /// What the sender says the body is.
-pub fn media_type(headers: &HeaderMap) -> &str {
+fn media_type(headers: &HeaderMap) -> &str {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -164,23 +163,4 @@ pub async fn content(
         [(header::CONTENT_TYPE, file.media_type)],
         Content(content),
     ))
-}
-
-/// A file an agent posted elsewhere, such as in a Teams channel. The link decides who may have it: its token cannot be
-/// guessed, and people of that place need no right in a workspace.
-#[utoipa::path(get, path = "/v1/posted_files/{token}", tag = "files", operation_id = "get_posted_file",
-    params(("token" = String, Path)),
-    responses((status = 200, body = Content, content_type = "application/octet-stream"), Failures))]
-pub async fn posted(
-    State(state): State<Arc<AppState>>,
-    _access: Access,
-    Ids(token): Ids<String>,
-) -> ApiResult<([(HeaderName, &'static str); 2], Content)> {
-    for integration in &state.integrations {
-        if let Some(file) = integration.posted_file(&token).await? {
-            tracing::info!(bytes = file.content.len(), "a posted file was downloaded");
-            return Ok((UNTRUSTED, Content(file.content)));
-        }
-    }
-    Err(Error::not_found("the file").into())
 }

@@ -1,6 +1,7 @@
 //! Domain types, ports and text rules of Switchboard. This crate does no I/O.
 
 pub mod agent;
+pub mod artifact;
 pub mod azure;
 pub mod card;
 pub mod channel;

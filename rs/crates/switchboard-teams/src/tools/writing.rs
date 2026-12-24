@@ -1,6 +1,11 @@
-//! Writing in threads: messages with files and mentions, new threads, cards, and reactions.
+//! Writing in threads: messages with pictures and mentions, new threads, cards, and reactions.
 
-use switchboard_core::{Error as CoreError, service::ToolOutput, text::quoted};
+use serde_json::Value;
+use switchboard_core::{
+    Error as CoreError,
+    service::ToolOutput,
+    text::{quoted, texts_in},
+};
 
 use super::{
     Caller,
@@ -31,9 +36,11 @@ pub(super) struct Turn {
     questions: i64,
 }
 
-/// A draft with its files where people can see them.
+/// A draft as Teams takes it.
 struct Ready {
     parts: Vec<Outbound>,
+    /// The pictures that show smaller than they are.
+    smaller: Vec<String>,
 }
 
 /// How far posting a message of several parts came.
@@ -45,9 +52,9 @@ struct Posted {
 impl Switchboard {
     pub(super) async fn reply(&self, caller: &Caller<'_>, input: Reply) -> Result<ToolOutput> {
         let (thread, channel) = caller.thread(&input.thread_id)?;
-        let draft = Draft::new(input.text, &input.mentions, input.files)?;
-        // a file that cannot be read stops everything before anything is done
-        let ready = self.make_ready(caller, channel, draft).await?;
+        let draft = Draft::new(input.text, &input.mentions, input.pictures)?;
+        // a picture that cannot be shown stops everything before anything is done
+        let ready = self.make_ready(caller, &draft).await?;
         let turn = self.take_for_writing(caller, channel, &thread).await?;
         let first = ready.parts.first();
         let first = first.ok_or_else(|| Error::refused("text: nothing to post"))?;
@@ -61,9 +68,10 @@ impl Switchboard {
             .await;
         self.settle(&thread, &turn, input.more_follows).await;
         let url = self.message_url(channel, &thread, &posted.first_id).await;
+        let notes = self.notes(caller, channel, &draft, &ready).await;
         Ok(outcome(
             format!(
-                "Posted in {thread} as message {}.{}{}",
+                "Posted in {thread} as message {}.{}{}{notes}",
                 posted.first_id,
                 if turn.is_new { NOW_REGISTERED } else { "" },
                 url.map(|url| format!(" Link: {url}")).unwrap_or_default(),
@@ -75,9 +83,9 @@ impl Switchboard {
     pub(super) async fn open(&self, caller: &Caller<'_>, input: OpenThread) -> Result<ToolOutput> {
         let channel = caller.channel_or_only(input.channel_id.as_deref())?;
         let about = description(input.title.as_deref(), input.summary, input.tags.as_deref())?;
-        let draft = Draft::new(input.text, &input.mentions, input.files)?;
+        let draft = Draft::new(input.text, &input.mentions, input.pictures)?;
         let topic = topic_of(None, &draft.text, &[]);
-        let ready = self.make_ready(caller, channel, draft).await?;
+        let ready = self.make_ready(caller, &draft).await?;
         let first = ready.parts.first();
         let first = first.ok_or_else(|| Error::refused("text: nothing to post"))?;
         let agent_id = Some(caller.agent.id.as_str());
@@ -106,9 +114,10 @@ impl Switchboard {
             }
         };
         let url = self.message_url(channel, &thread, &thread.root_id).await;
+        let notes = self.notes(caller, channel, &draft, &ready).await;
         Ok(outcome(
             format!(
-                "Opened thread {thread}.{registered}{}",
+                "Opened thread {thread}.{registered}{}{notes}",
                 url.map(|url| format!(" Link: {url}")).unwrap_or_default(),
             ),
             failure,
@@ -142,6 +151,7 @@ impl Switchboard {
     ) -> Result<ToolOutput> {
         let (thread, channel) = caller.thread(&input.thread_id)?;
         // a card that cannot be shown stops everything before anything is done
+        let text = texts_in(&Value::Object(input.card.clone()));
         let card = self.new_card(input.card)?;
         let card_id = card.card_id.clone();
         let turn = self.take_for_writing(caller, channel, &thread).await?;
@@ -150,8 +160,9 @@ impl Switchboard {
             .await;
         let can_be_changed = self.written(caller, &thread, &turn, posted).await?;
         self.settle(&thread, &turn, false).await;
+        let reach = self.reach_note(caller, channel, &text, &[]).await;
         Ok(ToolOutput::text(format!(
-            "Posted card {card_id} in {thread}.{} The first click on it comes to you as a message.{}",
+            "Posted card {card_id} in {thread}.{} The first click on it comes to you as a message.{}{reach}",
             if turn.is_new { NOW_REGISTERED } else { "" },
             if can_be_changed {
                 ""
@@ -171,13 +182,15 @@ impl Switchboard {
         let card = card.ok_or_else(|| Error::refused(format!("there is no card '{card_id}'")))?;
         let thread = card.thread();
         let channel = caller.channel(&thread.channel_id)?;
+        let text = texts_in(&Value::Object(input.card.clone()));
         let ready = self.card_instead_of(card.card_id.clone(), input.card)?;
         let turn = self.take_for_writing(caller, channel, &thread).await?;
         let updated = self.update_card(channel, &caller.agent.id, &ready).await;
         self.written(caller, &thread, &turn, updated).await?;
         self.settle(&thread, &turn, false).await;
+        let reach = self.reach_note(caller, channel, &text, &[]).await;
         Ok(ToolOutput::text(format!(
-            "Card {} is updated and takes a click again.{}",
+            "Card {} is updated and takes a click again.{}{reach}",
             card.card_id,
             if turn.is_new { NOW_REGISTERED } else { "" },
         )))
@@ -302,24 +315,18 @@ impl Switchboard {
         }))
     }
 
-    /// Reads the files and splits the text into messages. Pictures and mentions come with the last one.
-    async fn make_ready(
-        &self,
-        caller: &Caller<'_>,
-        channel: &ChannelEntry,
-        draft: Draft,
-    ) -> Result<Ready> {
+    /// Reads the pictures and splits the text into messages. Pictures and mentions come with the last one.
+    async fn make_ready(&self, caller: &Caller<'_>, draft: &Draft) -> Result<Ready> {
         let mut pictures = Vec::new();
-        let mut links = Vec::new();
-        for path in &draft.files {
-            let (shown, link) = self.make_file_ready(caller, channel, path).await?;
-            pictures.extend(shown);
-            links.extend(link);
+        let mut smaller = Vec::new();
+        for path in &draft.pictures {
+            let (picture, is_smaller) = self.read_picture(caller, path).await?;
+            smaller.extend(is_smaller.then(|| picture.name.clone()));
+            pictures.push(picture);
         }
-        let text = format!("{}\n\n{}", draft.text.trim(), links.join("\n\n"));
         let mut parts: Vec<Outbound> = self
             .platform
-            .split_text(&text)
+            .split_text(draft.text.trim())
             .into_iter()
             .map(Outbound::text)
             .collect();
@@ -332,43 +339,69 @@ impl Switchboard {
             ..
         }) = parts.last_mut()
         {
-            *mentions = draft.mentions;
+            mentions.clone_from(&draft.mentions);
             *shown = pictures;
         }
-        Ok(Ready { parts })
+        Ok(Ready { parts, smaller })
     }
 
-    /// A picture shows in the message. It is also linked when it had to be made smaller, like every other file.
-    async fn make_file_ready(
-        &self,
-        caller: &Caller<'_>,
-        channel: &ChannelEntry,
-        path: &str,
-    ) -> Result<(Option<Picture>, Option<String>)> {
+    /// A picture as the message shows it, and whether it had to be made smaller.
+    async fn read_picture(&self, caller: &Caller<'_>, path: &str) -> Result<(Picture, bool)> {
         let read = caller
             .sandbox
             .read(path, self.config.attachment_max_bytes)
             .await;
         let data = read.map_err(|error| match error {
             CoreError::Internal(_) => error.into(),
-            error => Error::refused(format!("files: {path}: {error}")),
+            error => Error::refused(format!("pictures: {path}: {error}")),
         })?;
         let name = file_name(path.rsplit('/').next().unwrap_or_default());
-        let shown = {
-            let (name, data) = (name.clone(), data.clone());
-            let limits = self.platform.picture_limits();
-            tokio::task::spawn_blocking(move || picture(&name, data, limits))
-                .await
-                .map_err(CoreError::internal)?
-        };
-        if shown.as_ref().is_some_and(|shown| shown.data == data) {
-            return Ok((shown, None));
+        let limits = self.platform.picture_limits();
+        let shown = tokio::task::spawn_blocking(move || {
+            let shown = picture(&name, data.clone(), limits);
+            shown.map(|shown| {
+                let is_smaller = shown.data != data;
+                (shown, is_smaller)
+            })
+        });
+        let shown = shown.await.map_err(CoreError::internal)?;
+        shown.ok_or_else(|| {
+            Error::refused(format!(
+                "pictures: {path} is no picture Teams can show{}",
+                self.artifact_hint(
+                    "; put the file into an artifact and write its address into the text"
+                )
+            ))
+        })
+    }
+
+    /// What the agent is told after its message was posted.
+    async fn notes(
+        &self,
+        caller: &Caller<'_>,
+        channel: &ChannelEntry,
+        draft: &Draft,
+        ready: &Ready,
+    ) -> String {
+        let mut notes = String::new();
+        if !ready.smaller.is_empty() {
+            notes = format!(
+                " Made smaller to fit into the message: {}{}.",
+                ready.smaller.join(", "),
+                self.artifact_hint("; the originals can go into an artifact")
+            );
         }
-        let token = self.store.keep_file(&channel.id, &name, &data).await?;
-        // a page of the web app: it asks for the sign-in, then loads the file
-        let url = self.public_url(&["files", &token, &name]);
-        let label = name.replace('[', "(").replace(']', ")");
-        Ok((shown, Some(format!("📎 [{label}]({url})"))))
+        notes.push_str(
+            &self
+                .reach_note(caller, channel, &draft.text, &draft.mentions)
+                .await,
+        );
+        notes
+    }
+
+    /// The hint, where agents have artifacts.
+    fn artifact_hint<'a>(&self, hint: &'a str) -> &'a str {
+        if self.artifacts.is_some() { hint } else { "" }
     }
 
     /// Posts what follows the first part.

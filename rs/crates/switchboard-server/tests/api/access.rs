@@ -15,7 +15,7 @@ use crate::{
     common::{Server, data_of, id_of, read, start_of},
     entra::{APP, Entra, TENANT},
     pod::Pod,
-    teams::{POSTED, Teams},
+    teams::Teams,
 };
 
 type Change = fn(&mut Value);
@@ -186,7 +186,6 @@ impl Stage {
             ("{file_id}", file),
             ("{person_id}", ADA.to_owned()),
             ("{version}", "1".to_owned()),
-            ("{token}", POSTED.to_owned()),
         ]);
         Self {
             entra,
@@ -351,7 +350,6 @@ fn operations(stage: &Stage) -> Vec<Operation> {
     vec![
         get("/v1/me", Nothing),
         get("/v1/models", Nothing),
-        get("/v1/posted_files/{token}", Nothing),
         put("/v1/models/{id}/note", Admin, json!({"league": 1})),
         get("/v1/spaces", Nothing),
         post(
@@ -817,22 +815,6 @@ async fn a_file_is_used_by_who_uploaded_it() {
 }
 
 #[tokio::test]
-async fn a_posted_file_is_read_with_its_link() {
-    let mut stage = Stage::new().await;
-    stage.be(ADA);
-    let (status, body) = stage
-        .server
-        .call("GET", &format!("/v1/posted_files/{POSTED}"), None)
-        .await;
-    assert_eq!((status, &body), (StatusCode::OK, &json!([1, 2])));
-    let (status, _) = stage
-        .server
-        .call("GET", "/v1/posted_files/other", None)
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
 async fn what_the_path_names_belongs_together() {
     let stage = Stage::new().await;
     let other = stage.server.start(stage.id("professions"), "Other").await;
@@ -1082,27 +1064,4 @@ async fn admins_decide_who_may_do_what() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let spaces = stage.server.ok("GET", "/v1/spaces", None).await;
     assert_eq!(spaces["data"], json!([]));
-}
-
-#[tokio::test]
-async fn files_are_moved_with_a_link_only() {
-    let entra = Entra::start().await;
-    let variables = [
-        ("ENTRA_TENANT_ID", TENANT),
-        ("ENTRA_CLIENT_ID", APP),
-        ("AZURE_FEDERATED_TOKEN_FILE", "/nowhere"),
-    ];
-    let mut server = Server::with(&variables, |sign_in| {
-        Authenticator::with_authority(sign_in, &entra.authority).expect("set up")
-    })
-    .await;
-    for token in [None, Some(entra.token(|_| {}))] {
-        server.token = token;
-        for method in ["GET", "PUT"] {
-            let path = "/transfers/forged/report.csv";
-            let (status, body) = server.call(method, path, None).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
-            assert_eq!(body["error"]["type"], "not_found_error");
-        }
-    }
 }

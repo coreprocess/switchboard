@@ -1,6 +1,6 @@
 import type { Sender } from '@this/switchboard-api/types.ts';
 import { expect, test } from 'vitest';
-import { callSummary, callTitle, problemLook, senderName, senderWay } from './words.ts';
+import { artifactNote, callSummary, callTitle, problemLook, senderName, senderWay } from './words.ts';
 
 const person = { id: '00000000-0000-0000-0000-000000000000', name: 'Ada' };
 
@@ -42,4 +42,20 @@ test('a call is told in one line', () => {
     expect(callSummary({ input: {} })).toBe('');
     expect(callSummary({ input: { query: 'x'.repeat(200) } })).toHaveLength(141);
     expect(callTitle({ name: 'query', server: 'logs' })).toBe('logs: query');
+});
+
+test('a message says whether the agent got the artifacts in it', () => {
+    const details = {
+        right: 'edit' as const,
+        title: 'Report',
+        address: 'https://lighttable.example.com/a/art_1',
+        version: 1,
+        file_count: 0,
+        bytes: 0,
+        files: [],
+        open_to: [],
+    };
+    expect(artifactNote({ id: 'art_1', outcome: 'given', details })).toBe('The agent may read and edit it.');
+    const refused = artifactNote({ id: 'art_1', outcome: 'no_access' });
+    expect(refused).toBe('The agent did not get this artifact: whoever wrote the message cannot open it.');
 });

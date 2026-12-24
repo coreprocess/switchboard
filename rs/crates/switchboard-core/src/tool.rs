@@ -7,8 +7,8 @@ use utoipa::ToSchema;
 
 use crate::{Error, Result};
 
-/// The built-in tools; they act inside the agent's sandbox.
-pub const BUILT_IN_TOOLS: [&str; 10] = [
+/// The tools an environment switches: those that work in the agent's sandbox, and those for artifacts.
+pub const BUILT_IN_TOOLS: [&str; 18] = [
     "bash",
     "read",
     "write",
@@ -17,13 +17,20 @@ pub const BUILT_IN_TOOLS: [&str; 10] = [
     "grep",
     "web_fetch",
     "share_file",
-    "mcp_download",
-    "mcp_upload",
+    "artifact_list",
+    "artifact_get",
+    "artifact_create",
+    "artifact_upload",
+    "artifact_download",
+    "artifact_link",
+    "artifact_recipients",
+    "artifact_share",
+    "artifact_update",
+    "artifact_delete",
 ];
 
-/// Those of them that move files between the sandbox and MCP servers: an environment without such a server does not
-/// offer them.
-pub const MCP_FILE_TOOLS: [&str; 2] = ["mcp_download", "mcp_upload"];
+/// Those of them that move files between the sandbox and an artifact.
+pub const ARTIFACT_FILE_TOOLS: [&str; 2] = ["artifact_upload", "artifact_download"];
 
 /// Those of them that show an agent what is in a file.
 pub const READING_TOOLS: [&str; 3] = ["bash", "read", "grep"];
@@ -107,6 +114,16 @@ impl ToolRules {
     }
 }
 
+/// Whether the built-in tool is for artifacts; there is none without a service that keeps them.
+pub fn is_for_artifacts(tool: &str) -> bool {
+    tool.starts_with("artifact_")
+}
+
+/// Whether the built-in tool needs a sandbox.
+pub fn uses_sandbox(tool: &str) -> bool {
+    !is_for_artifacts(tool) || ARTIFACT_FILE_TOOLS.contains(&tool)
+}
+
 /// Names of tools, MCP servers and the like: what every model provider accepts in a tool name.
 pub fn is_tool_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
@@ -134,6 +151,15 @@ mod tests {
             ToolRules::default().permission("bash"),
             Some(Permission::AlwaysAllow)
         );
+    }
+
+    #[test]
+    fn some_tools_for_artifacts_need_no_sandbox() {
+        assert!(BUILT_IN_TOOLS.iter().all(|name| is_tool_name(name)));
+        let without = BUILT_IN_TOOLS.iter().filter(|name| !uses_sandbox(name));
+        assert_eq!(without.count(), 8);
+        assert!(uses_sandbox("bash") && uses_sandbox("artifact_upload"));
+        assert!(!uses_sandbox("artifact_share"));
     }
 
     #[test]

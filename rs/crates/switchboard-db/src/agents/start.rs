@@ -22,6 +22,7 @@ use super::{
 use crate::{
     Db, commit,
     events::EventLog,
+    gone::arrives,
     messages::deliver,
     setups::{check_setup, hold_definitions, profession_for, setup_of},
 };
@@ -161,11 +162,23 @@ async fn start_below(
 impl Db {
     /// Starts a crew with one agent, which works from now on.
     pub async fn start_lead(&self, new: &NewLead) -> Result<Agent> {
+        self.start(&new_id(Kind::Crew), new, false).await
+    }
+
+    /// The same for a crew that was announced with `expect_crew`.
+    pub async fn start_expected_crew(&self, crew_id: &str, new: &NewLead) -> Result<Agent> {
+        self.start(crew_id, new, true).await
+    }
+
+    async fn start(&self, crew_id: &str, new: &NewLead, is_expected: bool) -> Result<Agent> {
         self.space_for(&new.space_id).await?;
         if let Some(budget) = &new.budget {
             budget.validate()?;
         }
         let mut tx = self.begin().await?;
+        if is_expected {
+            arrives(crew_id, &mut tx).await?;
+        }
         hold_definitions(&mut tx, &new.space_id).await?;
         let (setup, profession) = match &new.source {
             Source::Own => (new.deviations.alone()?, None),
@@ -176,11 +189,10 @@ impl Db {
             Source::Caller => return Err(Error::invalid("a lead has no caller")),
         };
         check_setup(&mut tx, &new.space_id, &setup).await?;
-        let crew_id = new_id(Kind::Crew);
         sqlx::query(
             "insert into crews (id, space_id, started_by, budget_override) values ($1, $2, $3, $4)",
         )
-        .bind(&crew_id)
+        .bind(crew_id)
         .bind(&new.space_id)
         .bind(new.started_by.as_ref().map(Json))
         .bind(new.budget.as_ref().map(Json))
@@ -191,7 +203,7 @@ impl Db {
             &mut tx,
             Insert {
                 space_id: &new.space_id,
-                crew_id: &crew_id,
+                crew_id,
                 caller_id: None,
                 name: name_or(new.name.as_ref(), profession.as_ref())?,
                 source: &new.source,

@@ -11,6 +11,7 @@ use axum::{
     response::Response,
 };
 use serde_json::{Value, json};
+use switchboard_artifacts::testing::{self, Shelf};
 use switchboard_core::{
     Timestamp,
     azure::{TokenError, TokenSource},
@@ -68,6 +69,7 @@ pub struct Server {
     app: Router,
     pub token: Option<String>,
     pub test_db: Arc<TestDb>,
+    pub shelf: Arc<Shelf>,
 }
 
 impl Server {
@@ -97,6 +99,11 @@ impl Server {
             ("SANDBOX_PROVIDER", "docker"),
             ("DATABASE_URL", test_db.url.as_str()),
             ("MASTER_KEY", "unused"),
+            ("LIGHTTABLE_URL", testing::URL),
+            (
+                "LIGHTTABLE_CLIENT_ID",
+                "00000000-0000-0000-0000-000000000000",
+            ),
         ];
         let config = Config::from_lookup(|name| {
             base.iter()
@@ -112,6 +119,7 @@ impl Server {
             mcp_identity_servers: config.mcp_identity_servers.clone(),
             ..EngineConfig::default()
         };
+        let shelf = Arc::new(Shelf::default());
         let engine = Engine::new(
             db.clone(),
             wake.clone(),
@@ -119,7 +127,8 @@ impl Server {
             Arc::new(DockerSandboxes::new(DockerConfig::default())),
             Arc::new(NoAzure),
             engine_config,
-        );
+        )
+        .with_artifacts(Some(Arc::clone(&shelf) as _));
         let teams = Arc::new(Teams { db: db.clone() });
         let state = AppState {
             authenticator: authenticator(&config.sign_in),
@@ -135,6 +144,7 @@ impl Server {
             app: app(Arc::new(state), Router::new()),
             token: None,
             test_db,
+            shelf,
         }
     }
 

@@ -196,6 +196,12 @@ create table crews (
 create index crews_active on crews (lease_until) where active;
 create index crews_space on crews (space_id, created_at desc, id desc);
 
+-- Crews that are gone, until the service that keeps artifacts knows it: what only they could open is deleted there.
+create table gone_crews (
+    id text primary key,
+    gone_at timestamptz not null default now()
+);
+
 create table agents (
     id text primary key,
     space_id text not null references spaces,

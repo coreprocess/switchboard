@@ -1,6 +1,11 @@
 //! Storing what a call came to.
 
-use switchboard_core::{Error, content::ContentBlock, text::cut_bytes, tool::BUILT_IN_TOOLS};
+use switchboard_core::{
+    Error,
+    content::ContentBlock,
+    text::cut_bytes,
+    tool::{BUILT_IN_TOOLS, uses_sandbox},
+};
 use switchboard_db::calls::{Outcome, ToolCall};
 
 use super::{CallEnd, STORE_ATTEMPTS, STORE_PAUSE};
@@ -110,9 +115,9 @@ impl Member {
         let setup = db.setup(&self.id).await?;
         let environment = db.environment(&setup.environment_id).await?;
         Ok(environment.is_some_and(|environment| {
-            BUILT_IN_TOOLS
-                .iter()
-                .any(|name| environment.spec.tools.permission(name).is_some())
+            BUILT_IN_TOOLS.iter().any(|name| {
+                uses_sandbox(name) && self.engine().permission(&environment, name).is_some()
+            })
         }))
     }
 }

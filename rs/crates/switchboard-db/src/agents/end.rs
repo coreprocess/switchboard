@@ -12,7 +12,7 @@ use super::{
     By,
     locks::{Locked, activate, is_above, lock_by, no_agent, subtree},
 };
-use crate::{Db, commit, events::EventLog, messages::tell};
+use crate::{Db, commit, events::EventLog, gone::gone, messages::tell};
 
 /// What was removed with an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -277,6 +277,9 @@ async fn delete(
         .execute(&mut *branch.tx)
         .await
         .map_err(Error::internal)?;
+    if root.caller_id.is_none() {
+        gone(&root.crew_id, &mut branch.tx).await?;
+    }
     commit(branch.tx).await?;
     Ok(Deleted {
         agent_ids: branch.ids.into_iter().collect(),

@@ -16,7 +16,7 @@ use crate::Engine;
 #[async_trait]
 impl AgentService for Engine {
     async fn start(&self, new: NewLead) -> Result<Agent> {
-        let agent = self.db.start_lead(&new).await?;
+        let agent = self.start_crew(new).await?;
         tracing::info!(agent = %agent.id, crew = %agent.crew_id, "a crew was started");
         Ok(agent)
     }
@@ -26,7 +26,7 @@ impl AgentService for Engine {
     }
 
     async fn send(&self, agent_id: &str, message: NewMessage) -> Result<String> {
-        self.db.send(agent_id, &message, By::Outside).await
+        self.deliver(agent_id, message).await
     }
 
     async fn stop(&self, agent_id: &str) -> Result<()> {

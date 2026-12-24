@@ -221,8 +221,8 @@ async fn call(
             "capabilities": {"tools": {}},
             "instructions": INSTRUCTIONS,
         })),
-        (Current, "tools/list") => cacheable(json!({"tools": tools::definitions()})),
-        (WithHandshake, "tools/list") => json!({"tools": tools::definitions()}),
+        (Current, "tools/list") => cacheable(json!({"tools": tools::definitions(state)})),
+        (WithHandshake, "tools/list") => json!({"tools": tools::definitions(state)}),
         (_, "tools/call") => call_tool(state, identity, revision, params).await?,
         _ => {
             let status = match revision {

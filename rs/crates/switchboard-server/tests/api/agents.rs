@@ -174,6 +174,7 @@ fn every_event() -> Vec<EventBody> {
             text: "Hello".to_owned(),
             files: vec![file.clone()],
             card: None,
+            artifacts: Vec::new(),
         },
         EventBody::AgentText {
             text: "Good morning".to_owned(),

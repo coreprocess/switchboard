@@ -299,8 +299,6 @@ async fn a_client_finds_its_way_to_an_agent() {
     let refused = stage.server.refused_tool("start_agent", start.clone());
     let refused = refused.await;
     assert!(refused.contains("was not found"), "{refused}");
-    let refused = stage.server.refused_tool("create_upload", json!({})).await;
-    assert!(refused.contains("no workspace"), "{refused}");
     let space = stage.server.space().await;
     let member = format!("/v1/spaces/{space}/members/person");
     let run = Some(json!({"run": true}));

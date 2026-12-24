@@ -16,6 +16,7 @@ has to allow. [README.md](../README.md) covers setup and configuration, [teams.m
 | `rs/crates/switchboard-db` | PostgreSQL: migrations (`db/migrations`), typed access, leases, notifications |
 | `rs/crates/switchboard-models` | Model providers (Claude and OpenAI on Azure), model catalogue, Azure credentials |
 | `rs/crates/switchboard-sandbox` | Sandbox providers: Azure Container Apps Sandboxes, Docker (development) |
+| `rs/crates/switchboard-artifacts` | The client of Lighttable, which keeps artifacts |
 | `rs/crates/switchboard-engine` | The agent loop: crews, tools, MCP, skills, memory, compaction, budgets, loops |
 | `rs/crates/switchboard-openid` | Signing keys of OpenID providers (Entra ID, Bot Framework) |
 | `rs/crates/switchboard-teams` | Teams: bot, Graph, channels, threads, cards, the agents' Teams tools |
@@ -26,7 +27,7 @@ has to allow. [README.md](../README.md) covers setup and configuration, [teams.m
 | `dev/` | Local operation, development resources in Azure |
 | `sandbox/` | The sandbox image |
 
-`core` depends on nothing. `engine` uses `db` and reaches models and sandboxes only through the ports in `core`.
+`core` depends on nothing. `engine` uses `db` and reaches models, sandboxes and artifacts only through the ports in `core`.
 Everything that starts or messages agents does so through `AgentService`; what adds tools to agents implements
 `Integration`. `teams` does both and keeps its own tables. `server` puts the parts together.
 
@@ -139,7 +140,8 @@ it as a message with the action's data. A card takes one click until the agent c
 the version of the card it was made on, and counts only while that is the current one.
 
 **Files** come with messages on every way, and an agent can offer files to whoever reads its conversation. A file stays as
-long as a message refers to it (`file_refs`); one that nothing refers to is removed after a day.
+long as a message refers to it (`file_refs`); one that nothing refers to is removed after a day. What others are to keep
+or to open elsewhere goes into an artifact (section 13).
 
 **Histories.** With the switch, an agent reads messages, tool calls and results (not the reasoning) of its caller and
 everyone below that caller; a lead reads everyone below it.
@@ -259,13 +261,8 @@ slow to connect holds up no call of another. A session is ended when nobody uses
 tool schemas, without `oneOf`, `anyOf` or `allOf` at the top: such a schema gets the properties of all its parts, and the
 tool's description says the rest.
 
-**Files.** Servers hand out links for what does not fit into a tool's result: results to download, places to upload
-to. A sandbox often cannot reach the server, so Switchboard carries such files too. The built-in tools `mcp_download`
-and `mcp_upload` take a link and a path in the sandbox. Switchboard calls the link itself (`GET`, or `PUT` with the file
-as the body) and reads or writes the file through the sandbox provider. A link must have the scheme, host and port of one
-of the environment's servers, without a user or password in it. No credential goes along, since the link carries what its
-server asks for, and a redirect is not followed. Only an answer with status 200 is a file. When an upload's answer does
-not come, the agent is told that the outcome is unknown. A file is held in memory on its way and has at most 30 MB.
+**Files.** What does not fit into a tool's result goes over links of artifacts (section 13): the agent passes a tool a
+link that reads or fills one artifact, and the server calls it. Switchboard carries nothing between the two.
 
 ## 10. MCP server for local agents
 
@@ -282,8 +279,9 @@ person's rights in the workspace. Messages from there are marked as written by a
 said is given to the client as information from another program. Waiting approvals, also those of the agents below, come
 with the link to the web app; no tool decides about them.
 
-**Files.** `create_upload` returns a link that takes files with `PUT`; messages name the uploads. Files the agent offered
-come with download links. Links are sealed like the state of a sign-in and need no storage.
+**Files.** Local agents put files into artifacts, with Lighttable's own MCP server, and write the address into their
+message. What is said about them, and the names of files an agent offered, comes with the messages; their contents do
+not.
 
 **Sign-in.** Entra ID registers no clients by itself, so Switchboard is the authorisation server of MCP clients and
 signs people in at Entra behind it, as a confidential client whose assertion is the pod's federated token.
@@ -329,3 +327,44 @@ next call.
   Results of calls stay as they are, since agents work with files byte by byte; the agents' instructions say that a header
   line inside of one is not Switchboard's.
 - Logs carry IDs, sizes and outcomes, never secrets or content above `debug`.
+
+## 13. Artifacts
+
+[Lighttable](https://github.com/coreprocess/lighttable) keeps artifacts: files and folders with an address, rights and
+an end. It is optional; `Artifacts` in `switchboard-core/src/artifact.rs` is the port to it. Switchboard signs in to it
+with its own identity and names in each request the person or the crew it acts for. Who may do what is decided there
+alone: Switchboard keeps no rights and no copy, only what a message said about an artifact when it came.
+
+**The crew acts.** All agents of a crew have the same rights to artifacts. Its name there is that of its lead, and the
+person who started it looks after what it shares when it names nobody.
+
+**Addresses in messages** (`switchboard-engine/src/passing.rs`). When a person writes to an agent, in the web app, in
+Teams, through MCP or by a click on a card, the engine looks for addresses of artifacts in the text and tells Lighttable
+that this person passes them to the crew. The crew may then do what the person may, and no more than the address says:
+only the one with `/edit` at its end lets it change something. The agent reads a line `[switchboard:artifact]` with
+title, files and who can open it, or why it did not get it. Nothing of this keeps a message from arriving: when
+Lighttable does not answer within ten seconds, the agent is told so. Addresses that agents write, that stand in files,
+or that came with earlier messages in a thread give nothing, nor does one in a quote, which may be of the agent. Neither
+do those that stand on a card already, in its text, in the data of its buttons or as the value an input begins with: the
+agent wrote them, and a click on its button must not turn them into a right. On a card only what the person entered
+counts, and only when the click does. When two people click at the same moment, both may pass on what they entered,
+although the agent hears of one of them: the rights are given before the click is noted, so that a pod that dies in
+between does not lose it.
+
+**Tools.** The built-in tools `artifact_…` list, create, fill, share and delete. `artifact_upload` and
+`artifact_download` move files between the sandbox and Lighttable through Switchboard, a few at a time and with at most
+30 MB each, so a sandbox needs no way there. An upload becomes a version when all of its files are there; when somebody
+replaced the artifact since the version the agent names, or it names none, it is refused. `artifact_link` gives the agent a link for the
+tool of an MCP server.
+
+**Posting in Teams.** After a message or a card with an address was posted, the agent is told which of the people it
+mentions, and whether the channel's team, cannot open the artifact. Sharing is up to the agent.
+
+**The end of a crew.** What only the crew could open has to go with it. The deletion notes the crew in `gone_crews`, in
+the same transaction; a pod tells Lighttable afterwards, again and again until it has heard it. So a crew also vanishes
+there when Lighttable was away at that moment or the pod died. A crew that Lighttable hears of before it is started is
+noted before that, and starting it takes the note away; if it is not there after ten minutes, it counts as gone and can
+no longer start. So the two exclude each other, also on different pods.
+
+Lighttable began with parts of this code: the sign-in of MCP clients, the Azure credentials and `switchboard-openid` are
+copies there, not a shared library. A fix to one of them belongs into both.

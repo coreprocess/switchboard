@@ -18,7 +18,7 @@ mod status;
 use std::sync::Arc;
 
 use axum::Router;
-use switchboard_core::{azure::TokenSource, service::AgentService};
+use switchboard_core::{artifact::Artifacts, azure::TokenSource, service::AgentService};
 use switchboard_db::Db;
 use url::Url;
 
@@ -72,8 +72,12 @@ impl Teams {
         db: Db,
         agents: Arc<dyn AgentService>,
         tokens: Arc<dyn TokenSource>,
+        artifacts: Option<Arc<dyn Artifacts>>,
     ) -> reqwest::Result<Self> {
-        Self::with(config, db, agents, tokens, Endpoints::default(), |_| {})
+        let endpoints = Endpoints::default();
+        Self::with(config, db, agents, tokens, endpoints, |parts| {
+            parts.artifacts = artifacts;
+        })
     }
 
     /// Like `new`, with other endpoints and changes to the pod's parts.

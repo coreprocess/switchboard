@@ -44,7 +44,6 @@ export const routes: RouteObject[] = [
                 errorElement: <RouteError />,
                 children: [
                     page('channels', async () => (await import('./channels/ChannelsPage.tsx')).ChannelsPage),
-                    page('files/:token/:name', async () => (await import('./files/PostedFilePage.tsx')).PostedFilePage),
                     page(
                         'oauth/callback',
                         async () => (await import('./credentials/SignInReturnPage.tsx')).SignInReturnPage

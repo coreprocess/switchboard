@@ -1,4 +1,4 @@
-//! A small MCP server with a sign-in, links to files, and the failures of real ones.
+//! A small MCP server with a sign-in and the failures of real ones.
 
 use std::{
     collections::HashMap,
@@ -8,11 +8,10 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    body::{Body, Bytes},
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
-    routing::{get, post, put},
+    response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 
@@ -43,8 +42,6 @@ pub struct Server {
     /// The calls it never answers, and those it was told to give up.
     pub hanging: Vec<Value>,
     pub cancelled: Vec<Value>,
-    /// The files that were sent to it, by name.
-    pub uploads: Vec<(String, Vec<u8>)>,
 }
 
 pub type Shared = Arc<Mutex<Server>>;
@@ -67,8 +64,6 @@ pub async fn serve(token: Option<&str>) -> Shared {
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route("/register", post(register))
         .route("/token", post(token_endpoint))
-        .route("/r/{name}", get(file))
-        .route("/u/{name}", put(take_file))
         .with_state(server.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
     server
@@ -238,47 +233,4 @@ async fn mcp(
         }
         _ => StatusCode::BAD_REQUEST.into_response(),
     }
-}
-
-/// The server's files are behind links that need nothing else: a credential that comes along is a mistake.
-fn carries_credential(headers: &HeaderMap) -> Option<Response> {
-    headers
-        .contains_key(header::AUTHORIZATION)
-        .then(|| (StatusCode::BAD_REQUEST, "a credential came along").into_response())
-}
-
-async fn file(Path(name): Path<String>, headers: HeaderMap) -> Response {
-    if let Some(refusal) = carries_credential(&headers) {
-        return refusal;
-    }
-    let megabyte = || Bytes::from(vec![0_u8; 1024 * 1024]);
-    match name.as_str() {
-        "data.csv" => ([(header::CONTENT_TYPE, "text/csv")], "a,b\n1,2\n").into_response(),
-        "large.bin" => vec![0_u8; 31 * 1024 * 1024].into_response(),
-        // without a length, so that only reading it shows its size
-        "endless.bin" => {
-            let parts = (0..31).map(move |_| Ok::<_, std::io::Error>(megabyte()));
-            Body::from_stream(futures::stream::iter(parts)).into_response()
-        }
-        "moved.csv" => Redirect::temporary("/r/data.csv").into_response(),
-        "later.csv" => StatusCode::ACCEPTED.into_response(),
-        _ => (StatusCode::NOT_FOUND, "no such file").into_response(),
-    }
-}
-
-async fn take_file(
-    State(server): State<Shared>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    content: Bytes,
-) -> Response {
-    if let Some(refusal) = carries_credential(&headers) {
-        return refusal;
-    }
-    if name == "refused.csv" {
-        return (StatusCode::FORBIDDEN, "not here").into_response();
-    }
-    let mut server = server.lock().expect("no panic");
-    server.uploads.push((name, content.to_vec()));
-    (StatusCode::CREATED, "stored").into_response()
 }

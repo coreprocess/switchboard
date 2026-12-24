@@ -330,7 +330,7 @@ pub async fn click(
     };
     // who clicked is who is signed in, whatever the data say
     let event_id = state
-        .db
+        .engine
         .click_card(&id, action, click.version, &access.person())
         .await?;
     Ok((StatusCode::CREATED, Json(Sent { event_id })))

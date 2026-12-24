@@ -8,7 +8,7 @@ use crate::{
     Timestamp,
     agent::Block,
     content::ContentBlock,
-    message::{CardAction, FileRef, Sender},
+    message::{CardAction, FileRef, MessageArtifact, Sender},
     space::Person,
     usage::Usage,
 };
@@ -51,6 +51,9 @@ pub enum EventBody {
         files: Vec<FileRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         card: Option<CardAction>,
+        /// The artifacts whose addresses are in the message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        artifacts: Vec<MessageArtifact>,
     },
     #[serde(rename = "agent.text")]
     AgentText { text: String },
