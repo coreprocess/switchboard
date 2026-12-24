@@ -68,6 +68,10 @@ async fn every_other_token_is_refused() {
         ),
         ("expired", changed(json!({ "exp": now - 600 }))),
         ("not valid yet", changed(json!({ "nbf": now + 600 }))),
+        (
+            "not valid yet, as text",
+            changed(json!({ "nbf": (now + 600).to_string() })),
+        ),
         ("no expiry", changed(json!({ "exp": null }))),
         (
             "another address",
