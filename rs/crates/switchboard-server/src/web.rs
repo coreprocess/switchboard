@@ -31,7 +31,8 @@ const VIEW_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src
 /// that frame could send the frame there, and a browser no longer looks at the path once an address redirects. What
 /// stays is the loader's own address, with any query the page adds: such a request reaches this server and nobody
 /// else, and the web app closes a frame that comes back to the loader. A browser takes an encoded spelling of that
-/// address for the same one; `only_the_loader_as_written` answers none of them.
+/// address for the same one; `only_the_loader_as_written` answers none of them, and a proxy in front that decodes
+/// paths makes the loader of them, never the web app.
 fn content_policy(config: &Config) -> HeaderValue {
     let policy = format!(
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \

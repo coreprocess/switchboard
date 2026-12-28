@@ -196,14 +196,17 @@ written above answers with the loader again and with nothing of a person: the we
 one cookie Switchboard sets belongs to the paths under `/oauth/mcp`. The frame then asks for a page a second time, which
 is how the web app sees that a frame has left its page: it drops the frame and says so. Every other spelling of the
 address answers `404`: under it is neither the loader nor the page the web app has for every address it does not know.
-The web app hears nothing of such a frame; the frame shows the refusal, and the page that was in it is gone.
+The web app hears nothing of such a frame; the frame shows the refusal, and the page that was in it is gone. A proxy in
+front of Switchboard that decodes paths turns such a spelling into the address as written, so behind it the loader
+answers and the web app drops the frame as above. A browser lets a spelling pass only when decoding it gives exactly
+the loader's path, so in neither case does the frame get the web app's page.
 
 Two things keep it that way. `frame-src` names no second source: a browser does not compare the path of a source any
 more once a request was redirected, so a host that redirects, as a sign-in host does, would let a page send what it
 holds to that host and come back to any address of Switchboard. The web app signs in in the whole window and needs no
-frame for it. And the loader's address answers itself: a proxy in front of Switchboard must not redirect it. When the
-loader does not report within ten seconds, as under an address other than `PUBLIC_URL`, the web app says so instead of
-showing an empty frame.
+frame for it. And the loader's address answers itself: a proxy in front of Switchboard must not redirect it, in any
+spelling. When the loader does not report within ten seconds, as under an address other than `PUBLIC_URL`, the web app
+says so instead of showing an empty frame.
 
 An origin without a name cannot be addressed: the web app accepts messages by their source window, posts with target
 `*`, and reads each message against its schema.
