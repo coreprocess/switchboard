@@ -1,11 +1,12 @@
-//! Switchboard's own tools: working with the other agents of the crew, with calls, loops, cards and models. Every agent
-//! has them, and none of their calls needs an approval.
+//! Switchboard's own tools: working with the other agents of the crew, with calls, loops, cards and models, and asking
+//! what its GitHub Apps are for. An agent has those it can use, and none of their calls needs an approval.
 
 mod agents;
 mod calls;
 mod cards;
 mod changes;
 mod crew;
+mod github;
 mod history;
 mod loops;
 mod messages;
@@ -21,6 +22,7 @@ use crate::{
     flow::Flow,
     tools::{ToolError, ended, parse, refused},
 };
+pub(crate) use github::LIST_ACCOUNTS;
 
 /// What a platform tool says; the error is text for the model.
 type Said = Result<String, ToolError>;
@@ -33,8 +35,8 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }
 }
 
-/// The tools an agent has. Only some may read what others did.
-pub(crate) fn specs(reads_histories: bool) -> Vec<ToolSpec> {
+/// The tools an agent has. Only some may read what others did, and only some have a GitHub App.
+pub(crate) fn specs(reads_histories: bool, has_github_app: bool) -> Vec<ToolSpec> {
     let mut specs = vec![crew::spec()];
     specs.extend(agents::specs());
     specs.push(messages::spec());
@@ -45,6 +47,9 @@ pub(crate) fn specs(reads_histories: bool) -> Vec<ToolSpec> {
     specs.extend(loops::specs());
     specs.extend(cards::specs());
     specs.push(models::spec());
+    if has_github_app {
+        specs.push(github::spec());
+    }
     specs
 }
 
@@ -68,6 +73,7 @@ impl Member {
                 "show_card" => self.show_card(parse(input)?).await,
                 "update_card" => self.update_card(parse(input)?).await,
                 "list_models" => self.list_models().await,
+                LIST_ACCOUNTS => self.list_github_accounts().await,
                 other => Err(refused(format!("There is no tool '{other}'."))),
             }
         };
@@ -85,10 +91,11 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_name_of_its_own() {
-        let specs = specs(true);
+        let specs = specs(true, true);
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
         assert_eq!(names.len(), specs.len());
         assert!(names.iter().all(|name| is_tool_name(name)));
-        assert_eq!(super::specs(false).len(), specs.len() - 1);
+        assert_eq!(super::specs(false, true).len(), specs.len() - 1);
+        assert_eq!(super::specs(true, false).len(), specs.len() - 1);
     }
 }

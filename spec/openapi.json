@@ -1474,7 +1474,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP\nserver with Switchboard's identity.",
+        "summary": "Tries out a credential without a secret: gets a token for each account a GitHub App's credential names, or signs\nin to the MCP server with Switchboard's identity. A GitHub App for all accounts is asked which ones these are, and\ngets a token for the account of requests that name none when the credential names no account: not one for each\naccount GitHub lists.",
         "operationId": "check_credential",
         "parameters": [
           {
@@ -1487,7 +1487,15 @@
           }
         ],
         "responses": {
-          "204": {},
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialCheck"
+                }
+              }
+            }
+          },
           "4XX": {
             "description": "The request was refused",
             "content": {
@@ -5927,6 +5935,30 @@
         ],
         "description": "What is public about a credential; its secret is stored encrypted and never returned."
       },
+      "CredentialCheck": {
+        "type": "object",
+        "description": "What a check of a credential did; only a GitHub App has something to tell.",
+        "required": [
+          "token_accounts"
+        ],
+        "properties": {
+          "installed_accounts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many accounts GitHub lists for the app now, when the credential is for all of them. No token was asked\nfor each of them.",
+            "minimum": 0
+          },
+          "token_accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts a token was obtained for: those the credential names, or else the one whose token requests get\nthat name no account."
+          }
+        }
+      },
       "CredentialSpec": {
         "type": "object",
         "required": [
@@ -6901,7 +6933,7 @@
       },
       "GithubApp": {
         "type": "object",
-        "description": "A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.\nScripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.",
+        "description": "A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.\nScripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.\nThe credential is for the accounts it names, or, with `all_accounts`, for every account the app is installed for.",
         "required": [
           "app_client_id",
           "key_url",
@@ -6929,7 +6961,11 @@
             "items": {
               "type": "string"
             },
-            "description": "The organisations and users the app is installed for. Requests that name none of them get a token for the\nfirst one."
+            "description": "The organisations and users the app is installed for. Requests that name no account of the credential get a\ntoken for the first one. May be empty with `all_accounts` only; such requests then get a token for the account\nthe app has been installed for the longest."
+          },
+          "all_accounts": {
+            "type": "boolean",
+            "description": "Whether the credential is for every account the app is installed for, also those it is installed for later:\nSwitchboard asks GitHub for them. Without it, only `accounts` count. Whoever can install the app joins such a\ncredential, so it is for apps whose installations the operator controls."
           },
           "secret_name": {
             "type": "string",

@@ -19,6 +19,7 @@ import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { CheckButton } from './CheckButton.tsx';
 import { CredentialDialog, type SavedCredential } from './CredentialDialog.tsx';
+import { accountsText } from './githubAppForm.ts';
 import { SecretDialog } from './SecretDialog.tsx';
 import { SignInButton } from './SignInButton.tsx';
 import { KINDS, worksWithoutSecret } from './words.ts';
@@ -53,7 +54,7 @@ function Purpose({ auth }: Pick<Credential, 'auth'>) {
             <>
                 <code>{auth.secret_name}</code>
                 {auth.mcp_server_url && <> and {auth.mcp_server_url}</>}
-                <div className={small}>for {auth.accounts.join(', ')}</div>
+                <div className={small}>{accountsText(auth)}</div>
             </>
         );
     }

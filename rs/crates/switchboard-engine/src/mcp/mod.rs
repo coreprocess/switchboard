@@ -69,6 +69,15 @@ impl McpHttp {
     }
 }
 
+#[cfg(feature = "testing")]
+impl McpHttp {
+    /// The same with other tokens of GitHub Apps.
+    pub(crate) fn with_github(mut self, github: GithubApps) -> Self {
+        self.github = github;
+        self
+    }
+}
+
 /// What went wrong, in words for people. The causes go to the log, without the URL, whose query may hold secrets.
 fn describe(error: &reqwest::Error) -> String {
     let mut cause = std::error::Error::source(error);

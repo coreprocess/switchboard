@@ -10,6 +10,7 @@ use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
 
 use super::{McpError, McpHttp, oauth::RefreshError};
+use crate::github::GithubError;
 
 /// A token that ends within this time is refreshed first.
 const MARGIN: Duration = Duration::from_secs(90);
@@ -46,7 +47,7 @@ impl McpHttp {
         token.map_err(|error| does_not_work(credential, &error.to_string()))
     }
 
-    /// A token that is valid now. `account` is the one the call is about, for a GitHub App.
+    /// A token that is valid now. `account` is the one the call names, for a GitHub App.
     pub(super) async fn bearer(
         &self,
         credential: &Credential,
@@ -95,9 +96,11 @@ impl McpHttp {
         account: Option<&str>,
         refused: Option<&str>,
     ) -> Result<String, McpError> {
-        let account = account.unwrap_or_else(|| app.first_account());
-        let token = self.github.other_token(app, account, refused).await;
-        token.map_err(|error| does_not_work(credential, &error.to_string()))
+        let does_not_work = |error: GithubError| does_not_work(credential, &error.to_string());
+        let account = self.github.account_for(app, account).await;
+        let account = account.map_err(does_not_work)?;
+        let token = self.github.other_token(app, &account, refused).await;
+        token.map_err(does_not_work)
     }
 
     async fn secret(&self, credential: &Credential) -> Result<Secret, McpError> {

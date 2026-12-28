@@ -10,11 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A stand-in for GitHub and Key Vault, and a way to put it into an engine, for this crate's tests.
+testing = ["dep:axum"]
+
 [dependencies]
 switchboard-core.workspace = true
 switchboard-db.workspace = true
 switchboard-sandbox.workspace = true
 async-trait.workspace = true
+axum = { workspace = true, optional = true }
 base64.workspace = true
 diffy.workspace = true
 futures.workspace = true
@@ -36,6 +41,7 @@ html2text.workspace = true
 [dev-dependencies]
 switchboard-artifacts = { workspace = true, features = ["testing"] }
 switchboard-db = { workspace = true, features = ["testing"] }
+switchboard-engine = { path = ".", features = ["testing"] }
 axum.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

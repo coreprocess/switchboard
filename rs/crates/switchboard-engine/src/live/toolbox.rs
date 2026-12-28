@@ -186,7 +186,8 @@ impl Member {
                 toolbox.add(tools::spec(name), Route::BuiltIn { permission });
             }
         }
-        for spec in platform::specs(basis.setup.reads_histories) {
+        let github_apps = self.engine().github_apps(&environment.id).await?;
+        for spec in platform::specs(basis.setup.reads_histories, !github_apps.is_empty()) {
             toolbox.add(spec, Route::Platform);
         }
         for integration in self.crew.integrations.iter() {

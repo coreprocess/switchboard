@@ -34,6 +34,7 @@ pub const GITHUB_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
 
 /// A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.
 /// Scripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.
+/// The credential is for the accounts it names, or, with `all_accounts`, for every account the app is installed for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 pub struct GithubApp {
     /// The client ID of the app.
@@ -43,9 +44,15 @@ pub struct GithubApp {
     /// The client ID of the managed identity that may sign with the key; Switchboard's own identity when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_client_id: Option<String>,
-    /// The organisations and users the app is installed for. Requests that name none of them get a token for the
-    /// first one.
+    /// The organisations and users the app is installed for. Requests that name no account of the credential get a
+    /// token for the first one. May be empty with `all_accounts` only; such requests then get a token for the account
+    /// the app has been installed for the longest.
     pub accounts: Vec<String>,
+    /// Whether the credential is for every account the app is installed for, also those it is installed for later:
+    /// Switchboard asks GitHub for them. Without it, only `accounts` count. Whoever can install the app joins such a
+    /// credential, so it is for apps whose installations the operator controls.
+    #[serde(default)]
+    pub all_accounts: bool,
     /// The environment variable scripts find the placeholder in.
     pub secret_name: String,
     /// The MCP server that gets the app's tokens, too.
@@ -54,7 +61,7 @@ pub struct GithubApp {
 }
 
 impl GithubApp {
-    /// The account as it is written here, if the app has it; GitHub ignores the case of names.
+    /// The account as it is written here, if the credential names it; GitHub ignores the case of names.
     pub fn account(&self, name: &str) -> Option<&str> {
         self.accounts
             .iter()
@@ -62,8 +69,9 @@ impl GithubApp {
             .map(String::as_str)
     }
 
-    pub fn first_account(&self) -> &str {
-        self.accounts.first().map_or("", String::as_str)
+    /// The account of requests that name none of the credential's, if the credential names it.
+    pub fn first_account(&self) -> Option<&str> {
+        self.accounts.first().map(String::as_str)
     }
 
     fn validate(&self) -> Result<()> {
@@ -86,12 +94,16 @@ impl GithubApp {
                 "identity_client_id: the client ID of a managed identity",
             ));
         }
-        if self.accounts.is_empty() {
+        if self.accounts.is_empty() && !self.all_accounts {
             return Err(Error::invalid(
-                "accounts: name the organisations or users the app is installed for",
+                "accounts: name the organisations or users the app is installed for, or switch on all_accounts",
             ));
         }
-        if let Some(bad) = self.accounts.iter().find(|account| !is_account(account)) {
+        if let Some(bad) = self
+            .accounts
+            .iter()
+            .find(|account| !is_account_name(account))
+        {
             return Err(Error::invalid(format!(
                 "accounts: '{bad}' is not the name of an account"
             )));
@@ -217,7 +229,9 @@ fn is_id(text: &str) -> bool {
     (1..=100).contains(&text.len()) && text.bytes().all(is_part)
 }
 
-fn is_account(text: &str) -> bool {
+/// Whether the text can be the name of an organisation or a user on GitHub. What GitHub says is checked with it,
+/// too, before it is used or shown.
+pub fn is_account_name(text: &str) -> bool {
     let is_part = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
     (1..=100).contains(&text.len()) && text.bytes().all(is_part)
 }
@@ -316,5 +330,37 @@ mod tests {
         for bad in [json!([]), json!(["a/b"]), json!([""])] {
             assert!(app(|auth| auth["accounts"] = bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_github_app_for_all_accounts_needs_no_list() {
+        let all = |accounts: Value| {
+            app(|auth| {
+                auth["accounts"] = accounts;
+                auth["all_accounts"] = json!(true);
+            })
+        };
+        assert!(all(json!([])).is_ok());
+        assert!(all(json!(["acme"])).is_ok());
+        assert!(all(json!(["a/b"])).is_err());
+        // an empty list alone never means all accounts
+        assert!(
+            app(|auth| {
+                auth["accounts"] = json!([]);
+                auth["all_accounts"] = json!(false);
+            })
+            .is_err()
+        );
+        let stored = json!({
+            "type": "github_app", "app_client_id": "Iv1.0000000000000000",
+            "key_url": "https://example.vault.azure.net/keys/app",
+            "accounts": ["acme"], "secret_name": "GITHUB_TOKEN",
+        });
+        let CredentialAuth::GithubApp(app) =
+            serde_json::from_value(stored).expect("the right shape")
+        else {
+            panic!("another kind");
+        };
+        assert!(!app.all_accounts, "what was stored before stays as it was");
     }
 }

@@ -1,40 +1,5 @@
-import type { CredentialAuth } from '@this/switchboard-api/types.ts';
-import { cleanLines, LinesField, TextField } from '../ui/fields.tsx';
-
-type GithubAppAuth = Extract<CredentialAuth, { type: 'github_app' }>;
-
-type GithubAppForm = {
-    appId: string;
-    key: string;
-    identity: string;
-    accounts: string[];
-    variable: string;
-    server: string;
-};
-
-export function githubAppForm(auth?: CredentialAuth): GithubAppForm {
-    const app = auth?.type === 'github_app' ? auth : undefined;
-    return {
-        appId: app?.app_client_id ?? '',
-        key: app?.key_url ?? '',
-        identity: app?.identity_client_id ?? '',
-        accounts: app?.accounts ?? [],
-        variable: app?.secret_name ?? 'GITHUB_TOKEN',
-        server: app?.mcp_server_url ?? '',
-    };
-}
-
-export function githubAppAuth(form: GithubAppForm): GithubAppAuth {
-    return {
-        type: 'github_app',
-        app_client_id: form.appId.trim(),
-        key_url: form.key.trim(),
-        identity_client_id: form.identity.trim() || null,
-        accounts: cleanLines(form.accounts),
-        secret_name: form.variable.trim(),
-        mcp_server_url: form.server.trim() || null,
-    };
-}
+import { LinesField, SwitchField, TextField } from '../ui/fields.tsx';
+import type { GithubAppForm } from './githubAppForm.ts';
 
 type Props = { form: GithubAppForm; onChange: (form: GithubAppForm) => void };
 
@@ -66,11 +31,21 @@ export function GithubAppFields({ form, onChange }: Props) {
                 value={form.identity}
                 onChange={(identity) => set({ identity })}
             />
+            <SwitchField
+                label="Every account the app is installed for"
+                hint="Also those it is installed for later: Switchboard asks GitHub for them, and agents get the app’s rights in each. Only for an app whose installations you control: whoever can install it joins the credential. Otherwise keep a list."
+                value={form.isForAll}
+                onChange={(isForAll) => set({ isForAll })}
+            />
             <LinesField
                 label="Accounts the app is installed for"
-                isRequired
+                isRequired={!form.isForAll}
                 placeholder="example-org"
-                hint="One per line. Requests that name none of them get a token for the first one."
+                hint={
+                    form.isForAll
+                        ? 'One per line. Requests that name no account of the app get a token for the first one, so name at least that one: without a list it is the oldest installation, which can change by itself.'
+                        : 'One per line. Requests that name none of them get a token for the first one.'
+                }
                 value={form.accounts}
                 onChange={(accounts) => set({ accounts })}
             />
