@@ -4,7 +4,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use switchboard_core::{
-    agent::Agent, event::EventBody, message::CardAction, model::ModelNote, service::AgentService,
+    agent::Agent,
+    credential::{CredentialAuth, GithubApp},
+    event::EventBody,
+    message::CardAction,
+    model::ModelNote,
+    service::AgentService,
 };
 
 use crate::common::{Outcome, Stage, obedient, person};
@@ -213,6 +218,81 @@ async fn models_are_listed_with_what_is_known_of_them() {
         system.contains("It is in league 1 (1 is the strongest). Strengths: Hard questions"),
         "{system}"
     );
+}
+
+#[tokio::test]
+async fn an_agent_asks_which_accounts_its_github_app_is_for() {
+    const TOOL: &str = "list_github_accounts";
+    let stage = Stage::new(obedient).await;
+    stage.start();
+    let agent = stage.lead("Hello").await;
+    stage.rests(&agent).await;
+    let has_tool = |stage: &Stage| {
+        let requests = stage.models.requests();
+        let last = requests.last().expect("a request");
+        last.tools.iter().any(|tool| tool.name == TOOL)
+    };
+    assert!(!has_tool(&stage), "nothing to ask about");
+
+    let app = |accounts: &[&str], all_accounts| {
+        CredentialAuth::GithubApp(GithubApp {
+            app_client_id: "Iv1.0000000000000000".into(),
+            key_url: "https://example.vault.azure.net/keys/app".into(),
+            identity_client_id: None,
+            accounts: accounts.iter().map(|name| (*name).to_owned()).collect(),
+            all_accounts,
+            secret_name: "GITHUB_TOKEN".into(),
+            mcp_server_url: None,
+        })
+    };
+    let named = app(&["acme", "acme-labs"], false);
+    let created = stage
+        .db
+        .create_credential(&stage.environment_id, "GitHub", &named, None)
+        .await;
+    let credential = created.expect("a credential");
+    let text = stage.call(&agent, TOOL, json!({})).await;
+    assert_eq!(
+        text,
+        "- The variable `GITHUB_TOKEN`: acme, acme-labs. A request that names no such account gets the token of \
+         acme (the default).\n"
+    );
+    assert!(has_tool(&stage));
+    let changes = stage.changes(&agent).await.concat();
+    assert!(
+        changes.contains(&format!("New tools: {TOOL}.")),
+        "{changes:?}"
+    );
+    let system = stage.models.requests().last().expect("one").system.clone();
+    assert!(
+        system.contains("- `GITHUB_TOKEN`: github.com, api.github.com. It stands for the accounts acme, acme-labs."),
+        "{system}"
+    );
+
+    // all accounts: they are not in the prompt, and the stage has no Azure that would sign a question to GitHub
+    let all = app(&["acme"], true);
+    let changed = stage
+        .db
+        .update_credential(&credential.id, credential.revision, "GitHub", &all)
+        .await;
+    changed.expect("changed");
+    let text = stage.call(&agent, TOOL, json!({})).await;
+    assert!(
+        text.starts_with(
+            "- The variable `GITHUB_TOKEN`: every account the app is installed for, but which ones is not known at \
+             the moment: \""
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("Among them: acme.\n"), "{text}");
+    let system = stage.models.requests().last().expect("one").system.clone();
+    assert!(
+        system.contains(
+            "It stands for every account the GitHub App is installed for; `list_github_accounts` names them."
+        ),
+        "{system}"
+    );
+    assert!(!system.contains("acme-labs"), "{system}");
 }
 
 #[tokio::test]

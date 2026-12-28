@@ -22,6 +22,7 @@ use super::{
 use crate::{
     crew::Member,
     flow::Flow,
+    platform::LIST_ACCOUNTS,
     workspace::{FILES_ROOT, MEMORY_ROOT, Mount, SKILLS_ROOT, Variable, home_of, skill_dir},
 };
 
@@ -327,18 +328,33 @@ fn describe_professions(professions: &[Profession]) -> Option<String> {
     Some(text)
 }
 
-/// How a script gets a token for each of the accounts a GitHub App is installed for.
+/// How a script gets a token for each of the accounts a GitHub App is installed for. Accounts that GitHub names are
+/// not listed here: they change by themselves, and the agent asks for them.
 fn describe_accounts(variable: &str, app: &GithubApp) -> String {
-    let first = app.first_account();
-    let [_, .., other] = app.accounts.as_slice() else {
-        return format!(" (for the account {first})");
+    let (accounts, first, other) = if app.all_accounts {
+        let accounts =
+            format!("every account the GitHub App is installed for; `{LIST_ACCOUNTS}` names them");
+        let first = match app.first_account() {
+            Some(first) => first.to_owned(),
+            None => format!("the account that `{LIST_ACCOUNTS}` calls the default"),
+        };
+        (accounts, first, "<account>")
+    } else {
+        let listed = app.accounts.join(", ");
+        let [first, .., other] = app.accounts.as_slice() else {
+            return format!(" (for the account {listed})");
+        };
+        (
+            format!("the accounts {listed}"),
+            first.clone(),
+            other.as_str(),
+        )
     };
     format!(
-        ". It stands for the accounts {}. A request whose path names one of them, like `git` and \
+        ". It stands for {accounts}. A request whose path names one of them, like `git` and \
          `gh api repos/{other}/…`, gets the right token by itself. Others, such as most `gh` commands, get the one \
          for {first}; for another account add its name after a dot: `GH_TOKEN=\"${variable}.{other}\" gh pr list -R \
-         {other}/…`",
-        app.accounts.join(", ")
+         {other}/…`"
     )
 }
 
@@ -346,24 +362,57 @@ fn describe_accounts(variable: &str, app: &GithubApp) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn scripts_learn_how_to_choose_an_account() {
-        let app = |accounts: &[&str]| GithubApp {
+    fn app(accounts: &[&str], all_accounts: bool) -> GithubApp {
+        GithubApp {
             app_client_id: "Iv1.0000000000000000".into(),
             key_url: "https://example.vault.azure.net/keys/app".into(),
             identity_client_id: None,
             accounts: accounts.iter().map(|name| (*name).to_owned()).collect(),
+            all_accounts,
             secret_name: "GITHUB_TOKEN".into(),
             mcp_server_url: None,
-        };
+        }
+    }
+
+    #[test]
+    fn scripts_learn_how_to_choose_an_account() {
         assert_eq!(
-            describe_accounts("GITHUB_TOKEN", &app(&["acme"])),
+            describe_accounts("GITHUB_TOKEN", &app(&["acme"], false)),
             " (for the account acme)"
         );
-        let text = describe_accounts("GITHUB_TOKEN", &app(&["acme", "acme-labs"]));
+        let text = describe_accounts("GITHUB_TOKEN", &app(&["acme", "acme-labs"], false));
+        assert!(
+            text.starts_with(". It stands for the accounts acme, acme-labs. "),
+            "{text}"
+        );
         assert!(
             text.contains("GH_TOKEN=\"$GITHUB_TOKEN.acme-labs\" gh"),
             "{text}"
+        );
+    }
+
+    /// The accounts GitHub names change by themselves, so the prompt tells where to ask for them.
+    #[test]
+    fn scripts_learn_where_to_ask_for_all_accounts() {
+        let named = describe_accounts("GITHUB_TOKEN", &app(&["acme", "acme-labs"], true));
+        assert!(
+            named.starts_with(
+                ". It stands for every account the GitHub App is installed for; `list_github_accounts` names them. "
+            ),
+            "{named}"
+        );
+        assert!(named.contains("get the one for acme;"), "{named}");
+        assert!(
+            named.contains("GH_TOKEN=\"$GITHUB_TOKEN.<account>\" gh"),
+            "{named}"
+        );
+        assert!(!named.contains("acme-labs"), "{named}");
+        let open = describe_accounts("GITHUB_TOKEN", &app(&[], true));
+        assert!(
+            open.contains(
+                "get the one for the account that `list_github_accounts` calls the default;"
+            ),
+            "{open}"
         );
     }
 }

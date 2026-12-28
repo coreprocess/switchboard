@@ -8,7 +8,10 @@ use switchboard_core::{
 use switchboard_db::credentials::Secret;
 use switchboard_sandbox::hook::{self, HookRequest, HookResponse, OutboundRequest};
 
-use crate::{Engine, github};
+use crate::{
+    Engine,
+    github::{self, GithubError},
+};
 
 /// What the database keeps of a hook's token.
 pub(crate) fn token_hash(token: &str) -> String {
@@ -16,6 +19,17 @@ pub(crate) fn token_hash(token: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Why a script cannot choose this account.
+fn not_for(app: &GithubApp, name: &str) -> String {
+    if app.all_accounts {
+        return format!("the app is not installed for '{name}'");
+    }
+    format!(
+        "the credential is for {}, not for '{name}'",
+        app.accounts.join(", ")
+    )
 }
 
 impl Engine {
@@ -75,25 +89,23 @@ impl Engine {
         let Some(mention) = hook::mention(request, &placeholder, &GITHUB_HOSTS) else {
             return Ok(None);
         };
+        let failed = |error: GithubError| error.to_string();
         let (placeholder, account) = match mention.choice {
             Some(name) => {
-                let account = app.account(&name).ok_or_else(|| {
-                    format!(
-                        "the credential is for {}, not for '{name}'",
-                        app.accounts.join(", ")
-                    )
-                })?;
+                let known = self.github.known_account(app, &name).await;
+                let account = known.map_err(failed)?.ok_or_else(|| not_for(app, &name))?;
                 (format!("{placeholder}.{name}"), account)
             }
             None => {
-                let account = github::of_request(app, &request.host, &request.path);
-                (placeholder, account)
+                let named = github::in_request(&request.host, &request.path);
+                let account = self.github.account_for(app, named.as_deref()).await;
+                (placeholder, account.map_err(failed)?)
             }
         };
-        let token = self.github.token(app, account).await;
+        let token = self.github.token(app, &account).await;
         Ok(Some(hook::Secret {
             placeholder,
-            value: token.map_err(|error| error.to_string())?,
+            value: token.map_err(failed)?,
             hosts: GITHUB_HOSTS.map(str::to_owned).into(),
         }))
     }

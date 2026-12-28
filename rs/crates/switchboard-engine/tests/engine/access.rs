@@ -23,7 +23,7 @@ use switchboard_sandbox::{docker::DockerSandboxes, hook::HookRequest};
 
 use crate::common::{Stage, obedient};
 
-type Seen = Arc<Mutex<Vec<SandboxSpec>>>;
+pub type Seen = Arc<Mutex<Vec<SandboxSpec>>>;
 
 /// Docker that says it had an egress hook, and notes what it is told about each sandbox.
 struct Hooked {
@@ -105,12 +105,17 @@ impl SandboxProvider for Hooked {
     }
 }
 
-async fn stage(first_is_broken: bool) -> (Stage, Seen) {
-    let seen = Seen::default();
-    let config = EngineConfig {
+/// A pod whose sandboxes have an egress hook.
+pub fn hooked() -> EngineConfig {
+    EngineConfig {
         egress_hook_url: Some("https://switchboard.example.com/hooks/egress".to_owned()),
         ..EngineConfig::default()
-    };
+    }
+}
+
+pub async fn stage(first_is_broken: bool) -> (Stage, Seen) {
+    let seen = Seen::default();
+    let config = hooked();
     let known = seen.clone();
     let stage = Stage::with_sandboxes(config, obedient, move |docker| {
         Arc::new(Hooked::new(docker, known, first_is_broken))
@@ -148,12 +153,12 @@ async fn sent(stage: &Stage, hook: &EgressHook, host: &str, header: &str) -> Opt
     Some(changed.unwrap_or(header).to_owned())
 }
 
-async fn variable(stage: &Stage, agent: &Agent, name: &str) -> String {
+pub async fn variable(stage: &Stage, agent: &Agent, name: &str) -> String {
     let command = format!("printenv {name} || echo none");
     stage.call(agent, "bash", json!({"command": command})).await
 }
 
-fn last(seen: &Seen) -> SandboxSpec {
+pub fn last(seen: &Seen) -> SandboxSpec {
     let seen = seen.lock().expect("no panic");
     seen.last().expect("a sandbox").clone()
 }

@@ -170,8 +170,17 @@ impl Workspace {
         for variable in variables {
             let value = match &variable.github {
                 Some(app) => {
-                    let token = self.engine.github.token(app, app.first_account()).await;
-                    Some(token.map_err(|error| SandboxError::Failed(error.to_string()))?)
+                    let github = &self.engine.github;
+                    let token = async {
+                        github
+                            .token(app, &github.account_for(app, None).await?)
+                            .await
+                    };
+                    Some(
+                        token
+                            .await
+                            .map_err(|error| SandboxError::Failed(error.to_string()))?,
+                    )
                 }
                 None => match self.engine.db.secret(&variable.credential_id).await? {
                     Some(Secret::Token { token }) => Some(token),

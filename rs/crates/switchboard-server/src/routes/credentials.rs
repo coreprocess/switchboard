@@ -10,7 +10,10 @@ use switchboard_core::{
     environment::Environment,
 };
 use switchboard_db::credentials::Secret;
-use switchboard_engine::mcp::oauth::{SignInResult, unknown_sign_in};
+use switchboard_engine::{
+    check::CredentialCheck,
+    mcp::oauth::{SignInResult, unknown_sign_in},
+};
 use url::Url;
 use utoipa::ToSchema;
 
@@ -224,16 +227,17 @@ pub async fn finish_sign_in(
     Ok(Json(mcp.finish_sign_in(person_id, result).await?))
 }
 
-/// Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP
-/// server with Switchboard's identity.
+/// Tries out a credential without a secret: gets a token for each account a GitHub App's credential names, or signs
+/// in to the MCP server with Switchboard's identity. A GitHub App for all accounts is asked which ones these are, and
+/// gets a token for the account of requests that name none when the credential names no account: not one for each
+/// account GitHub lists.
 #[utoipa::path(post, path = "/v1/credentials/{id}/check", tag = "environments", operation_id = "check_credential",
-    params(("id" = String, Path)), responses((status = 204), Failures))]
+    params(("id" = String, Path)), responses((status = 200, body = CredentialCheck), Failures))]
 pub async fn check(
     State(state): State<Arc<AppState>>,
     access: Access,
     Ids(id): Ids<String>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Json<CredentialCheck>> {
     credential(&state, &access, &id).await?;
-    state.engine.check_credential(&id).await?;
-    Ok(DONE)
+    Ok(Json(state.engine.check_credential(&id).await?))
 }

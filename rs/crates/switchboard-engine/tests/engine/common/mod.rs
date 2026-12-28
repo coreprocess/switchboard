@@ -143,6 +143,14 @@ impl Stage {
         engine_on(&db, &self.sandboxes, models, Arc::new(NoAzure), config)
     }
 
+    /// Gives the stage's pod an identity in Azure and, at this address, a stand-in for GitHub and Key Vault. For a
+    /// pod that has not started yet.
+    pub fn use_github(&mut self, address: &str, config: EngineConfig) {
+        let identity = Arc::new(Identity);
+        let engine = engine_on(&self.db, &self.sandboxes, &self.models, identity, config);
+        self.engine = engine.with_github_at(address);
+    }
+
     /// A pod that may sign in to these servers with its own identity.
     pub fn engine_with_identity(&self, servers: &[(String, &str)]) -> Engine {
         let servers = servers

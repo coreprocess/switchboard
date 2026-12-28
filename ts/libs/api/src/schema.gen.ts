@@ -307,8 +307,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Tries out a credential without a secret: gets a token for each account of a GitHub App, or signs in to the MCP
-         *     server with Switchboard's identity.
+         * Tries out a credential without a secret: gets a token for each account a GitHub App's credential names, or signs
+         *     in to the MCP server with Switchboard's identity. A GitHub App for all accounts is asked which ones these are, and
+         *     gets a token for the account of requests that name none when the credential names no account: not one for each
+         *     account GitHub lists.
          */
         post: operations["check_credential"];
         delete?: never;
@@ -1158,6 +1160,19 @@ export interface components {
             /** @enum {string} */
             type: "github_app";
         });
+        /** @description What a check of a credential did; only a GitHub App has something to tell. */
+        CredentialCheck: {
+            /**
+             * @description How many accounts GitHub lists for the app now, when the credential is for all of them. No token was asked
+             *     for each of them.
+             */
+            installed_accounts?: number | null;
+            /**
+             * @description The accounts a token was obtained for: those the credential names, or else the one whose token requests get
+             *     that name no account.
+             */
+            token_accounts: string[];
+        };
         CredentialSpec: {
             display_name: string;
             auth: components["schemas"]["CredentialAuth"];
@@ -1391,6 +1406,7 @@ export interface components {
         /**
          * @description A GitHub App whose private key is in Azure Key Vault, which signs for Switchboard: there is no secret to enter.
          *     Scripts see a placeholder in the variable, and each request to GitHub gets a token for the account it is about.
+         *     The credential is for the accounts it names, or, with `all_accounts`, for every account the app is installed for.
          */
         GithubApp: {
             /** @description The client ID of the app. */
@@ -1400,10 +1416,17 @@ export interface components {
             /** @description The client ID of the managed identity that may sign with the key; Switchboard's own identity when absent. */
             identity_client_id?: string | null;
             /**
-             * @description The organisations and users the app is installed for. Requests that name none of them get a token for the
-             *     first one.
+             * @description The organisations and users the app is installed for. Requests that name no account of the credential get a
+             *     token for the first one. May be empty with `all_accounts` only; such requests then get a token for the account
+             *     the app has been installed for the longest.
              */
             accounts: string[];
+            /**
+             * @description Whether the credential is for every account the app is installed for, also those it is installed for later:
+             *     Switchboard asks GitHub for them. Without it, only `accounts` count. Whoever can install the app joins such a
+             *     credential, so it is for apps whose installations the operator controls.
+             */
+            all_accounts?: boolean;
             /** @description The environment variable scripts find the placeholder in. */
             secret_name: string;
             /** @description The MCP server that gets the app's tokens, too. */
@@ -3068,11 +3091,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["CredentialCheck"];
+                };
             };
             /** @description The request was refused */
             "4XX": {

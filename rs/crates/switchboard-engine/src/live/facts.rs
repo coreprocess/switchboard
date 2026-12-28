@@ -28,6 +28,10 @@ pub(super) struct Facts {
     stores: BTreeMap<String, MemoryAccess>,
     /// Variables with credentials, and the hosts that take them.
     variables: BTreeMap<String, Vec<String>>,
+    /// Those of them that stand for a GitHub App: the accounts the credential names, and whether it is for all the
+    /// app is installed for. Prefixes stored before this was known have none.
+    #[serde(default)]
+    github: BTreeMap<String, (Vec<String>, bool)>,
     /// What the sandbox may reach.
     network: Option<Networking>,
     /// ID → name.
@@ -71,6 +75,15 @@ impl Facts {
                 .variables
                 .iter()
                 .map(|variable| (variable.name.clone(), variable.hosts.clone()))
+                .collect(),
+            github: surroundings
+                .variables
+                .iter()
+                .filter_map(|variable| {
+                    let app = variable.github.as_ref()?;
+                    let accounts = (app.accounts.clone(), app.all_accounts);
+                    Some((variable.name.clone(), accounts))
+                })
                 .collect(),
             network: Some(surroundings.networking.clone()),
             professions: surroundings
@@ -223,6 +236,16 @@ impl Facts {
         {
             changes.push(format!("The environment variable {name} was taken away."));
         }
+        // a variable that is new was named above
+        for (name, accounts) in &self.github {
+            let before = known.github.get(name);
+            if before.is_some_and(|before| before != accounts) {
+                changes.push(format!(
+                    "The environment variable {name} is now for other accounts on GitHub; your instructions say \
+                     which."
+                ));
+            }
+        }
     }
 
     fn compare_skills(&self, known: &Self, changes: &mut Vec<String>) {
@@ -306,6 +329,7 @@ mod tests {
             model: "a".into(),
             skills: BTreeMap::from([("report".into(), 1), ("old".into(), 1)]),
             sandbox: Some("one".into()),
+            github: BTreeMap::from([("GITHUB_TOKEN".into(), (vec!["acme".into()], false))]),
             ..Facts::default()
         };
         let now = Facts {
@@ -314,10 +338,18 @@ mod tests {
             stores: BTreeMap::from([("notes".into(), MemoryAccess::ReadOnly)]),
             sandbox: Some("two".into()),
             unavailable: BTreeMap::from([("logs".into(), "no answer".into())]),
+            github: BTreeMap::from([
+                ("GITHUB_TOKEN".into(), (vec!["acme".into()], true)),
+                // what was not known before is no change
+                ("OTHER_TOKEN".into(), (Vec::new(), true)),
+            ]),
             ..Facts::default()
         };
         let changes = now.since(Some(&before));
-        assert_eq!(changes.len(), 7, "{changes:#?}");
+        assert_eq!(changes.len(), 8, "{changes:#?}");
+        let told = "The environment variable GITHUB_TOKEN is now for other accounts on GitHub; your instructions \
+                    say which.";
+        assert!(changes.iter().any(|change| change == told), "{changes:#?}");
         assert!(now.since(Some(&now)).is_empty());
         // a new agent only hears of the missing server
         assert_eq!(now.since(None).len(), 1);
@@ -335,6 +367,30 @@ mod tests {
             "The MCP server \"logs\" is available now."
         );
         assert_eq!(later(&[]), "The MCP server \"logs\" was taken away.");
+    }
+
+    /// Agents that worked before a variable's accounts were noted are told nothing about them: nothing changed.
+    #[test]
+    fn a_prefix_from_before_knows_no_accounts_and_tells_of_none() {
+        let accounts = (vec!["acme".to_owned()], false);
+        let now = Facts {
+            model: "a".into(),
+            variables: BTreeMap::from([("GITHUB_TOKEN".into(), vec!["github.com".into()])]),
+            github: BTreeMap::from([("GITHUB_TOKEN".into(), accounts)]),
+            ..Facts::default()
+        };
+        let mut stored = serde_json::to_value(&now).expect("JSON");
+        let fields = stored.as_object_mut().expect("an object");
+        assert!(fields.remove("github").is_some());
+        let before: Facts = serde_json::from_value(stored).expect("it is still read");
+        assert!(before.github.is_empty());
+        assert_eq!(now.since(Some(&before)), Vec::<String>::new());
+        // the next change is told
+        let later = Facts {
+            github: BTreeMap::from([("GITHUB_TOKEN".into(), (Vec::new(), true))]),
+            ..now.clone()
+        };
+        assert_eq!(later.since(Some(&now)).len(), 1);
     }
 
     #[test]

@@ -153,7 +153,8 @@ fn response(decision: Decision, reason: Option<String>) -> HookResponse {
     }
 }
 
-fn without_port(host: &str) -> &str {
+/// The host as a request names it, without the port that may follow.
+pub fn without_port(host: &str) -> &str {
     match host.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
         _ => host,

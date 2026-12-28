@@ -5,7 +5,7 @@
 //! where another stopped.
 
 mod calls;
-mod check;
+pub mod check;
 mod compaction;
 mod crew;
 pub mod egress;
@@ -37,6 +37,12 @@ use switchboard_core::{
 use switchboard_db::{Db, wake::Wake};
 
 use crate::{github::GithubApps, mcp::McpHttp};
+
+/// Stand-ins for what the engine reaches outside, for tests.
+#[cfg(feature = "testing")]
+pub mod testing {
+    pub use crate::github::fake as github;
+}
 
 /// How long an agent waits for the calls of one answer before it goes on without their results.
 const CALL_GRACE: Duration = Duration::from_secs(60);
@@ -116,6 +122,15 @@ impl Engine {
     #[must_use]
     pub fn with_artifacts(mut self, artifacts: Option<Arc<dyn Artifacts>>) -> Self {
         self.artifacts = artifacts;
+        self
+    }
+
+    /// Puts one stand-in at this address in the place of GitHub and of every Key Vault.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn with_github_at(mut self, address: &str) -> Self {
+        self.github = self.github.with_stand_in(address);
+        self.mcp = self.mcp.with_github(self.github.clone());
         self
     }
 

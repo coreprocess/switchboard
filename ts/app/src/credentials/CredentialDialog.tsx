@@ -8,7 +8,8 @@ import { errorText } from '../ui/ErrorMessage.tsx';
 import { FormDialog } from '../ui/FormDialog.tsx';
 import { cleanLines, LinesField, TextField } from '../ui/fields.tsx';
 import { hostProblem, newHosts } from '../ui/hosts.ts';
-import { GithubAppFields, githubAppAuth, githubAppForm } from './GithubAppFields.tsx';
+import { GithubAppFields } from './GithubAppFields.tsx';
+import { githubAppAuth, githubAppForm } from './githubAppForm.ts';
 import { storeSecret } from './storeSecret.ts';
 import { KINDS, worksWithoutSecret } from './words.ts';
 

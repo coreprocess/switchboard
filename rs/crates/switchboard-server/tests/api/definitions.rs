@@ -505,6 +505,66 @@ async fn a_github_app_needs_no_secret() {
 }
 
 #[tokio::test]
+async fn a_github_app_is_for_the_accounts_it_names_or_for_all() {
+    let server = Server::open().await;
+    let path = server.credentials().await;
+    let spec = |change: Value| {
+        let mut auth = json!({
+            "type": "github_app", "app_client_id": "Iv1.0000000000000000",
+            "key_url": "https://example.vault.azure.net/keys/app", "accounts": ["acme"],
+            "secret_name": "GITHUB_TOKEN",
+        });
+        for (name, value) in change.as_object().expect("an object") {
+            auth[name] = value.clone();
+        }
+        json!({"display_name": "GitHub", "auth": auth})
+    };
+    // what clients sent before still means the accounts that are named
+    let named = server.ok("POST", &path, Some(spec(json!({})))).await;
+    assert_eq!(named["auth"]["all_accounts"], false);
+
+    for bad in [
+        // an empty list alone never means all accounts
+        json!({"accounts": []}),
+        json!({"accounts": [], "all_accounts": false}),
+        json!({"accounts": ["a/b"], "all_accounts": true}),
+        json!({"all_accounts": "yes"}),
+    ] {
+        let (status, body) = server.call("POST", &path, Some(spec(bad.clone()))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (_, body) = server
+        .call("POST", &path, Some(spec(json!({"accounts": []}))))
+        .await;
+    let message = body["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("all_accounts"), "{message}");
+
+    let all = json!({"accounts": [], "all_accounts": true, "secret_name": "ALL_TOKEN"});
+    let all = server.ok("POST", &path, Some(spec(all))).await;
+    assert_eq!(all["auth"]["all_accounts"], true);
+    assert_eq!(all["auth"]["accounts"], json!([]));
+    assert_eq!(all["status"], "active");
+    let credential = format!("/v1/credentials/{}", id_of(&all));
+
+    // there is no Azure here that would sign the question to GitHub
+    let (status, body) = server
+        .call("POST", &format!("{credential}/check"), None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = body["error"]["message"].as_str().expect("a message");
+    assert!(message.starts_with("no Azure access token"), "{message}");
+
+    let mut with_default = spec(json!({"all_accounts": true, "secret_name": "ALL_TOKEN"}));
+    with_default["based_on"] = json!(1);
+    let changed = server.ok("PUT", &credential, Some(with_default)).await;
+    assert_eq!(changed["auth"]["accounts"], json!(["acme"]));
+    let mut back = spec(json!({"secret_name": "ALL_TOKEN"}));
+    back["based_on"] = json!(2);
+    let changed = server.ok("PUT", &credential, Some(back)).await;
+    assert_eq!(changed["auth"]["all_accounts"], false);
+}
+
+#[tokio::test]
 async fn the_own_identity_signs_in_to_configured_servers_only() {
     let app = "00000000-0000-0000-0000-000000000001";
     let servers = format!("https://mcp.example.com/mcp={app}");

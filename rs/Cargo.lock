@@ -2768,6 +2768,7 @@ dependencies = [
  "switchboard-artifacts",
  "switchboard-core",
  "switchboard-db",
+ "switchboard-engine",
  "switchboard-sandbox",
  "tar",
  "thiserror",

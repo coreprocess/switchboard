@@ -6,13 +6,14 @@ import type { Credential } from '@this/switchboard-api/types.ts';
 import { api } from '../api.ts';
 import { ErrorMessage } from '../ui/ErrorMessage.tsx';
 import { useNotify } from '../ui/notify.tsx';
+import { checkText } from './githubAppForm.ts';
 
 /** Tries out a credential that works without a secret. */
 export function CheckButton({ credential }: { credential: Credential }) {
     const notify = useNotify();
     const check = useMutation({
         mutationFn: () => answer(api.POST('/v1/credentials/{id}/check', { params: { path: { id: credential.id } } })),
-        onSuccess: () => notify(`${credential.display_name} works`),
+        onSuccess: (check) => notify(checkText(credential.display_name, check)),
     });
     return (
         <>

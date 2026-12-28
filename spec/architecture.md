@@ -239,8 +239,32 @@ A `github_app` credential has no secret at all. Azure Key Vault signs the app's 
 it, GitHub exchanges the assertion for a token of one hour, and each pod keeps such tokens in memory until shortly
 before they end. A token works for one account (organisation or user) only, so the hook takes the account from the
 request's path or search, else the credential's first one; a script chooses another one with
-`<placeholder>.<account>`, which GraphQL requests need. Calls of GitHub's MCP server choose by their `owner`, `org` or
-`query`.
+`<placeholder>.<account>`, which GraphQL requests need. Calls of GitHub's MCP server choose by their `owner`, `org`,
+`organization` or `query`; in a search, an account that is excluded (`-org:…`) names none.
+
+The credential is for the accounts it names. With `all_accounts` it is also for every account GitHub lists for the app
+(`GET /app/installations`, all pages, without suspended installations). A pod keeps that list for five minutes, in
+memory only; no pod needs another one's. A task of its own asks GitHub, one at a time for each app and for 30 seconds
+at most, signing and all pages included. It belongs to no request: a sandbox waits ten seconds for the hook, and a
+question that ended with whoever asked it would never be answered by a slow GitHub. Those who need the list meanwhile
+wait for that one answer as long as they stay, also when it is a failure; a list is kept, a failure is not, so whoever
+comes after one asks again; the task writes a failure to the log, since nobody may be left who would. Nobody who has a
+list that is new enough waits, also not for a check, which always asks anew. A check waits for a question that was
+asked before it, for its own and for tokens, and ends after 45 seconds as a whole with an error that says so. What
+GitHub lists is not trusted: an installation counts only when its account's name is one an account can have. Who may
+install the app is not checked, and cannot be: whoever installs it joins the credential, so the switch is for apps
+whose installations the operator controls (a private app, or one that only the own enterprise can install).
+
+A request then gets the token of the account it names when the credential names it or GitHub lists it. Otherwise, as
+for public repositories of others, it gets the token of the default account: the first one the credential names, else
+the oldest installation (the lowest ID). That one stays the same when the app is installed for more, but when its
+installation is removed or suspended, the next oldest takes its place; a credential that names an account has a
+default that never changes by itself. Names of the credential need no list. For every other name the list decides, so
+while GitHub gives none, such a request is denied: a token of another account would fail on a private repository or
+act as somebody else. Requests that name no account go on with the first account the credential names, and are denied
+when it names none. The accounts GitHub lists stand in no prompt, where every new one would cost the model its cache;
+an agent whose environment has a GitHub App asks for them with the tool `list_github_accounts`, and is told when a
+variable is for other accounts than before.
 
 ## 9. MCP servers of agents
 

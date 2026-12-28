@@ -23,6 +23,7 @@ export type ContentBlock = Schemas['ContentBlock'];
 export type ContentSource = Schemas['ContentSource'];
 export type Credential = Schemas['Credential'];
 export type CredentialAuth = Schemas['CredentialAuth'];
+export type CredentialCheck = Schemas['CredentialCheck'];
 export type Crew = Schemas['Crew'];
 /** Which crews a list has: those of one workspace. */
 export type CrewFilter = Omit<NonNullable<paths['/v1/crews']['get']['parameters']['query']>, 'before'> & {

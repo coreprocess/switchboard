@@ -232,7 +232,7 @@ impl McpConnection {
     ) -> Result<Value, McpError> {
         let params = json!({"name": tool, "arguments": arguments});
         let account = match self.credential.as_ref().map(|credential| &credential.auth) {
-            Some(CredentialAuth::GithubApp(app)) => Some(github::of_arguments(app, arguments)),
+            Some(CredentialAuth::GithubApp(_)) => github::in_arguments(arguments),
             _ => None,
         };
         tokio::select! {
