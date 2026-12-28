@@ -79,6 +79,9 @@ test('an admin configures a server through its own page', async ({ page }) => {
     await expect(view(page).locator('#stored')).toHaveText('stored: nothing');
     // the frame follows the height the page reports
     await expect(page.locator(FRAME)).toHaveCSS('height', '360px');
+    // and takes the width the dialog has for it: nothing scrolls sideways
+    const content = dialog.locator('.fui-DialogContent');
+    expect(await content.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 
     // what the server refuses is told to the page and nothing is kept
     await view(page).getByLabel(BROKEN_GROUP).check();
