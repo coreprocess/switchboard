@@ -6,6 +6,7 @@ mod credentials;
 pub mod crews;
 mod environments;
 pub mod files;
+mod mcp_configurations;
 mod memory;
 pub mod models;
 mod professions;
@@ -101,7 +102,8 @@ pub fn for_users() -> ApiRouter {
         .merge(files::routes())
 }
 
-/// Workspaces and who may do what in them, channels, and what agents are told about the models.
+/// Workspaces and who may do what in them, the configurations of their MCP servers, channels, and what agents are
+/// told about the models.
 pub fn for_admins() -> ApiRouter {
     ApiRouter::new()
         .routes(routes!(models::set_note))
@@ -112,6 +114,13 @@ pub fn for_admins() -> ApiRouter {
         .routes(routes!(spaces::members))
         .routes(routes!(spaces::set_member, spaces::remove_member))
         .routes(routes!(spaces::people))
+        .routes(routes!(
+            mcp_configurations::list,
+            mcp_configurations::remove
+        ))
+        .routes(routes!(mcp_configurations::probe))
+        .routes(routes!(mcp_configurations::page))
+        .routes(routes!(mcp_configurations::call))
 }
 
 /// Addresses other services call; each checks its caller itself. They are not part of the API's description.

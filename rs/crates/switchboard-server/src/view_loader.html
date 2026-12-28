@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Configuration</title>
+<script>
+    // Takes one HTML document from the page that embeds this frame and becomes it. The policy header this document
+    // was served with keeps applying to what is written, so the document can load nothing and reach nobody.
+    (() => {
+        const ready = 'ui/notifications/sandbox-proxy-ready';
+        const resource = 'ui/notifications/sandbox-resource-ready';
+        function receive(event) {
+            if (event.source !== window.parent) {
+                return;
+            }
+            const message = event.data;
+            if (!message || message.method !== resource || typeof message.params?.html !== 'string') {
+                return;
+            }
+            window.removeEventListener('message', receive);
+            document.open();
+            document.write(message.params.html);
+            document.close();
+        }
+        window.addEventListener('message', receive);
+        // This document comes from the web app's own server, so its address names the only parent that may answer.
+        window.parent.postMessage({ jsonrpc: '2.0', method: ready, params: {} }, new URL(location.href).origin);
+    })();
+</script>

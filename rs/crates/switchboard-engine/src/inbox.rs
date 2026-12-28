@@ -33,6 +33,17 @@ impl Member {
         let mut content: Vec<Block> = Vec::new();
         let mut notes: Vec<Block> = Vec::new();
         let mut step = self.step().await?;
+        for (kind, message) in &live.problems {
+            tracing::warn!(agent = %self.id, ?kind, "a problem was reported to the agent's readers");
+            tracing::debug!(agent = %self.id, message, "the problem");
+            let (kind, message) = (*kind, message.clone());
+            let problem = EventBody::Problem {
+                kind,
+                message,
+                retrying: false,
+            };
+            step.event(&problem).await?;
+        }
         // before the answers: they make calls look like late ones
         let late = step.take_late_results().await?;
         let open = step.open_calls().await?;

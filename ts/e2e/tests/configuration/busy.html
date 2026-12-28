@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Busy page</title>
+    </head>
+    <body>
+        <!-- A page that calls a tool of its server far more often than anybody needs, all at once. It counts what
+             came of the calls. The test puts the number of calls in place of the placeholder below. -->
+        <button id="go" type="button">go</button>
+        <p>refused as too many: <span id="refused">0</span></p>
+        <p>failed otherwise: <span id="failed">0</span></p>
+        <p>answered: <span id="answered">0</span></p>
+        <p id="status"></p>
+        <script>
+            const calls = Number('__CALLS__');
+            const waiting = new Map();
+            let nextId = 1;
+
+            function request(method, params) {
+                return new Promise((resolve) => {
+                    const id = nextId++;
+                    waiting.set(id, resolve);
+                    parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+                });
+            }
+
+            function count(id) {
+                const element = document.getElementById(id);
+                element.textContent = String(Number(element.textContent) + 1);
+            }
+
+            window.addEventListener('message', (event) => {
+                const message = event.data;
+                if (event.source !== parent || !waiting.has(message?.id)) {
+                    return;
+                }
+                waiting.get(message.id)(message);
+                waiting.delete(message.id);
+            });
+
+            document.getElementById('go').addEventListener('click', async () => {
+                const save = { name: 'validate_configuration', arguments: { configuration: { groups: ['alpha'] } } };
+                for (let call = 0; call < calls; call += 1) {
+                    request('tools/call', save).then(({ error }) => {
+                        const isTooMany = error?.message.startsWith('Too many calls');
+                        count(error ? (isTooMany ? 'refused' : 'failed') : 'answered');
+                    });
+                }
+            });
+
+            request('ui/initialize', { protocolVersion: '2026-01-26' }).then(() => {
+                parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
+                document.getElementById('status').textContent = 'connected';
+            });
+        </script>
+    </body>
+</html>

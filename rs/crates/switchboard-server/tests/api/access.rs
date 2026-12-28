@@ -371,6 +371,27 @@ fn operations(stage: &Stage) -> Vec<Operation> {
         ),
         delete("/v1/spaces/{id}/members/{person_id}", Admin),
         get("/v1/people", Admin),
+        get("/v1/spaces/{id}/mcp_configurations", Admin),
+        Operation {
+            query: "?server=https://mcp.example.com/mcp",
+            ..delete("/v1/spaces/{id}/mcp_configurations", Admin)
+        },
+        // the stage's workspace allows no server
+        not_made_for_it(post(
+            "/v1/spaces/{id}/mcp_configurations/probe",
+            Admin,
+            json!({"server": "https://mcp.example.com/mcp"}),
+        )),
+        not_made_for_it(post(
+            "/v1/spaces/{id}/mcp_configurations/page",
+            Admin,
+            json!({"server": "https://mcp.example.com/mcp"}),
+        )),
+        not_made_for_it(post(
+            "/v1/spaces/{id}/mcp_configurations/call",
+            Admin,
+            json!({"server": "https://mcp.example.com/mcp", "name": "validate_configuration"}),
+        )),
         get("/v1/channels", Admin),
         put(
             "/v1/channels/{id}/agent",

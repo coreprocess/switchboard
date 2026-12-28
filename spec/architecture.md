@@ -23,7 +23,7 @@ has to allow. [README.md](../README.md) covers setup and configuration, [teams.m
 | `rs/crates/switchboard-server` | The one binary: HTTP API, MCP server for local agents, sign-in, web app hosting, workers |
 | `ts/app` | Web app (React, Fluent UI, Vite) |
 | `ts/libs/api` | API client types, generated from `spec/openapi.json` |
-| `spec/` | This document, `teams.md` and the generated `openapi.json` |
+| `spec/` | This document, `teams.md`, `mcp-configuration.md` and the generated `openapi.json` |
 | `dev/` | Local operation, development resources in Azure |
 | `sandbox/` | The sandbox image |
 
@@ -280,10 +280,38 @@ the `issuer` is the authorization server that was asked. A server's address has 
 taken off it.
 
 A crew has one connection per environment and server, opened anew when somebody changes the credential. A server that is
-slow to connect holds up no call of another. A session is ended when nobody uses it any more, and a server is told
-(`notifications/cancelled`) when a call was stopped or took longer than 15 minutes. Model providers take only objects as
-tool schemas, without `oneOf`, `anyOf` or `allOf` at the top: such a schema gets the properties of all its parts, and the
-tool's description says the rest.
+slow to connect holds up no call of another. A server that fails is asked again after a minute. The agent is told once
+that it is missing, and its log shows the failure once: what was shown is kept with the agent (in `prefix`), so neither
+asking again nor another pod repeats it. It is shown again only for another cause, or after the server was available in
+between. The reason that is told, kept and shown is cut after 500 characters, and so is the reason a credential keeps
+for a sign-in that has to be repeated: most of such a reason is what a server or an authorization server wrote, at any
+length. A cause is one of a closed list of short words of Switchboard's own (`Cause` in
+`switchboard-engine/src/mcp/cause.rs`), and only that word is kept: a request without an answer (`unreachable`,
+`timeout`, `connection-broke`), an HTTP status by its number (`status-503`), an answer or a list of tools that cannot be
+read, an error the server answered with (`refused`, whatever its code and message), a configuration that is required
+or cannot be read, something of Switchboard's own that failed, and the ways a sign-in fails. For tokens an
+authorization server does not renew, the cause holds the HTTP status and the `error` of the answer where that is a code
+of RFC 6749 or RFC 8707, and `other` for anything else. No text that a server, an authorization server, GitHub or
+Azure wrote is part of a cause: that text is shown with the failure, and never decides whether it is shown. An HTTP
+connection nobody uses is closed after four seconds, before a server closes it by itself and a request
+meets the closed one. A session is ended when nobody uses it any more, and a server is told (`notifications/cancelled`)
+when a call was stopped or took longer than 15 minutes. Model providers take only objects as tool schemas, without
+`oneOf`, `anyOf` or `allOf` at the top: such a schema gets the properties of all its parts, and the tool's description
+says the rest.
+
+**Configuration.** A server can bring its own configuration page; [mcp-configuration.md](mcp-configuration.md) is the
+contract and says how Switchboard keeps it. An admin opens the page per workspace and server. The server checks the
+result, Switchboard stores it unread (`mcp_configurations`, with a revision from a sequence) and sends it in the `_meta`
+of every request an agent of that workspace causes. A connection and its list of tools belong to a credential and a
+revision, and a pod reads the revision whenever it uses the server: what another pod stored applies before the next
+call. Configuring uses connections of its own, which say so in every request and are the only ones that declare MCP
+Apps. Tools a server keeps for its pages never reach a model. A server that requires a configuration and has none is not
+asked for its tools: its agents are told that it is missing and why, as for a server that cannot be reached. The page
+runs in the browser in a sandboxed frame without an origin's name and without a network, begun by
+`/mcp-view-loader.html`, which the server serves with a policy of its own and which is the only source the web app's
+policy allows in a frame; the web app carries the page's messages to the API, at most four calls at a time. A
+configuration stays the text its server wrote, from the server's answer through the database into every request: nothing
+in between reads it into numbers.
 
 **Files.** What does not fit into a tool's result goes over links of artifacts (section 13): the agent passes a tool a
 link that reads or fills one artifact, and the server calls it. Switchboard carries nothing between the two.
@@ -350,6 +378,8 @@ next call.
   A system prompt is the exception: people with `configure` write it, and it may name header lines to explain them.
   Results of calls stay as they are, since agents work with files byte by byte; the agents' instructions say that a header
   line inside of one is not Switchboard's.
+- A configuration page of an MCP server is content of that server: it is shown only in a frame that reaches neither
+  the web app nor the network (section 9), and every message from it is validated.
 - Logs carry IDs, sizes and outcomes, never secrets or content above `debug`.
 
 ## 13. Artifacts

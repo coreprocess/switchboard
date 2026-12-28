@@ -29,11 +29,23 @@ impl Member {
             Some(Err(failed)) => {
                 return Ok(CallEnd::error(format!(
                     "The MCP server '{}' is not available: {}",
-                    server.name, failed.error
+                    server.name,
+                    failed.reason()
                 )));
             }
             None => return Ok(CallEnd::error("The MCP server is not available.")),
         };
+        // a tool a server keeps for its own pages is no tool of agents, also when it was one a moment ago
+        let tools = connected.tools.iter();
+        let is_hidden = tools
+            .into_iter()
+            .any(|tool| tool.name == call.name && !tool.is_for_models());
+        if is_hidden {
+            return Ok(CallEnd::error(format!(
+                "The MCP server '{}' does not offer the tool '{}' to agents.",
+                server.name, call.name
+            )));
+        }
         let result = connected
             .connection
             .call(&call.name, &call.input, cancel)
@@ -49,6 +61,18 @@ impl Member {
             }
             Err(McpError::Cancelled) => CallEnd::error(INTERRUPTED),
             Err(McpError::Refused(reason)) => CallEnd::error(reason),
+            Err(error @ McpError::Unconfigured { .. }) => {
+                let failed = format!(
+                    "The call of the MCP server '{}' failed: {error}",
+                    server.name
+                );
+                // the server is no longer what it was when its tools were listed
+                let connection = &connected.connection;
+                connections
+                    .refused_for_configuration(&server.url, connection, error)
+                    .await;
+                CallEnd::error(failed)
+            }
             Err(error) => CallEnd::error(format!(
                 "The call of the MCP server '{}' failed: {error}",
                 server.name

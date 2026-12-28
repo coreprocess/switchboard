@@ -40,6 +40,7 @@ export type ErrorKind = Schemas['ErrorKind'];
 export type FileRef = Schemas['FileRef'];
 export type Identity = Schemas['Identity'];
 export type Loop = Schemas['Loop'];
+export type McpConfiguration = Schemas['McpConfiguration'];
 export type Member = Schemas['Member'];
 export type Memory = Schemas['Memory'];
 export type MemoryAccess = Schemas['MemoryAccess'];

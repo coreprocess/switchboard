@@ -188,7 +188,13 @@ impl CrewRun {
         let mut servers = lock(&self.servers);
         let servers = servers.entry(environment_id.to_owned()).or_insert_with(|| {
             let (db, client) = (self.engine.db.clone(), self.engine.mcp.clone());
-            Arc::new(Servers::new(db, client, environment_id.to_owned()))
+            let retry_after = self.engine.config.mcp_retry;
+            Arc::new(Servers::new(
+                db,
+                client,
+                environment_id.to_owned(),
+                retry_after,
+            ))
         });
         Arc::clone(servers)
     }

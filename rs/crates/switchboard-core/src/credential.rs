@@ -204,7 +204,12 @@ impl CredentialAuth {
 
 /// Whether two addresses name the same MCP server: a trailing slash makes no difference.
 pub fn is_same_server(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
+    server_key(left) == server_key(right)
+}
+
+/// The address under which something is kept for an MCP server: the same for all addresses that name the same server.
+pub fn server_key(url: &str) -> &str {
+    url.trim_end_matches('/')
 }
 
 fn check_server(url: &str) -> Result<()> {

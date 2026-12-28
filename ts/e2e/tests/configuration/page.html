@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Demo configuration</title>
+        <style>
+            body {
+                font-family: sans-serif;
+                margin: 12px;
+            }
+        </style>
+    </head>
+    <body>
+        <!-- A small configuration page that speaks MCP Apps by hand: buttons, no form, no storage, no network. -->
+        <h1>Groups of the demo server</h1>
+        <p id="status">connecting</p>
+        <p id="host"></p>
+        <p id="origin"></p>
+        <p id="stored"></p>
+        <div id="groups"></div>
+        <button id="save" type="button">Save</button>
+        <button id="ask" type="button">Ask again</button>
+        <button id="link" type="button">Open a link</button>
+        <p id="outcome"></p>
+        <script>
+            const show = (id, text) => {
+                document.getElementById(id).textContent = text;
+            };
+            const waiting = new Map();
+            let nextId = 1;
+
+            function request(method, params) {
+                const id = nextId++;
+                parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+                return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
+            }
+
+            function notify(method, params) {
+                parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+            }
+
+            function showGroups(groups) {
+                const stored = JSON.parse(document.getElementById('stored').dataset.groups ?? '[]');
+                for (const group of groups) {
+                    const label = document.createElement('label');
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.value = group;
+                    box.checked = stored.includes(group);
+                    label.append(box, ` ${group}`);
+                    document.getElementById('groups').append(label, document.createElement('br'));
+                }
+            }
+
+            window.addEventListener('message', (event) => {
+                if (event.source !== parent) {
+                    return;
+                }
+                const message = event.data;
+                if (message.method === 'ui/notifications/tool-input') {
+                    const groups = message.params.arguments.configuration?.groups;
+                    document.getElementById('stored').dataset.groups = JSON.stringify(groups ?? []);
+                    show('stored', groups ? `stored: ${groups.join(', ')}` : 'stored: nothing');
+                } else if (message.method === 'ui/notifications/tool-result') {
+                    showGroups(message.params.structuredContent.groups);
+                } else if (message.method === 'ui/resource-teardown') {
+                    parent.postMessage({ jsonrpc: '2.0', id: message.id, result: {} }, '*');
+                } else if (waiting.has(message.id)) {
+                    const { resolve, reject } = waiting.get(message.id);
+                    waiting.delete(message.id);
+                    if (message.error) {
+                        reject(new Error(message.error.message));
+                    } else {
+                        resolve(message.result);
+                    }
+                }
+            });
+
+            document.getElementById('save').addEventListener('click', async () => {
+                const chosen = [...document.querySelectorAll('#groups input:checked')].map((box) => box.value);
+                show('outcome', 'saving');
+                try {
+                    const result = await request('tools/call', {
+                        name: 'validate_configuration',
+                        arguments: { configuration: { groups: chosen } },
+                        _meta: { progressToken: 1 },
+                    });
+                    show(
+                        'outcome',
+                        result.isError
+                            ? `refused: ${result.content[0].text}`
+                            : `saved: ${result.structuredContent.summary}`
+                    );
+                } catch (error) {
+                    show('outcome', `not saved: ${error.message}`);
+                }
+            });
+
+            // another tool of the page than the one that saves
+            document.getElementById('ask').addEventListener('click', async () => {
+                try {
+                    const result = await request('tools/call', {
+                        name: 'get_configuration_options',
+                        arguments: { configuration: null },
+                    });
+                    show('outcome', `asked: ${result.structuredContent.groups.length} groups`);
+                } catch (error) {
+                    show('outcome', `not asked: ${error.message}`);
+                }
+            });
+
+            document.getElementById('link').addEventListener('click', async () => {
+                try {
+                    await request('ui/open-link', { url: 'https://example.com/' });
+                    show('outcome', 'the link was opened');
+                } catch (error) {
+                    show('outcome', `no link: ${error.message}`);
+                }
+            });
+
+            let storage;
+            try {
+                storage = `storage with ${localStorage.length} entries`;
+            } catch (error) {
+                storage = error.name;
+            }
+            show('origin', `origin ${window.origin}, ${storage}`);
+
+            request('ui/initialize', {
+                protocolVersion: '2026-01-26',
+                appInfo: { name: 'demo', version: '1' },
+                appCapabilities: {},
+            }).then((result) => {
+                const { hostInfo, hostContext, hostCapabilities } = result;
+                show(
+                    'host',
+                    `${hostInfo.name}, ${hostContext.displayMode} on ${hostContext.platform}, tools ${'serverTools' in hostCapabilities}`
+                );
+                notify('ui/notifications/initialized', {});
+                notify('ui/notifications/size-changed', { width: 600, height: 360 });
+                show('status', 'connected');
+            });
+        </script>
+    </body>
+</html>

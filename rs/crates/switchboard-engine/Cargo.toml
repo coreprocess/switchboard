@@ -11,7 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# A stand-in for GitHub and Key Vault, and a way to put it into an engine, for this crate's tests.
+# For tests, of this crate and of others: a stand-in for GitHub and Key Vault with a way to put it into an engine, and
+# an MCP server with a configuration page.
 testing = ["dep:axum"]
 
 [dependencies]

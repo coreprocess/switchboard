@@ -872,6 +872,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/spaces/{id}/mcp_configurations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What is stored for the MCP servers of a workspace, without asking any server and without the configurations
+         *     themselves.
+         */
+        get: operations["list_mcp_configurations"];
+        put?: never;
+        post?: never;
+        /** Removes the configuration of a server. A server that does not require one then offers everything it has. */
+        delete: operations["remove_mcp_configuration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}/mcp_configurations/call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Calls a tool of the server for its configuration page. When it is the tool that checks a configuration and the
+         *     server accepts it, the configuration is stored before the answer is given; when it cannot be stored, the request
+         *     fails and says why.
+         */
+        post: operations["call_for_mcp_configuration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}/mcp_configurations/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Fetches a server's configuration page, with what can be configured and what is stored. */
+        post: operations["open_mcp_configuration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/spaces/{id}/mcp_configurations/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks a server whether it brings a configuration page and whether it requires a configuration. */
+        post: operations["probe_mcp_configuration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/spaces/{id}/members": {
         parameters: {
             query?: never;
@@ -1084,6 +1160,31 @@ export interface components {
             data: {
                 [key: string]: unknown;
             };
+        };
+        /** @description What a server says about its configuration. */
+        ConfigurationOffer: {
+            /** @description The server brings a configuration page. */
+            has_page: boolean;
+            /** @description The server offers nothing without a configuration. */
+            is_required: boolean;
+        };
+        /** @description What the web app needs to show a server's configuration page. */
+        ConfigurationPage: {
+            /** @description The page: one HTML document of the server. It is not trusted and belongs into a frame that can reach nothing. */
+            html: string;
+            /**
+             * @description What the server's tool was called with: the stored configuration, or none. It is the text the server wrote
+             *     when it checked the configuration.
+             */
+            arguments: unknown;
+            /** @description What the tool answered: what can be configured. It is passed on as the server wrote it. */
+            result: unknown;
+            is_required: boolean;
+            /**
+             * Format: int64
+             * @description The revision of the stored configuration, which a change is based on; absent when there is none.
+             */
+            revision?: number | null;
         };
         /**
          * Format: binary
@@ -1557,6 +1658,22 @@ export interface components {
             }[];
         };
         /** @description A list without pages. */
+        List_McpConfiguration: {
+            data: {
+                /** @description The server's address, without a slash at its end. */
+                server: string;
+                /** @description What the server says about the configuration in one line. */
+                summary: string;
+                /**
+                 * Format: int64
+                 * @description What a change is based on. A configuration that is stored again never gets a revision it had before.
+                 */
+                revision: number;
+                saved_by: components["schemas"]["Person"];
+                saved_at: components["schemas"]["Timestamp"];
+            }[];
+        };
+        /** @description A list without pages. */
         List_Member: {
             data: (components["schemas"]["Person"] & components["schemas"]["Rights"])[];
         };
@@ -1658,6 +1775,20 @@ export interface components {
             next_at: components["schemas"]["Timestamp"];
             last_at?: components["schemas"]["Timestamp"] | null;
             created_at: components["schemas"]["Timestamp"];
+        };
+        /** @description What is stored for a server, without the configuration itself. */
+        McpConfiguration: {
+            /** @description The server's address, without a slash at its end. */
+            server: string;
+            /** @description What the server says about the configuration in one line. */
+            summary: string;
+            /**
+             * Format: int64
+             * @description What a change is based on. A configuration that is stored again never gets a revision it had before.
+             */
+            revision: number;
+            saved_by: components["schemas"]["Person"];
+            saved_at: components["schemas"]["Timestamp"];
         };
         /** @description An MCP server and the switches of its tools. Switchboard calls it with the environment's credential for it. */
         McpServer: {
@@ -1823,6 +1954,24 @@ export interface components {
             apt?: string[];
             npm?: string[];
             pip?: string[];
+        };
+        PageCall: components["schemas"]["ServerChoice"] & {
+            /** @description The tool the page calls. Only the tools the server lists for its configuration page can be called. */
+            name: string;
+            arguments?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Format: int64
+             * @description The revision of the configuration the page was opened with, absent when there was none. When the tool checks
+             *     a configuration and another one is stored by now, nothing is saved.
+             */
+            based_on?: number | null;
+        };
+        PageCallResult: {
+            /** @description What the tool answered, for the page. It is passed on as the server wrote it. */
+            result: unknown;
+            saved?: components["schemas"]["McpConfiguration"] | null;
         };
         /** @enum {string} */
         Permission: "always_allow" | "always_ask";
@@ -1999,6 +2148,16 @@ export interface components {
         Sent: {
             /** @description The event that shows the message. */
             event_id: string;
+        };
+        /** @description A server and how it is reached. */
+        ServerChoice: {
+            /** @description The server's address; the workspace has to allow it. */
+            server: string;
+            /**
+             * @description An environment of the workspace that names the server: the connection takes its credential for the server.
+             *     A workspace has no credential of its own; without an environment Switchboard connects without one.
+             */
+            environment_id?: string | null;
         };
         /** @description Everything an agent works with. */
         Setup: {
@@ -5247,6 +5406,234 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    list_mcp_configurations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List_McpConfiguration"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    remove_mcp_configuration: {
+        parameters: {
+            query: {
+                /** @description The server's address. */
+                server: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    call_for_mcp_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PageCall"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageCallResult"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    open_mcp_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerChoice"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPage"];
+                };
+            };
+            /** @description The request was refused */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+            /** @description The request failed */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: components["schemas"]["ErrorDetail"];
+                    };
+                };
+            };
+        };
+    };
+    probe_mcp_configuration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerChoice"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationOffer"];
+                };
             };
             /** @description The request was refused */
             "4XX": {

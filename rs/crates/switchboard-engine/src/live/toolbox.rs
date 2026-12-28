@@ -16,15 +16,12 @@ use switchboard_core::{
     },
 };
 
-use super::{
-    Basis, Prefix,
-    servers::{ConnectedServer, ServerState},
-};
+use super::{Basis, Prefix, servers::ConnectedServer};
 use crate::{
     Engine,
     crew::Member,
     flow::{Flow, Halt},
-    mcp::McpError,
+    mcp::Cause,
     platform, tools,
 };
 
@@ -88,6 +85,15 @@ pub(crate) fn reads_files(routes: &BTreeMap<String, Route>) -> bool {
         .any(|name| matches!(routes.get(*name), Some(Route::BuiltIn { .. })))
 }
 
+/// An MCP server the agent goes on without.
+pub(super) struct Unavailable {
+    pub server: String,
+    pub reason: String,
+    /// A failure, as the readers of the agent's log are shown it, and what tells it from another failure of the
+    /// server. A server the workspace took away has none: that is no failure.
+    pub failure: Option<(ProblemKind, Cause)>,
+}
+
 #[derive(Default)]
 pub(super) struct Toolbox {
     pub specs: Vec<ToolSpec>,
@@ -95,7 +101,7 @@ pub(super) struct Toolbox {
     /// What each integration says about its tools.
     pub instructions: Vec<String>,
     /// MCP servers without a connection, and why.
-    pub unavailable: Vec<(String, String)>,
+    pub unavailable: Vec<Unavailable>,
 }
 
 impl Toolbox {
@@ -111,7 +117,12 @@ impl Toolbox {
 
     fn add_server(&mut self, server: &McpServer, connected: &ConnectedServer) {
         // in an order of its own: a server may list its tools differently each time
-        let mut tools: Vec<_> = connected.tools.iter().collect();
+        // a tool a server keeps for its own pages is none of a model
+        let mut tools: Vec<_> = connected
+            .tools
+            .iter()
+            .filter(|tool| tool.is_for_models())
+            .collect();
         tools.sort_by(|left, right| left.name.cmp(&right.name));
         for tool in tools {
             let Some(permission) = server.tools.permission(&tool.name) else {
@@ -199,14 +210,15 @@ impl Member {
                 .extend(integration.instructions(agent).await?);
         }
         let states = self.crew.servers(&environment.id).connect(&allowed).await?;
-        self.report_failures(&allowed, &states).await?;
         for (server, state) in allowed.iter().zip(&states) {
             match state {
                 Ok(connected) => toolbox.add_server(server, connected),
                 Err(failed) => {
-                    toolbox
-                        .unavailable
-                        .push((server.name.clone(), failed.error.to_string()));
+                    toolbox.unavailable.push(Unavailable {
+                        server: server.name.clone(),
+                        reason: failed.reason(),
+                        failure: Some(failed.failure()),
+                    });
                     if let Some(kept) = kept {
                         toolbox.keep_server(server, kept);
                     }
@@ -214,9 +226,11 @@ impl Member {
             }
         }
         for server in refused {
-            toolbox
-                .unavailable
-                .push((server.name, NOT_ALLOWED.to_owned()));
+            toolbox.unavailable.push(Unavailable {
+                server: server.name,
+                reason: NOT_ALLOWED.to_owned(),
+                failure: None,
+            });
         }
         Ok(toolbox)
     }
@@ -244,25 +258,6 @@ impl Member {
         let environment = environment.ok_or(Halt::Gone)?;
         let (allowed, _) = self.split_servers(&environment).await?;
         Ok((environment, allowed))
-    }
-
-    async fn report_failures(&self, servers: &[McpServer], states: &[ServerState]) -> Flow<()> {
-        for (server, state) in servers.iter().zip(states) {
-            let Err(failed) = state else { continue };
-            if !failed.is_news {
-                continue;
-            }
-            let kind = match failed.error {
-                McpError::Unauthorized(_) => ProblemKind::McpAuthenticationFailed,
-                _ => ProblemKind::McpConnectionFailed,
-            };
-            let message = format!(
-                "The agent goes on without the MCP server '{}': {}",
-                server.name, failed.error
-            );
-            self.report(kind, message, false).await?;
-        }
-        Ok(())
     }
 }
 

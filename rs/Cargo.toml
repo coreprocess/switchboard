@@ -44,7 +44,9 @@ jsonwebtoken = { version = "10.3", features = ["aws_lc_rs"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "query", "form", "http2", "charset", "rustls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# `float_roundtrip`: a number that is read and written again stays the same number. `raw_value`: a configuration of an
+# MCP server is kept as the text its server wrote (`spec/mcp-configuration.md`).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 sha2 = "0.11"
 # Runtime-checked queries only: the compile-time `query!` macros need a live database at build time.
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs-native-roots", "postgres", "derive", "time", "migrate", "macros", "json"] }

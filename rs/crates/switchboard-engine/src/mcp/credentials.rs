@@ -9,7 +9,7 @@ use switchboard_core::{
 use switchboard_db::credentials::{OauthSecret, Secret};
 use time::OffsetDateTime;
 
-use super::{McpError, McpHttp, oauth::RefreshError};
+use super::{Breakdown, Denial, GithubFailure, McpError, McpHttp, oauth::RefreshError};
 use crate::github::GithubError;
 
 /// A token that ends within this time is refreshed first.
@@ -42,9 +42,12 @@ impl McpHttp {
     ) -> Result<String, McpError> {
         let app = self
             .identity_app(server)
-            .map_err(|reason| does_not_work(credential, reason))?;
+            .map_err(|reason| does_not_work(credential, Denial::IdentityNotAllowed, reason))?;
         let token = self.azure.token(&format!("{app}/.default")).await;
-        token.map_err(|error| does_not_work(credential, &error.to_string()))
+        token.map_err(|error| {
+            let denial = Denial::IdentityWithoutToken;
+            does_not_work(credential, denial, &error.to_string())
+        })
     }
 
     /// A token that is valid now. `account` is the one the call names, for a GitHub App.
@@ -79,12 +82,14 @@ impl McpHttp {
         }
         if matches!(credential.auth, CredentialAuth::AzureIdentity { .. }) {
             let reason = "the server refuses Switchboard's identity";
-            return Err(does_not_work(credential, reason));
+            return Err(does_not_work(credential, Denial::IdentityRefused, reason));
         }
         match self.secret(credential).await? {
-            Secret::Token { .. } => {
-                Err(needs_attention(credential, "the server refuses the token"))
-            }
+            Secret::Token { .. } => Err(needs_attention(
+                credential,
+                Denial::TokenRefused,
+                "the server refuses the token",
+            )),
             Secret::Oauth(_) => self.refreshed(credential, refused).await,
         }
     }
@@ -96,7 +101,10 @@ impl McpHttp {
         account: Option<&str>,
         refused: Option<&str>,
     ) -> Result<String, McpError> {
-        let does_not_work = |error: GithubError| does_not_work(credential, &error.to_string());
+        let does_not_work = |error: GithubError| {
+            let denial = Denial::Github(github_failure(&error));
+            does_not_work(credential, denial, &error.to_string())
+        };
         let account = self.github.account_for(app, account).await;
         let account = account.map_err(does_not_work)?;
         let token = self.github.other_token(app, &account, refused).await;
@@ -108,7 +116,7 @@ impl McpHttp {
             .secret(&credential.id)
             .await
             .map_err(failed)?
-            .ok_or_else(|| needs_attention(credential, "nobody has signed in yet"))
+            .ok_or_else(|| not_signed_in(credential))
     }
 
     /// Refreshes the tokens, unless someone else has done so since `old` was read. A task of its own does it: a refresh
@@ -117,7 +125,7 @@ impl McpHttp {
         let (client, credential, old) = (self.clone(), credential.clone(), old.to_owned());
         tokio::spawn(async move { client.refresh_now(&credential, &old).await })
             .await
-            .map_err(|error| McpError::Failed(error.to_string()))?
+            .map_err(|error| McpError::Failed(Breakdown::Internal, error.to_string()))?
     }
 
     async fn refresh_now(&self, credential: &Credential, old: &str) -> Result<String, McpError> {
@@ -127,7 +135,7 @@ impl McpHttp {
             .await
             .map_err(failed)?;
         let Some(Secret::Oauth(current)) = locked.secret.take() else {
-            return Err(needs_attention(credential, "nobody has signed in yet"));
+            return Err(not_signed_in(credential));
         };
         if current.access_token != old && is_fresh(&current) {
             return Ok(current.access_token);
@@ -139,11 +147,13 @@ impl McpHttp {
                 locked.store().await.map_err(failed)?;
                 Ok(token)
             }
-            Err(RefreshError::Refused(reason)) => {
+            Err(RefreshError::Refused(denial, reason)) => {
                 locked.fail(&reason).await.map_err(failed)?;
-                Err(needs_attention(credential, &reason))
+                Err(needs_attention(credential, denial, &reason))
             }
-            Err(RefreshError::Failed(reason)) => Err(McpError::Failed(reason)),
+            Err(RefreshError::Failed(renewal, reason)) => {
+                Err(McpError::Failed(Breakdown::Renewal(renewal), reason))
+            }
         }
     }
 }
@@ -154,20 +164,40 @@ fn is_fresh(oauth: &OauthSecret) -> bool {
     })
 }
 
-fn does_not_work(credential: &Credential, reason: &str) -> McpError {
-    McpError::Unauthorized(format!(
+/// `reason` is for people, and may be what Azure or GitHub wrote; `denial` is what stays of it.
+fn does_not_work(credential: &Credential, denial: Denial, reason: &str) -> McpError {
+    let words = format!(
         "the credential '{}' does not work: {reason}",
         credential.display_name
-    ))
+    );
+    McpError::Unauthorized(denial, words)
 }
 
-fn needs_attention(credential: &Credential, reason: &str) -> McpError {
-    McpError::Unauthorized(format!(
+/// `reason` is for people, and may be what an authorization server wrote; `denial` is what stays of it.
+fn needs_attention(credential: &Credential, denial: Denial, reason: &str) -> McpError {
+    let words = format!(
         "the credential '{}' has to be renewed in the web app by somebody who configures the workspace: {reason}",
         credential.display_name
-    ))
+    );
+    McpError::Unauthorized(denial, words)
 }
 
+fn not_signed_in(credential: &Credential) -> McpError {
+    needs_attention(credential, Denial::NotSignedIn, "nobody has signed in yet")
+}
+
+fn github_failure(error: &GithubError) -> GithubFailure {
+    match error {
+        GithubError::Azure(_) => GithubFailure::KeyVaultWithoutToken,
+        GithubError::Signing(_) => GithubFailure::Signing,
+        GithubError::NotInstalled(_) => GithubFailure::NotInstalled,
+        GithubError::Refused(_) => GithubFailure::Refused,
+        GithubError::Unlisted(_) => GithubFailure::Unlisted,
+        GithubError::NoAccount => GithubFailure::NoAccount,
+    }
+}
+
+/// Switchboard's own database did not do it.
 fn failed(error: switchboard_core::Error) -> McpError {
-    McpError::Failed(error.to_string())
+    McpError::Failed(Breakdown::Internal, error.to_string())
 }

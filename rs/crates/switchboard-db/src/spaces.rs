@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use sqlx::FromRow;
 use switchboard_core::{
     Error, Result,
+    credential::server_key,
     id::{Kind, new_id},
     space::{Member, Person, Rights, Space, SpaceSpec},
 };
@@ -121,9 +122,11 @@ impl Db {
         Ok(row.into())
     }
 
-    /// Changes the workspace, if `based_on` is still its revision. Agents lose a server the workspace allows no longer.
+    /// Changes the workspace, if `based_on` is still its revision. Agents lose a server the workspace allows no longer,
+    /// and so does its configuration.
     pub async fn update_space(&self, id: &str, based_on: i32, spec: &SpaceSpec) -> Result<Space> {
         spec.validate()?;
+        let mut tx = self.begin().await?;
         let row: Option<Row> = sqlx::query_as(
             "update spaces set name = $2, retention_days = $3, mcp_servers = $4, revision = revision + 1,
                  updated_at = now()
@@ -134,14 +137,23 @@ impl Db {
         .bind(spec.retention_days)
         .bind(&spec.mcp_servers)
         .bind(based_on)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_error("a workspace"))?;
-        if let Some(row) = row {
-            return Ok(row.into());
-        }
-        self.space(id).await?.ok_or_else(no_space)?;
-        Err(Error::conflict("the workspace was changed meanwhile"))
+        let Some(row) = row else {
+            self.space(id).await?.ok_or_else(no_space)?;
+            return Err(Error::conflict("the workspace was changed meanwhile"));
+        };
+        // the changed row is locked: nobody stores a configuration for a server that has just been taken away
+        let allowed: Vec<&str> = spec.mcp_servers.iter().map(|url| server_key(url)).collect();
+        sqlx::query("delete from mcp_configurations where space_id = $1 and server <> all($2)")
+            .bind(id)
+            .bind(&allowed)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+        commit(tx).await?;
+        Ok(row.into())
     }
 
     /// Deletes an empty workspace.
