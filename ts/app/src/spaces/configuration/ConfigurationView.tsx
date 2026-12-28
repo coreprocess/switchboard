@@ -29,14 +29,21 @@ const MIN_HEIGHT = 240;
 const useStyles = makeStyles({
     surface: { maxWidth: 'min(1000px, calc(100vw - 48px))', width: '100%' },
     content: { display: 'flex', flexDirection: 'column', gap: '12px' },
+    // the line around the page is the border of an element of its own: a border of the frame would come on top of
+    // its width and make the dialog scroll sideways
+    border: {
+        border: `1px solid ${tokens.colorNeutralStroke2}`,
+        borderRadius: tokens.borderRadiusMedium,
+        overflow: 'hidden',
+        backgroundColor: tokens.colorNeutralBackground1,
+    },
     // never taller than what the dialog shows: a page that centres something in its frame would put it out of sight
     frame: {
+        display: 'block',
         width: '100%',
         minHeight: `${MIN_HEIGHT}px`,
         maxHeight: 'calc(100dvh - 260px)',
-        border: `1px solid ${tokens.colorNeutralStroke2}`,
-        borderRadius: tokens.borderRadiusMedium,
-        backgroundColor: tokens.colorNeutralBackground1,
+        border: 'none',
     },
 });
 
@@ -151,15 +158,17 @@ function PageFrame({ spaceId, choice, html, toolInput, toolResult, revision, onS
         );
     }
     return (
-        <iframe
-            ref={frame}
-            className={styles.frame}
-            style={{ height: `${Math.max(height, MIN_HEIGHT)}px` }}
-            title="Configuration page of the MCP server"
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
-            src={LOADER}
-        />
+        <div className={styles.border}>
+            <iframe
+                ref={frame}
+                className={styles.frame}
+                style={{ height: `${Math.max(height, MIN_HEIGHT)}px` }}
+                title="Configuration page of the MCP server"
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                src={LOADER}
+            />
+        </div>
     );
 }
 
