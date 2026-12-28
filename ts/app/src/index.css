@@ -16,6 +16,17 @@ body,
     }
 }
 
+/* What a person chose against the system (theme.ts): the page behind the app and what the browser draws itself. */
+html[data-appearance="light"] {
+    color-scheme: light;
+    background: #ffffff;
+}
+
+html[data-appearance="dark"] {
+    color-scheme: dark;
+    background: #292929;
+}
+
 @media (prefers-reduced-motion: reduce) {
     * {
         scroll-behavior: auto !important;

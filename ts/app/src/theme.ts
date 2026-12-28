@@ -1,5 +1,6 @@
 import { type BrandVariants, createDarkTheme, createLightTheme, type Theme } from '@fluentui/react-components';
 import { useSyncExternalStore } from 'react';
+import { type Appearance, isDark, readAppearance } from './appearance.ts';
 
 const brand: BrandVariants = {
     10: '#020505',
@@ -28,19 +29,62 @@ const dark: Theme = {
     colorBrandForegroundLink: brand[120],
 };
 
+/** Where the browser keeps what the person chose; nothing is kept as long as the system decides. */
+const STORED = 'switchboard.appearance';
+
 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
+const listeners = new Set<() => void>();
+let appearance = readAppearance(localStorage.getItem(STORED));
+
+/** The page behind the app and what the browser draws itself follow the choice (`index.css`). */
+function show() {
+    if (appearance === 'system') {
+        delete document.documentElement.dataset.appearance;
+    } else {
+        document.documentElement.dataset.appearance = appearance;
+    }
+    for (const onChange of listeners) {
+        onChange();
+    }
+}
 
 function subscribe(onChange: () => void) {
-    prefersDark.addEventListener('change', onChange);
-    return () => prefersDark.removeEventListener('change', onChange);
+    listeners.add(onChange);
+    return () => listeners.delete(onChange);
 }
 
-/** Whether the system is set to dark. */
+prefersDark.addEventListener('change', show);
+// the choice made in another tab of the browser
+window.addEventListener('storage', (event) => {
+    if (event.key === STORED) {
+        appearance = readAppearance(event.newValue);
+        show();
+    }
+});
+show();
+
+/** Light, dark, or as the system is set. */
+export function chooseAppearance(chosen: Appearance) {
+    appearance = chosen;
+    if (chosen === 'system') {
+        localStorage.removeItem(STORED);
+    } else {
+        localStorage.setItem(STORED, chosen);
+    }
+    show();
+}
+
+/** What the person chose. */
+export function useAppearance(): Appearance {
+    return useSyncExternalStore(subscribe, () => appearance);
+}
+
+/** Whether the app is dark. */
 export function useIsDark(): boolean {
-    return useSyncExternalStore(subscribe, () => prefersDark.matches);
+    return useSyncExternalStore(subscribe, () => isDark(appearance, prefersDark.matches));
 }
 
-/** Light or dark, as the system is set. */
-export function useSystemTheme(): Theme {
+/** Light or dark, as the person chose or as the system is set. */
+export function useTheme(): Theme {
     return useIsDark() ? dark : light;
 }
