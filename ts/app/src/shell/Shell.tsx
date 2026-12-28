@@ -33,6 +33,7 @@ import { withSpace } from '../spaces/chosenSpace.ts';
 import { type Right, useSpaces } from '../spaces/SpaceContext.ts';
 import { SpaceProvider } from '../spaces/SpaceProvider.tsx';
 import { Loaded } from '../ui/Loaded.tsx';
+import { AppearanceChoice } from './AppearanceChoice.tsx';
 
 const NARROW = '@media (max-width: 900px)';
 
@@ -85,6 +86,7 @@ const useStyles = makeStyles({
     spaceChoice: { minWidth: 0 },
     spaceName: { fontWeight: tokens.fontWeightSemibold, overflow: 'hidden', textOverflow: 'ellipsis' },
     brandIcon: { color: tokens.colorBrandForeground1, fontSize: '22px' },
+    appearance: { marginLeft: 'auto' },
     links: { listStyleType: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '2px' },
     link: {
         display: 'flex',
@@ -203,6 +205,7 @@ function SidePanel({ onNavigate }: { onNavigate?: () => void }) {
             <div className={styles.brand}>
                 <PlugConnectedRegular className={styles.brandIcon} />
                 <Subtitle2>Switchboard</Subtitle2>
+                <AppearanceChoice className={styles.appearance} />
             </div>
             <SpaceChoice onNavigate={onNavigate} />
             <nav aria-label="Areas">

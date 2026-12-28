@@ -5,7 +5,7 @@ import { createBrowserRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { routes } from './routes.tsx';
 import { SignInGate } from './signin/SignInGate.tsx';
-import { useSystemTheme } from './theme.ts';
+import { useTheme } from './theme.ts';
 import { Notifications } from './ui/notify.tsx';
 
 const ATTEMPTS = 3;
@@ -31,7 +31,7 @@ const router = createBrowserRouter(routes);
 
 export function App() {
     return (
-        <FluentProvider theme={useSystemTheme()}>
+        <FluentProvider theme={useTheme()}>
             <QueryClientProvider client={queryClient}>
                 <Notifications>
                     <SignInGate>
