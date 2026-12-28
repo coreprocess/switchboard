@@ -6,6 +6,7 @@ use switchboard_core::{
     Error, Result, Timestamp,
     credential::{Credential, CredentialAuth, CredentialStatus, is_same_server},
     id::{Kind, new_id},
+    text::clip,
 };
 use time::OffsetDateTime;
 
@@ -76,6 +77,9 @@ pub struct LockedCredential {
     pub secret: Option<Secret>,
 }
 
+/// How long the reason of a credential's status may be, in characters: enough for a sentence and a trace ID. An
+/// authorization server writes most of it, at any length.
+const MAX_STATUS_REASON_CHARS: usize = 500;
 const NO_SECRET: &str = "no secret has been entered yet";
 const NEW_HOST: &str = "a host was added, which the secret was not entered for: enter it again";
 
@@ -368,13 +372,14 @@ impl LockedCredential {
         self.tx.commit().await.map_err(Error::internal)
     }
 
-    /// Marks the credential as one a person has to renew.
+    /// Marks the credential as one a person has to renew. Of the reason, which may be somebody else's text, a
+    /// bounded length is kept.
     pub async fn fail(mut self, reason: &str) -> Result<()> {
         sqlx::query(
             "update credentials set status = 'needs_attention', status_reason = $2, updated_at = now() where id = $1",
         )
         .bind(&self.credential.id)
-        .bind(reason)
+        .bind(clip(reason, MAX_STATUS_REASON_CHARS))
         .execute(&mut *self.tx)
         .await
         .map_err(Error::internal)?;

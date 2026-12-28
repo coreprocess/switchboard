@@ -10,7 +10,7 @@ mod toolbox;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use switchboard_core::{agent::Agent, model::ToolSpec};
+use switchboard_core::{agent::Agent, event::ProblemKind, model::ToolSpec};
 use switchboard_db::run::Worker;
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
 pub(crate) use basis::Basis;
 use facts::Facts;
 pub(crate) use servers::Servers;
+use toolbox::Toolbox;
 pub(crate) use toolbox::{Route, has_artifacts, has_sandbox, reads_files};
 
 /// What precedes an agent's messages in every request, as the last one had it. Models reject their earlier reasoning
@@ -40,6 +41,9 @@ pub(crate) struct Live {
     pub is_changed: bool,
     /// What is different for the agent since its last request, one line each.
     pub changes: Vec<String>,
+    /// What the readers of the agent's log are shown now: the failures of MCP servers that are new for this agent.
+    /// They are noted with the prefix, in one step, so that each is shown once.
+    pub problems: Vec<(ProblemKind, String)>,
 }
 
 impl Member {
@@ -51,6 +55,7 @@ impl Member {
         let toolbox = self.toolbox(&agent, basis, kept.as_ref()).await?;
         let surroundings = self.surroundings(worker, &agent, basis).await?;
         let facts = Facts::new(basis, &surroundings, &toolbox, kept.as_ref());
+        let problems = failures(&toolbox, kept.as_ref());
         let prefix = Prefix {
             system: prompt::write(&agent, basis, &surroundings, &toolbox),
             tools: toolbox.specs,
@@ -65,6 +70,23 @@ impl Member {
             is_changed: kept.as_ref() != Some(&prefix),
             prefix,
             changes,
+            problems,
         })
     }
+}
+
+/// The failures of MCP servers that the readers of this agent's log have not been shown. The agents of a crew share
+/// the connections, and each has a log of its own; a server that stays as it is, is asked again and again, and its
+/// failure is news only once.
+fn failures(toolbox: &Toolbox, kept: Option<&Prefix>) -> Vec<(ProblemKind, String)> {
+    let failed = toolbox.unavailable.iter().filter_map(|missing| {
+        let (kind, cause) = missing.failure.as_ref()?;
+        let is_shown = kept.is_some_and(|kept| kept.facts.has_shown(&missing.server, *cause));
+        let message = format!(
+            "The agent goes on without the MCP server '{}': {}",
+            missing.server, missing.reason
+        );
+        (!is_shown).then_some((*kind, message))
+    });
+    failed.collect()
 }

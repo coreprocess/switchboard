@@ -35,8 +35,12 @@ function subscribe(onChange: () => void) {
     return () => prefersDark.removeEventListener('change', onChange);
 }
 
+/** Whether the system is set to dark. */
+export function useIsDark(): boolean {
+    return useSyncExternalStore(subscribe, () => prefersDark.matches);
+}
+
 /** Light or dark, as the system is set. */
 export function useSystemTheme(): Theme {
-    const isDark = useSyncExternalStore(subscribe, () => prefersDark.matches);
-    return isDark ? dark : light;
+    return useIsDark() ? dark : light;
 }

@@ -14,9 +14,23 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 /// Nobody may have to wait for the end of a server's session.
 pub const SLOW_GOODBYE: Duration = Duration::from_secs(8);
+
+/// What a server does when it is asked for its tools.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    #[default]
+    Lists,
+    /// It opens sessions, but answers this status here.
+    Status(u16),
+    /// It answers with an error of its own, in words it never repeats.
+    Refuses,
+    /// It answers with something that is no list, and never with the same.
+    Unreadable,
+}
 
 #[derive(Default)]
 pub struct Server {
@@ -35,8 +49,15 @@ pub struct Server {
     pub slowness: Duration,
     /// How many sessions were asked for.
     pub asked: usize,
-    /// It opens sessions, but cannot list its tools.
-    pub is_broken: bool,
+    pub listing: Listing,
+    /// How often it was asked for its tools.
+    pub listed: usize,
+    /// How many characters it adds to what it writes about a refusal.
+    pub wordiness: usize,
+    /// Its token endpoint is out of order.
+    pub gives_no_tokens: bool,
+    /// Ends the server: nothing listens at its address any more.
+    pub stop: CancellationToken,
     /// The sessions it was told to end.
     pub ended: Vec<String>,
     /// The calls it never answers, and those it was told to give up.
@@ -65,7 +86,9 @@ pub async fn serve(token: Option<&str>) -> Shared {
         .route("/register", post(register))
         .route("/token", post(token_endpoint))
         .with_state(server.clone());
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    let stop = server.lock().expect("no panic").stop.clone();
+    let serving = axum::serve(listener, router).with_graceful_shutdown(stop.cancelled_owned());
+    tokio::spawn(async move { serving.await });
     server
 }
 
@@ -115,6 +138,9 @@ async fn token_endpoint(
     use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
     let mut server = server.lock().expect("no panic");
+    if server.gives_no_tokens {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let granted = match form["grant_type"].as_str() {
         "authorization_code" => {
             let hash =
@@ -129,11 +155,11 @@ async fn token_endpoint(
         _ => false,
     };
     if !granted {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_grant"})),
-        )
-            .into_response();
+        // as real ones do, it describes every refusal in other words
+        let more = "x".repeat(server.wordiness);
+        let description = format!("The sign-in is over. Trace ID: {}{more}", server.refreshes);
+        let refusal = json!({"error": "invalid_grant", "error_description": description});
+        return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
     }
     let number = server.refreshes;
     server.token = Some(format!("access-{number}"));
@@ -199,8 +225,26 @@ async fn mcp(
             server.cancelled.push(id);
             StatusCode::ACCEPTED.into_response()
         }
-        "tools/list" if server.is_broken => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         "tools/list" => {
+            server.listed += 1;
+            let trace = format!("trace {}", server.listed);
+            match server.listing {
+                Listing::Lists => {}
+                Listing::Status(status) => {
+                    let status = StatusCode::from_u16(status).expect("a status");
+                    return status.into_response();
+                }
+                Listing::Refuses => {
+                    let more = "x".repeat(server.wordiness);
+                    let words = format!("It does not work ({trace}).{more}");
+                    let error = json!({"code": -32603, "message": words});
+                    let refusal = json!({"jsonrpc": "2.0", "id": message["id"], "error": error});
+                    return Json(refusal).into_response();
+                }
+                Listing::Unreadable => {
+                    return Json(answer(json!({"tools": trace}))).into_response();
+                }
+            }
             let schema = json!({"type": "object", "properties": {"text": {"type": "string"}}});
             let (name, cursor) = if message["params"]["cursor"].is_null() {
                 ("echo", json!("2"))

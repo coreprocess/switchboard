@@ -46,6 +46,7 @@ pub mod testing {
 
 /// How long an agent waits for the calls of one answer before it goes on without their results.
 const CALL_GRACE: Duration = Duration::from_secs(60);
+const MCP_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -63,6 +64,8 @@ pub struct EngineConfig {
     pub timezone: String,
     /// How long an agent waits for its tool calls before it goes on without their results.
     pub call_grace: Duration,
+    /// How long an MCP server that failed is left alone before it is asked again.
+    pub mcp_retry: Duration,
 }
 
 impl Default for EngineConfig {
@@ -74,6 +77,7 @@ impl Default for EngineConfig {
             min_loop_minutes: 1,
             timezone: "UTC".to_owned(),
             call_grace: CALL_GRACE,
+            mcp_retry: MCP_RETRY,
         }
     }
 }

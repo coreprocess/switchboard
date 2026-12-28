@@ -45,6 +45,7 @@ utoipa-axum.workspace = true
 [dev-dependencies]
 switchboard-artifacts = { workspace = true, features = ["testing"] }
 switchboard-db = { workspace = true, features = ["testing"] }
+switchboard-engine = { workspace = true, features = ["testing"] }
 async-trait.workspace = true
 aws-lc-rs.workspace = true
 sqlx.workspace = true

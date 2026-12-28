@@ -15,6 +15,7 @@ pub mod events;
 pub mod files;
 mod gone;
 pub mod loops;
+pub mod mcp_configurations;
 pub mod mcp_sign_ins;
 pub mod memories;
 pub mod messages;

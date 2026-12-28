@@ -25,6 +25,14 @@ export const membersQuery = (spaceId: string) =>
         queryFn: async () => (await answer(api.GET('/v1/spaces/{id}/members', { params: path(spaceId) }))).data,
     });
 
+/** What is stored for the MCP servers of a workspace that bring a configuration page. */
+export const mcpConfigurationsQuery = (spaceId: string) =>
+    queryOptions({
+        queryKey: ['space', spaceId, 'mcp_configurations'],
+        queryFn: async () =>
+            (await answer(api.GET('/v1/spaces/{id}/mcp_configurations', { params: path(spaceId) }))).data,
+    });
+
 export const peopleQuery = queryOptions({
     queryKey: ['people'],
     queryFn: async () => (await answer(api.GET('/v1/people'))).data,

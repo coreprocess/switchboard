@@ -21,6 +21,7 @@ import { Page } from '../ui/Page.tsx';
 import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { AdminsOnly } from './AdminsOnly.tsx';
+import { ServerConfigurations } from './configuration/ServerConfigurations.tsx';
 import { isLastRight, RIGHTS, rightsOf, withRight } from './rights.ts';
 import { daysProblem, SPACE_NAMES, spaceProblem, toForm, toSpec } from './spaceForm.ts';
 
@@ -183,6 +184,7 @@ function SpaceEditor({ space }: { space: SpaceView }) {
                     </Section>
                 )}
             </DefinitionEditor>
+            <ServerConfigurations space={space} />
             <Members space={space} />
         </Page>
     );

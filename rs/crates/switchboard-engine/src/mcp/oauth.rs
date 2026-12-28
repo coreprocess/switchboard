@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use url::Url;
 use utoipa::ToSchema;
 
-use super::{McpHttp, describe};
+use super::{Denial, McpHttp, OauthError, Renewal, TokenRefusal, describe, transport};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a person may take for a sign-in.
@@ -70,7 +70,7 @@ struct Tokens {
 }
 
 #[derive(Deserialize, Default)]
-struct OauthError {
+struct ErrorAnswer {
     #[serde(default)]
     error: String,
     #[serde(default)]
@@ -87,11 +87,12 @@ pub struct SignInResult {
     pub error_description: Option<String>,
 }
 
+/// Why no tokens came, with the words for people, which may hold what the authorization server wrote.
 pub(super) enum RefreshError {
     /// The sign-in is over; a person has to repeat it.
-    Refused(String),
+    Refused(Denial, String),
     /// Worth another try later.
-    Failed(String),
+    Failed(Renewal, String),
 }
 
 impl McpHttp {
@@ -192,7 +193,7 @@ impl McpHttp {
             .request_tokens(&flow.token_endpoint, &form)
             .await
             .map_err(
-                |(RefreshError::Refused(reason) | RefreshError::Failed(reason))| {
+                |(RefreshError::Refused(_, reason) | RefreshError::Failed(_, reason))| {
                     Error::invalid(format!("the sign-in could not be completed: {reason}"))
                 },
             )?;
@@ -217,7 +218,8 @@ impl McpHttp {
         current: &OauthSecret,
     ) -> std::result::Result<OauthSecret, RefreshError> {
         let Some(refresh_token) = &current.refresh_token else {
-            return Err(RefreshError::Refused("the sign-in has expired".to_owned()));
+            let expired = "the sign-in has expired".to_owned();
+            return Err(RefreshError::Refused(Denial::SignInExpired, expired));
         };
         let mut form = vec![
             ("grant_type", "refresh_token"),
@@ -255,25 +257,35 @@ impl McpHttp {
             .timeout(TIMEOUT)
             .send()
             .await
-            .map_err(|error| RefreshError::Failed(describe(&error)))?;
+            .map_err(|error| {
+                let transport = transport(&error);
+                RefreshError::Failed(Renewal::Transport(transport), transport.words().to_owned())
+            })?;
         let status = response.status();
         if status.is_success() {
-            return response
-                .json()
-                .await
-                .map_err(|_| RefreshError::Failed("the answer holds no tokens".to_owned()));
+            return response.json().await.map_err(|_| {
+                let empty = "the answer holds no tokens".to_owned();
+                RefreshError::Failed(Renewal::NoTokens, empty)
+            });
         }
-        let OauthError {
+        let ErrorAnswer {
             error,
             error_description,
         } = response.json().await.unwrap_or_default();
         let reason = format!("status {}: {error} {error_description}", status.as_u16());
         let reason = reason.trim_end().to_owned();
-        let final_errors = ["invalid_grant", "invalid_client", "unauthorized_client"];
-        if status == StatusCode::UNAUTHORIZED || final_errors.contains(&error.as_str()) {
-            return Err(RefreshError::Refused(reason));
+        // what stays of it from one try to the next: the status and a code the standards know
+        let refusal = TokenRefusal {
+            status: status.as_u16(),
+            error: OauthError::of(&error),
+        };
+        if status == StatusCode::UNAUTHORIZED || refusal.error.is_final() {
+            return Err(RefreshError::Refused(
+                Denial::RenewalRefused(refusal),
+                reason,
+            ));
         }
-        Err(RefreshError::Failed(reason))
+        Err(RefreshError::Failed(Renewal::Refused(refusal), reason))
     }
 
     /// Which authorization server protects the MCP server: it says so when asked without a token, or at a
@@ -382,7 +394,7 @@ impl McpHttp {
             .map_err(|error| Error::invalid(describe(&error)))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let OauthError {
+            let ErrorAnswer {
                 error,
                 error_description,
             } = response.json().await.unwrap_or_default();

@@ -4901,6 +4901,375 @@
         }
       }
     },
+    "/v1/spaces/{id}/mcp_configurations": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "What is stored for the MCP servers of a workspace, without asking any server and without the configurations\nthemselves.",
+        "operationId": "list_mcp_configurations",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List_McpConfiguration"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Removes the configuration of a server. A server that does not require one then offers everything it has.",
+        "operationId": "remove_mcp_configuration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "description": "The server's address.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}/mcp_configurations/call": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Calls a tool of the server for its configuration page. When it is the tool that checks a configuration and the\nserver accepts it, the configuration is stored before the answer is given; when it cannot be stored, the request\nfails and says why.",
+        "operationId": "call_for_mcp_configuration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageCall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCallResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}/mcp_configurations/page": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Fetches a server's configuration page, with what can be configured and what is stored.",
+        "operationId": "open_mcp_configuration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spaces/{id}/mcp_configurations/probe": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Asks a server whether it brings a configuration page and whether it requires a configuration.",
+        "operationId": "probe_mcp_configuration",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationOffer"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "The request was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The body of every answer that is not a success.",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/spaces/{id}/members": {
       "get": {
         "tags": [
@@ -5626,6 +5995,57 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ConfigurationOffer": {
+        "type": "object",
+        "description": "What a server says about its configuration.",
+        "required": [
+          "has_page",
+          "is_required"
+        ],
+        "properties": {
+          "has_page": {
+            "type": "boolean",
+            "description": "The server brings a configuration page."
+          },
+          "is_required": {
+            "type": "boolean",
+            "description": "The server offers nothing without a configuration."
+          }
+        }
+      },
+      "ConfigurationPage": {
+        "type": "object",
+        "description": "What the web app needs to show a server's configuration page.",
+        "required": [
+          "html",
+          "arguments",
+          "result",
+          "is_required"
+        ],
+        "properties": {
+          "html": {
+            "type": "string",
+            "description": "The page: one HTML document of the server. It is not trusted and belongs into a frame that can reach nothing."
+          },
+          "arguments": {
+            "description": "What the server's tool was called with: the stored configuration, or none. It is the text the server wrote\nwhen it checked the configuration."
+          },
+          "result": {
+            "description": "What the tool answered: what can be configured. It is passed on as the server wrote it."
+          },
+          "is_required": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The revision of the stored configuration, which a change is based on; absent when there is none."
           }
         }
       },
@@ -7467,6 +7887,50 @@
           }
         }
       },
+      "List_McpConfiguration": {
+        "type": "object",
+        "description": "A list without pages.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "What is stored for a server, without the configuration itself.",
+              "required": [
+                "server",
+                "summary",
+                "revision",
+                "saved_by",
+                "saved_at"
+              ],
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "description": "The server's address, without a slash at its end."
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "What the server says about the configuration in one line."
+                },
+                "revision": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "What a change is based on. A configuration that is stored again never gets a revision it had before."
+                },
+                "saved_by": {
+                  "$ref": "#/components/schemas/Person"
+                },
+                "saved_at": {
+                  "$ref": "#/components/schemas/Timestamp"
+                }
+              }
+            }
+          }
+        }
+      },
       "List_Member": {
         "type": "object",
         "description": "A list without pages.",
@@ -7878,6 +8342,38 @@
             ]
           },
           "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "McpConfiguration": {
+        "type": "object",
+        "description": "What is stored for a server, without the configuration itself.",
+        "required": [
+          "server",
+          "summary",
+          "revision",
+          "saved_by",
+          "saved_at"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "The server's address, without a slash at its end."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What the server says about the configuration in one line."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What a change is based on. A configuration that is stored again never gets a revision it had before."
+          },
+          "saved_by": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "saved_at": {
             "$ref": "#/components/schemas/Timestamp"
           }
         }
@@ -8460,6 +8956,62 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "PageCall": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ServerChoice"
+          },
+          {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The tool the page calls. Only the tools the server lists for its configuration page can be called."
+              },
+              "arguments": {
+                "type": "object",
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "based_on": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The revision of the configuration the page was opened with, absent when there was none. When the tool checks\na configuration and another one is stored by now, nothing is saved."
+              }
+            }
+          }
+        ]
+      },
+      "PageCallResult": {
+        "type": "object",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "description": "What the tool answered, for the page. It is passed on as the server wrote it."
+          },
+          "saved": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/McpConfiguration",
+                "description": "What was stored: present when the tool checked a configuration and accepted it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -9088,6 +9640,26 @@
           "event_id": {
             "type": "string",
             "description": "The event that shows the message."
+          }
+        }
+      },
+      "ServerChoice": {
+        "type": "object",
+        "description": "A server and how it is reached.",
+        "required": [
+          "server"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "The server's address; the workspace has to allow it."
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An environment of the workspace that names the server: the connection takes its credential for the server.\nA workspace has no credential of its own; without an environment Switchboard connects without one."
           }
         }
       },

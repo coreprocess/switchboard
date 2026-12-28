@@ -13,10 +13,22 @@ const ENDED = { error: 'invalid_grant', error_description: 'The refresh token ha
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const signedIn = (page: Page) => page.getByRole('heading', { level: 1, name: 'Agents' });
 
-/** Lets everyone in who comes to the sign-in page; counts them by how they were asked. */
+/**
+ * Lets everyone in who comes to the sign-in page; counts them by how they were asked. Signing in happens in the
+ * whole window and with requests of the app, never in a frame: the policy the server sends with the app allows no
+ * frame of Microsoft's, so `frames` and `refused` have to stay empty.
+ */
 async function playEntra(page: Page) {
     const visits: URLSearchParams[] = [];
     const state = { areTokensRefused: false };
+    const frames: string[] = [];
+    page.on('frameattached', (frame) => frames.push(frame.url() || 'a frame'));
+    const refused: string[] = [];
+    page.on('console', (message) => {
+        if (/content[- ]security[- ]policy/i.test(message.text())) {
+            refused.push(message.text());
+        }
+    });
 
     const authorize = (route: Route, query: URLSearchParams) => {
         visits.push(query);
@@ -74,11 +86,11 @@ async function playEntra(page: Page) {
             },
         });
     });
-    return { visits, state };
+    return { visits, state, frames, refused };
 }
 
 test('a tab that stayed open overnight signs in again when it is reloaded', async ({ page }) => {
-    const { visits } = await playEntra(page);
+    const { visits, frames, refused } = await playEntra(page);
     await page.goto('/agents');
     await expect(signedIn(page)).toBeVisible();
     await page.reload();
@@ -90,10 +102,11 @@ test('a tab that stayed open overnight signs in again when it is reloaded', asyn
     await expect.poll(() => visits.length).toBe(2);
     await expect(signedIn(page)).toBeVisible();
     expect(visits).toHaveLength(2);
+    expect({ frames, refused }).toEqual({ frames: [], refused: [] });
 });
 
 test('an account that the server refuses can be exchanged for another one', async ({ page }) => {
-    const { visits } = await playEntra(page);
+    const { visits, frames, refused } = await playEntra(page);
     const refusal = { error: { type: 'permission_error', message: 'You have no role in Switchboard.' } };
     await page.route('**/v1/me', (route) => route.fulfill({ status: 403, json: refusal }));
     await page.goto('/agents');
@@ -104,6 +117,7 @@ test('an account that the server refuses can be exchanged for another one', asyn
     await page.getByRole('button', { name: 'Use another account' }).click();
     await expect(signedIn(page)).toBeVisible();
     expect(visits.at(-1)?.get('prompt')).toBe('select_account');
+    expect({ frames, refused }).toEqual({ frames: [], refused: [] });
 });
 
 test('the sign-in to an MCP server is finished by who comes back without being signed in', async ({ page }) => {

@@ -89,7 +89,7 @@ fn works(request: &ModelRequest) -> Answer {
 }
 
 /// What a crashed pod or one without a connection leaves behind.
-async fn end_leases(stage: &Stage) {
+pub async fn end_leases(stage: &Stage) {
     sqlx::query("update crews set lease_until = now() - interval '1 second'")
         .execute(stage.db.pool())
         .await

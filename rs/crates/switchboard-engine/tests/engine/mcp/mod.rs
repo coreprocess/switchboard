@@ -1,5 +1,7 @@
 //! MCP servers: tools, sign-in and failures, against a small server in the test.
 
+mod configuration;
+mod failures;
 mod server;
 
 use std::{
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use switchboard_core::{
     agent::{Agent, AgentStatus},
     credential::{CredentialAuth, CredentialStatus},
-    event::EventBody,
+    event::{EventBody, ProblemKind},
     model::ModelRequest,
     service::AgentService,
 };
@@ -19,7 +21,7 @@ use switchboard_db::credentials::{OauthSecret, Secret};
 use switchboard_engine::mcp::oauth::SignInResult;
 
 use crate::common::{Stage, calls, latest, latest_raw, obedient, pause, person, says};
-use server::{SLOW_GOODBYE, Shared, serve};
+use server::{Listing, SLOW_GOODBYE, Shared, serve};
 
 fn address(server: &Shared) -> String {
     server.lock().expect("no panic").address.clone()
@@ -52,6 +54,33 @@ async fn until(is_so: impl Fn() -> bool) {
         pause().await;
     }
     panic!("it never happened");
+}
+
+/// The problems the readers of an agent's log were shown.
+async fn problems(stage: &Stage, agent: &Agent) -> Vec<(ProblemKind, String)> {
+    let log = stage.log(agent).await.into_iter();
+    log.filter_map(|body| match body {
+        EventBody::Problem { kind, message, .. } => Some((kind, message)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// What the model read about the server `demo` being there or not, in the order it was told.
+fn told_of_demo(stage: &Stage) -> Vec<String> {
+    let requests = stage.models.requests();
+    let mut told: Vec<String> = requests
+        .iter()
+        .flat_map(|request| {
+            latest_raw(request)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|line| line.contains("The MCP server \"demo\" is"))
+        .collect();
+    told.dedup();
+    told
 }
 
 fn tool_names(request: &ModelRequest) -> Vec<&str> {
@@ -436,7 +465,7 @@ async fn sessions_end_when_nobody_uses_them() {
     until(|| ended().len() == 2).await;
     assert_eq!(server.lock().expect("no panic").sessions, 2);
 
-    server.lock().expect("no panic").is_broken = true;
+    server.lock().expect("no panic").listing = Listing::Status(500);
     stage.say(&agent, "Again").await;
     until(|| ended().len() == 3).await;
 }

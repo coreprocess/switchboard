@@ -4,14 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use switchboard_core::{environment::Networking, memory::MemoryAccess, text::quoted};
+use switchboard_core::{
+    environment::Networking,
+    memory::MemoryAccess,
+    text::{clip, quoted},
+};
 
 use super::{
     Basis, Prefix,
     prompt::Surroundings,
+    servers::MAX_REASON_CHARS,
     toolbox::{Route, Toolbox},
 };
-use crate::workspace::{MEMORY_ROOT, skill_dir};
+use crate::{
+    mcp::Cause,
+    workspace::{MEMORY_ROOT, skill_dir},
+};
 
 /// Only so many names of tools are listed in one line.
 const LISTED_TOOLS: usize = 30;
@@ -42,6 +50,11 @@ pub(super) struct Facts {
     servers: BTreeSet<String>,
     /// Those of them without a connection, and why.
     unavailable: BTreeMap<String, String>,
+    /// Those of them that failed, and the cause the readers of the agent's log were shown last, as the word of
+    /// `Cause`: no text of a failure is kept here. A failure is shown when it is not here: a new one, one with
+    /// another cause, and one after the server was available again. Prefixes stored before this was kept have none.
+    #[serde(default)]
+    shown: BTreeMap<String, String>,
 }
 
 impl Facts {
@@ -106,13 +119,29 @@ impl Facts {
             unavailable: toolbox
                 .unavailable
                 .iter()
-                .map(|(server, reason)| {
-                    // the wording of a failure changes from try to try; the first one stays
-                    let first = known.and_then(|known| known.unavailable.get(server));
-                    (server.clone(), first.unwrap_or(reason).clone())
+                .map(|missing| {
+                    // the wording of a failure changes from try to try; the first one stays, at the length that
+                    // holds now, whenever it was kept
+                    let first = known.and_then(|known| known.unavailable.get(&missing.server));
+                    let reason = clip(first.unwrap_or(&missing.reason), MAX_REASON_CHARS);
+                    (missing.server.clone(), reason)
+                })
+                .collect(),
+            shown: toolbox
+                .unavailable
+                .iter()
+                .filter_map(|missing| {
+                    let (_, cause) = missing.failure.as_ref()?;
+                    Some((missing.server.clone(), cause.to_string()))
                 })
                 .collect(),
         }
+    }
+
+    /// Whether the readers of the agent's log were shown this failure of the server, and none since.
+    pub fn has_shown(&self, server: &str, cause: Cause) -> bool {
+        let shown = self.shown.get(server);
+        shown.is_some_and(|shown| *shown == cause.to_string())
     }
 
     /// What is different, as the agent is told. A new agent knows everything from its instructions, except which
@@ -322,6 +351,7 @@ mod tests {
     use switchboard_core::tool::Permission;
 
     use super::*;
+    use crate::mcp::Breakdown;
 
     #[test]
     fn a_change_is_told_once() {
@@ -351,6 +381,17 @@ mod tests {
                     say which.";
         assert!(changes.iter().any(|change| change == told), "{changes:#?}");
         assert!(now.since(Some(&now)).is_empty());
+        // what the readers of the log were shown is another matter: the latest cause of each failure
+        let down = Cause::Failed(Breakdown::Status(503));
+        assert!(!now.has_shown("logs", down));
+        let shown = Facts {
+            shown: BTreeMap::from([("logs".into(), "status-503".into())]),
+            ..now.clone()
+        };
+        assert!(shown.has_shown("logs", down));
+        assert!(!shown.has_shown("logs", Cause::Refused));
+        assert!(!shown.has_shown("logs", Cause::Failed(Breakdown::Status(500))));
+        assert!(!shown.has_shown("other", down));
         // a new agent only hears of the missing server
         assert_eq!(now.since(None).len(), 1);
         let later = |servers: &[&str]| {

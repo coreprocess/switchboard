@@ -12,6 +12,7 @@ pub mod environment;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod mcp_configuration;
 pub mod memory;
 pub mod message;
 pub mod model;
