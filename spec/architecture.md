@@ -280,7 +280,11 @@ the `issuer` is the authorization server that was asked. A server's address has 
 taken off it.
 
 A crew has one connection per environment and server, opened anew when somebody changes the credential. A server that is
-slow to connect holds up no call of another. A server that fails is asked again after a minute. The agent is told once
+slow to connect holds up no call of another. A server that cannot be connected to counts as failed and is asked again
+after a minute. A connection that was opened is kept: when its server fails afterwards, each call is answered with the
+reason, but the server does not count as failed until the connection is opened anew, by another pod that takes the
+crew over or after a change of the credential or the configuration. Only a call the server refuses for its
+configuration makes it count as failed at once. Of a server that counts as failed the agent is told once
 that it is missing, and its log shows the failure once: what was shown is kept with the agent (in `prefix`), so neither
 asking again nor another pod repeats it. It is shown again only for another cause, or after the server was available in
 between. The reason that is told, kept and shown is cut after 500 characters, and so is the reason a credential keeps
