@@ -1,6 +1,6 @@
 {
-    "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
-    "manifestVersion": "1.19",
+    "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+    "manifestVersion": "1.25",
     "version": "{{VERSION}}",
     "id": "{{APP_ID}}",
     "developer": {
@@ -22,6 +22,7 @@
         "outline": "outline.png"
     },
     "accentColor": "#2563EB",
+    "supportsChannelFeatures": "tier1",
     "bots": [
         {
             "botId": "{{BOT_ID}}",
