@@ -549,12 +549,21 @@ async fn the_service_hears_of_crews_that_are_gone() {
     let other = other.with_artifacts(Some(shelf.clone()));
     stage.start();
     tokio::spawn(other.run(Vec::new(), stage.shutdown.clone()));
+    // Counted, not asked for with `gone_crews`: that locks what it reads, a pod passes over what is locked, and a pod
+    // looks only once in the time this waits.
+    let mut left = waiting.len();
     for _ in 0..200 {
-        if stage.db.gone_crews(10).await.expect("read").is_empty() {
+        let count: i64 = sqlx::query_scalar("select count(*) from gone_crews")
+            .fetch_one(stage.db.pool())
+            .await
+            .expect("counted");
+        left = usize::try_from(count).expect("a count");
+        if left == 0 {
             break;
         }
         pause().await;
     }
+    assert_eq!(left, 0, "every note is checked off");
     let told = shelf.forgotten();
     assert!(waiting.iter().all(|id| told.contains(id)), "{told:?}");
     assert!(!told.contains(&kept.crew_id));
