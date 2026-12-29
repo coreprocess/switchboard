@@ -25,9 +25,17 @@ impl ProviderError {
             .filter(|error| !error.is_null())
             .unwrap_or(json);
         let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_owned);
+        // some gateways give the HTTP status as the code, as a number
+        let number = |key: &str| {
+            error
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|code| code.to_string())
+        };
         let message = text("message").or_else(|| error.as_str().map(str::to_owned));
+        let code = text("code").or_else(|| number("code"));
         Self {
-            kinds: [text("type"), text("code")].into_iter().flatten().collect(),
+            kinds: [text("type"), code].into_iter().flatten().collect(),
             message: message
                 .unwrap_or_default()
                 .chars()
@@ -81,13 +89,14 @@ impl ProviderError {
     }
 
     /// The provider's names for the error, which also go to the log: only what looks like a name is one, since a
-    /// gateway may fill these fields with anything.
+    /// gateway may fill these fields with anything. An event in a stream that carries the error itself has the type
+    /// `error`, which names nothing.
     fn code(&self) -> String {
         let names: Vec<&str> = self
             .kinds
             .iter()
             .map(String::as_str)
-            .filter(|kind| is_name(kind))
+            .filter(|kind| *kind != "error" && is_name(kind))
             .collect();
         names.join("/")
     }
@@ -199,6 +208,8 @@ mod tests {
             json!({"error": {"type": "requests", "code": "rate_limit_exceeded", "message": ""}});
         assert_eq!(refused(both), limit("requests/rate_limit_exceeded", ""));
         assert_eq!(refused(Value::Null), limit("", ""));
+        let number = json!({"error": {"code": 429, "message": "Too many requests."}});
+        assert_eq!(refused(number), limit("429", "Too many requests."));
         // the status decides, whatever the body calls it
         let busy = json!({"error": {"type": "overloaded_error", "message": "Busy."}});
         assert_eq!(refused(busy), limit("overloaded_error", "Busy."));
@@ -219,6 +230,15 @@ mod tests {
         let error = |body: Value| ProviderError::from_json(&body).into_model_error();
         assert_eq!(
             error(json!({"type": null, "code": "rate_limit_exceeded", "message": "slower"})),
+            ModelError::RateLimited {
+                retry_after: None,
+                code: "rate_limit_exceeded".into(),
+                message: "slower".into(),
+            }
+        );
+        // the event is the error: its type names the event, not the limit
+        assert_eq!(
+            error(json!({"type": "error", "code": "rate_limit_exceeded", "message": "slower"})),
             ModelError::RateLimited {
                 retry_after: None,
                 code: "rate_limit_exceeded".into(),

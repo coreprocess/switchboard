@@ -141,7 +141,7 @@ impl Member {
         stop: &CancellationToken,
         with_preview: bool,
     ) -> Flow<Reply> {
-        let mut retries = Retries::new(self.engine().config.model_patience, Instant::now());
+        let mut retries = Retries::new(self.engine().config.model_patience);
         loop {
             // other agents of the crew spend from the same budget
             if let Some(block) = self.engine().check_budget(&worker.crew_id).await? {
@@ -176,7 +176,7 @@ impl Member {
                 }
                 error => error,
             };
-            let next = retries.after(&error, written > 0, Instant::now());
+            let next = retries.after(&error, written > 0, Instant::now(), random_byte());
             if next.is_told {
                 let retrying = next.wait.is_some();
                 self.report(retry::kind(&error), next.reason.clone(), retrying)
@@ -300,6 +300,16 @@ pub(crate) struct Request<'a> {
     pub worker: &'a Worker,
     pub basis: &'a Basis,
     pub prefix: &'a Prefix,
+}
+
+/// A byte by chance, which spreads the tries of agents that failed together.
+fn random_byte() -> u8 {
+    let mut byte = [0_u8];
+    // without it they ask again together, which is no reason to fail
+    if let Err(error) = getrandom::fill(&mut byte) {
+        tracing::debug!(%error, "the operating system gave no random number");
+    }
+    byte[0]
 }
 
 fn has_reasoning(messages: &[Message]) -> bool {

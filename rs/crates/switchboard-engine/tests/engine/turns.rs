@@ -202,6 +202,8 @@ async fn a_request_waits_at_a_rate_limit_and_says_so_once() {
 
 #[tokio::test]
 async fn the_patience_with_a_busy_provider_ends_and_blocks_the_agent() {
+    // The patience begins with the first refusal and is shorter than the first pause of two seconds: the second
+    // refusal ends it, however slow the machine is.
     let impatient = EngineConfig {
         model_patience: Duration::from_secs(1),
         ..EngineConfig::default()

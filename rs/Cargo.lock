@@ -2758,6 +2758,7 @@ dependencies = [
  "base64 0.22.1",
  "diffy",
  "futures",
+ "getrandom 0.4.4",
  "html2text",
  "regex",
  "reqwest",
