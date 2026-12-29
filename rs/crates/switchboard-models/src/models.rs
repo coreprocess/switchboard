@@ -258,7 +258,11 @@ mod tests {
     async fn a_rate_limit_says_how_long_to_wait() {
         let models = models(Behaviour::LimitsRates).await;
         let (response, _) = ask(&models, "sol", &CancellationToken::new()).await;
-        let retry_after = Some(Duration::from_secs(7));
-        assert_eq!(response, Err(ModelError::RateLimited { retry_after }));
+        let limit = ModelError::RateLimited {
+            retry_after: Some(Duration::from_secs(7)),
+            code: "rate_limit_exceeded".into(),
+            message: "slower".into(),
+        };
+        assert_eq!(response, Err(limit));
     }
 }

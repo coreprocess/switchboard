@@ -8,7 +8,6 @@ use std::{
 use switchboard_core::{
     agent::{Block as Blocked, BlockKind},
     content::{Block, Message},
-    event::ProblemKind,
     model::{ModelError, ModelInfo, ModelRequest, ModelResponse, TextSink},
     usage::Usage,
 };
@@ -24,15 +23,12 @@ use crate::{
     live::{Basis, Prefix},
     media::{forget_media, has_media},
     record::{book, cut_offs, estimate},
+    retry::{self, Retries},
 };
 
 /// The most an answer may have. Azure counts this against the rate limit before the answer is written, so the models'
 /// own maximum would use up the limit with few requests.
 const MAX_OUTPUT_TOKENS: i64 = 32_000;
-
-const ATTEMPTS: u32 = 8;
-const FIRST_PAUSE: Duration = Duration::from_secs(2);
-const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 const TOO_LONG: &str = "The message is too long for the model, even without the conversation before it. Send it in \
                         smaller parts.";
@@ -145,8 +141,7 @@ impl Member {
         stop: &CancellationToken,
         with_preview: bool,
     ) -> Flow<Reply> {
-        let mut pause = FIRST_PAUSE;
-        let mut attempt = 1;
+        let mut retries = Retries::new(self.engine().config.model_patience);
         loop {
             // other agents of the crew spend from the same budget
             if let Some(block) = self.engine().check_budget(&worker.crew_id).await? {
@@ -181,24 +176,15 @@ impl Member {
                 }
                 error => error,
             };
-            let retrying = error.is_transient() && attempt < ATTEMPTS;
-            let kind = match error {
-                ModelError::Overloaded => ProblemKind::ModelOverloaded,
-                ModelError::RateLimited { .. } => ProblemKind::ModelRateLimited,
-                _ => ProblemKind::ModelRequestFailed,
-            };
-            self.report(kind, error.to_string(), retrying).await?;
-            if !retrying {
-                return Ok(Reply::Failed(error.to_string()));
+            let next = retries.after(&error, written > 0, Instant::now(), random_byte());
+            if next.is_told {
+                let retrying = next.wait.is_some();
+                self.report(retry::kind(&error), next.reason.clone(), retrying)
+                    .await?;
             }
-            let wait = match error {
-                ModelError::RateLimited {
-                    retry_after: Some(wait),
-                } => wait.clamp(FIRST_PAUSE, 2 * LONGEST_PAUSE),
-                _ => pause,
+            let Some(wait) = next.wait else {
+                return Ok(Reply::Failed(next.reason));
             };
-            attempt += 1;
-            pause = (pause * 2).min(LONGEST_PAUSE);
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = stop.cancelled() => return Ok(Reply::Stopped),
@@ -314,6 +300,16 @@ pub(crate) struct Request<'a> {
     pub worker: &'a Worker,
     pub basis: &'a Basis,
     pub prefix: &'a Prefix,
+}
+
+/// A byte by chance, which spreads the tries of agents that failed together.
+fn random_byte() -> u8 {
+    let mut byte = [0_u8];
+    // without it they ask again together, which is no reason to fail
+    if let Err(error) = getrandom::fill(&mut byte) {
+        tracing::debug!(%error, "the operating system gave no random number");
+    }
+    byte[0]
 }
 
 fn has_reasoning(messages: &[Message]) -> bool {

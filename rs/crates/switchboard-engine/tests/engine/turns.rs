@@ -7,13 +7,15 @@ use std::{
 
 use serde_json::json;
 use switchboard_core::{
-    agent::{AgentStatus, BlockKind},
+    agent::{Agent, AgentStatus, BlockKind},
     content::Block,
     event::EventBody,
     message::NewMessage,
     model::{ModelError, ModelRequest, ModelResponse, ModelStop},
     service::AgentService,
 };
+
+use switchboard_engine::EngineConfig;
 
 use crate::common::{Stage, breaks_after, calls, from_person, hangs, latest, latest_raw, says};
 
@@ -158,6 +160,69 @@ async fn failures_are_retried_and_final_ones_block_the_agent() {
     let now = stage.rests(&broken).await;
     assert_eq!((now.status, now.blocked), (AgentStatus::Sleeping, None));
     assert_eq!(stage.texts(&broken).await, ["Better"]);
+}
+
+fn limited() -> ModelError {
+    ModelError::RateLimited {
+        retry_after: None,
+        code: "429".into(),
+        message: "Too many tokens per minute.".into(),
+    }
+}
+
+/// The problems in an agent's log: what its readers were told, and whether another try followed.
+async fn problems(stage: &Stage, agent: &Agent) -> Vec<(String, bool)> {
+    let problem = |body| match body {
+        EventBody::Problem {
+            message, retrying, ..
+        } => Some((message, retrying)),
+        _ => None,
+    };
+    let log = stage.log(agent).await;
+    log.into_iter().filter_map(problem).collect()
+}
+
+#[tokio::test]
+async fn a_request_waits_at_a_rate_limit_and_says_so_once() {
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
+    let stage = Stage::new(|request| match latest(request).as_str() {
+        "Limited" if TRIES.fetch_add(1, Ordering::SeqCst) < 2 => Err(limited()),
+        text => says(text),
+    })
+    .await;
+    stage.start();
+    let agent = stage.lead("Limited").await;
+    assert_eq!(stage.rests(&agent).await.status, AgentStatus::Sleeping);
+    assert_eq!(stage.texts(&agent).await, ["Limited"]);
+    assert_eq!(stage.models.requests().len(), 3);
+    let told =
+        "the model's rate limit is reached: Too many tokens per minute. (429); next try in 2 s";
+    assert_eq!(problems(&stage, &agent).await, [(told.to_owned(), true)]);
+}
+
+#[tokio::test]
+async fn the_patience_with_a_busy_provider_ends_and_blocks_the_agent() {
+    // The patience begins with the first refusal and is shorter than the first pause of two seconds: the second
+    // refusal ends it, however slow the machine is.
+    let impatient = EngineConfig {
+        model_patience: Duration::from_secs(1),
+        ..EngineConfig::default()
+    };
+    let stage = Stage::with_config(impatient, |_| Err(limited())).await;
+    stage.start();
+    let agent = stage.lead("Hello").await;
+    assert_eq!(stage.is_blocked(&agent).await, BlockKind::ModelFailed);
+    let limit = "the model's rate limit is reached: Too many tokens per minute. (429)";
+    let block = stage.agent(&agent.id).await.blocked.expect("a block");
+    let gave_up = format!("{limit}; refused 2 times in ");
+    assert!(block.reason.starts_with(&gave_up), "{}", block.reason);
+    assert_eq!(
+        problems(&stage, &agent).await,
+        [
+            (format!("{limit}; next try in 2 s"), true),
+            (block.reason, false)
+        ]
+    );
 }
 
 #[tokio::test]

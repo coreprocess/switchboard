@@ -342,5 +342,14 @@ mod tests {
             json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
         ]);
         assert_eq!(read(&stream).0, Err(ModelError::Overloaded));
+        let stream = events(&[
+            json!({"type": "error", "error": {"type": "rate_limit_error", "message": "Slower."}}),
+        ]);
+        let limit = ModelError::RateLimited {
+            retry_after: None,
+            code: "rate_limit_error".into(),
+            message: "Slower.".into(),
+        };
+        assert_eq!(read(&stream).0, Err(limit));
     }
 }

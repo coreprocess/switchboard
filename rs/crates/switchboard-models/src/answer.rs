@@ -3,7 +3,10 @@
 use serde_json::Value;
 use switchboard_core::model::{ModelError, ModelResponse, TextSink};
 
-use crate::{failure::ProviderError, http::EventStream};
+use crate::{
+    failure::ProviderError,
+    http::{self, EventStream},
+};
 
 /// A request in a provider's form, and how that provider answers it.
 pub trait Protocol {
@@ -33,7 +36,10 @@ pub async fn read<A: Answer>(
     while let Some(data) = stream.next().await? {
         let event: Value = serde_json::from_str(&data)
             .map_err(|error| ModelError::Failed(format!("an unreadable event: {error}")))?;
-        if answer.take(&event, sink)? {
+        let is_complete = answer.take(&event, sink).inspect_err(|error| {
+            http::log(stream.request_id(), error, "a model broke off an answer");
+        })?;
+        if is_complete {
             return Ok(answer.finish());
         }
     }

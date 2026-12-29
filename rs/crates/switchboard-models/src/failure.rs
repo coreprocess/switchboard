@@ -7,6 +7,7 @@ use serde_json::Value;
 use switchboard_core::model::ModelError;
 
 const MAX_MESSAGE_CHARS: usize = 1000;
+const MAX_NAME_CHARS: usize = 64;
 
 /// An error as a provider describes it: in the body of a refused request, or in the middle of a stream.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -24,9 +25,17 @@ impl ProviderError {
             .filter(|error| !error.is_null())
             .unwrap_or(json);
         let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_owned);
+        // some gateways give the HTTP status as the code, as a number
+        let number = |key: &str| {
+            error
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|code| code.to_string())
+        };
         let message = text("message").or_else(|| error.as_str().map(str::to_owned));
+        let code = text("code").or_else(|| number("code"));
         Self {
-            kinds: [text("type"), text("code")].into_iter().flatten().collect(),
+            kinds: [text("type"), code].into_iter().flatten().collect(),
             message: message
                 .unwrap_or_default()
                 .chars()
@@ -48,7 +57,7 @@ impl ProviderError {
             "rate_limit_exceeded",
             "too_many_requests",
         ]) {
-            ModelError::RateLimited { retry_after: None }
+            self.into_rate_limit(None)
         } else if self.is(&["authentication_error", "permission_error"]) {
             ModelError::Unauthorized(self.describe())
         } else if self.is(&["invalid_request_error", "invalid_prompt", "content_filter"]) {
@@ -69,19 +78,46 @@ impl ProviderError {
             self.message
         }
     }
+
+    /// Keeps what the provider says: it has several limits, and only its words tell which one was reached.
+    fn into_rate_limit(self, retry_after: Option<Duration>) -> ModelError {
+        ModelError::RateLimited {
+            retry_after,
+            code: self.code(),
+            message: self.message,
+        }
+    }
+
+    /// The provider's names for the error, which also go to the log: only what looks like a name is one, since a
+    /// gateway may fill these fields with anything. An event in a stream that carries the error itself has the type
+    /// `error`, which names nothing.
+    fn code(&self) -> String {
+        let names: Vec<&str> = self
+            .kinds
+            .iter()
+            .map(String::as_str)
+            .filter(|kind| *kind != "error" && is_name(kind))
+            .collect();
+        names.join("/")
+    }
+}
+
+fn is_name(text: &str) -> bool {
+    let is_of_a_name = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte);
+    !text.is_empty() && text.len() <= MAX_NAME_CHARS && text.bytes().all(is_of_a_name)
 }
 
 /// The failure of a request answered with an error status.
 pub fn from_status(status: StatusCode, headers: &HeaderMap, error: ProviderError) -> ModelError {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return error.into_rate_limit(retry_after(headers));
+    }
     let overloaded = error.is_overload();
     let described = match error.describe() {
         message if message.is_empty() => format!("HTTP status {status}"),
         message => message,
     };
     match status.as_u16() {
-        429 => ModelError::RateLimited {
-            retry_after: retry_after(headers),
-        },
         503 | 529 => ModelError::Overloaded,
         401 | 403 => ModelError::Unauthorized(described),
         // The request has more bytes than the API takes. Only a shorter conversation helps, as with too many tokens.
@@ -151,11 +187,63 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_keeps_what_the_provider_says() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", HeaderValue::from_static("33"));
+        let refused = |body: Value| {
+            let status = StatusCode::TOO_MANY_REQUESTS;
+            from_status(status, &headers, ProviderError::from_json(&body))
+        };
+        let limit = |code: &str, message: &str| ModelError::RateLimited {
+            retry_after: Some(Duration::from_secs(33)),
+            code: code.into(),
+            message: message.into(),
+        };
+        let openai = json!({"error": {"code": "429", "message": "Too many tokens per minute."}});
+        assert_eq!(refused(openai), limit("429", "Too many tokens per minute."));
+        let anthropic =
+            json!({"type": "error", "error": {"type": "rate_limit_error", "message": "Slower."}});
+        assert_eq!(refused(anthropic), limit("rate_limit_error", "Slower."));
+        let both =
+            json!({"error": {"type": "requests", "code": "rate_limit_exceeded", "message": ""}});
+        assert_eq!(refused(both), limit("requests/rate_limit_exceeded", ""));
+        assert_eq!(refused(Value::Null), limit("", ""));
+        let number = json!({"error": {"code": 429, "message": "Too many requests."}});
+        assert_eq!(refused(number), limit("429", "Too many requests."));
+        // the status decides, whatever the body calls it
+        let busy = json!({"error": {"type": "overloaded_error", "message": "Busy."}});
+        assert_eq!(refused(busy), limit("overloaded_error", "Busy."));
+    }
+
+    #[test]
+    fn only_names_count_as_a_code() {
+        let code = |kind: &str| ProviderError::from_json(&json!({"type": kind})).code();
+        assert_eq!(code("rate_limit_error"), "rate_limit_error");
+        assert_eq!(code("Rate-Limit.2"), "Rate-Limit.2");
+        assert_eq!(code("what the user wrote"), "");
+        assert_eq!(code("line\nbreak"), "");
+        assert_eq!(code(&"x".repeat(MAX_NAME_CHARS + 1)), "");
+    }
+
+    #[test]
     fn errors_in_a_stream() {
         let error = |body: Value| ProviderError::from_json(&body).into_model_error();
         assert_eq!(
             error(json!({"type": null, "code": "rate_limit_exceeded", "message": "slower"})),
-            ModelError::RateLimited { retry_after: None }
+            ModelError::RateLimited {
+                retry_after: None,
+                code: "rate_limit_exceeded".into(),
+                message: "slower".into(),
+            }
+        );
+        // the event is the error: its type names the event, not the limit
+        assert_eq!(
+            error(json!({"type": "error", "code": "rate_limit_exceeded", "message": "slower"})),
+            ModelError::RateLimited {
+                retry_after: None,
+                code: "rate_limit_exceeded".into(),
+                message: "slower".into(),
+            }
         );
         assert_eq!(
             error(json!({"error": {"type": "overloaded_error", "message": "busy"}})),

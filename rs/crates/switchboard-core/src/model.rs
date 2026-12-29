@@ -160,9 +160,15 @@ pub struct ModelResponse {
 pub enum ModelError {
     #[error("the model is overloaded")]
     Overloaded,
-    #[error("the model's rate limit is reached")]
+    /// The provider takes no more requests for the moment. Which of its limits that is, only its own words tell.
+    #[error("the model's rate limit is reached{}", in_the_providers_words(.code, .message))]
     RateLimited {
+        /// How long the provider asks to wait.
         retry_after: Option<std::time::Duration>,
+        /// The provider's name for the error; empty when it gave none.
+        code: String,
+        /// The provider's sentence about it; empty when it gave none.
+        message: String,
     },
     #[error("the conversation is longer than the model's context window")]
     ContextTooLong,
@@ -187,6 +193,20 @@ impl ModelError {
             self,
             Self::Overloaded | Self::RateLimited { .. } | Self::Failed(_)
         )
+    }
+
+    /// Whether the provider is busy: it works, but takes no more for now. That ends by itself, at a time nobody knows.
+    pub const fn is_busy(&self) -> bool {
+        matches!(self, Self::Overloaded | Self::RateLimited { .. })
+    }
+}
+
+fn in_the_providers_words(code: &str, message: &str) -> String {
+    match (message.is_empty(), code.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => format!(" ({code})"),
+        (false, true) => format!(": {message}"),
+        (false, false) => format!(": {message} ({code})"),
     }
 }
 
@@ -235,5 +255,27 @@ mod tests {
             list_cost_usd: Usd::default(),
         };
         assert_eq!(price.cost(&usage).micros(), 14_000_002);
+    }
+
+    #[test]
+    fn a_rate_limit_in_the_providers_words() {
+        let limit = |code: &str, message: &str| {
+            let error = ModelError::RateLimited {
+                retry_after: None,
+                code: code.into(),
+                message: message.into(),
+            };
+            error.to_string()
+        };
+        assert_eq!(limit("", ""), "the model's rate limit is reached");
+        assert_eq!(limit("429", ""), "the model's rate limit is reached (429)");
+        assert_eq!(
+            limit("", "Too many tokens per minute."),
+            "the model's rate limit is reached: Too many tokens per minute."
+        );
+        assert_eq!(
+            limit("rate_limit_exceeded", "Too many tokens per minute."),
+            "the model's rate limit is reached: Too many tokens per minute. (rate_limit_exceeded)"
+        );
     }
 }
