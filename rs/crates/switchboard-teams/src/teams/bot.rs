@@ -460,6 +460,14 @@ impl TeamsBot {
             return Ok(());
         };
         let root_id = origin.root_id.clone().unwrap_or_else(|| message_id.clone());
+        let shape = activity.attachment_shape();
+        tracing::info!(
+            activity_id = message_id,
+            attachments = shape.count,
+            kinds = %shape.kinds,
+            file_marks = shape.file_marks,
+            "message with its attachments as Teams sent them"
+        );
         let channel = self.sb.channel_of(&address, name).await?;
         let delivered = self
             .sb
