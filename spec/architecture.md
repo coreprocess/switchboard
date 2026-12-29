@@ -245,6 +245,14 @@ a token per sandbox; Switchboard replaces the placeholder in the request's heade
 and returns the changed headers. A placeholder sent to any other host stays a placeholder. The Docker provider has no
 egress proxy: it passes real values, does not limit the network, and is refused outside development.
 
+A new sandbox waits for its hook. Azure calls a sandbox running before its network carries anything: for some seconds
+after the start, up to half a minute, what it sends through the virtual network gets no answer. A request to a plain
+host waits that long and passes; a request to a credential's host would be refused, because the proxy gives the hook
+up after ten seconds. So before anybody works in a new sandbox with credentials, Switchboard lets it ask one of their
+hosts for its headers (`HEAD /`, without a credential or placeholder) until the proxy lets a request through, for 40
+seconds at most; a sandbox whose hook was not seen to answer is used all the same. Nothing is asked when the
+credentials' hosts are patterns only, and nothing when a suspended sandbox resumes.
+
 A `github_app` credential has no secret at all. Azure Key Vault signs the app's assertion with a key that never leaves
 it, GitHub exchanges the assertion for a token of one hour, and each pod keeps such tokens in memory until shortly
 before they end. A token works for one account (organisation or user) only, so the hook takes the account from the

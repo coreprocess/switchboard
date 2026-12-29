@@ -113,6 +113,8 @@ Create a sandbox group (`Microsoft.App/sandboxGroups`) **without a managed ident
 
 The sandboxes' egress proxies call `POST /hooks/egress` to put credentials into requests, so they must reach `EGRESS_HOOK_URL` over HTTPS. With `SANDBOX_VNET_CONNECTION` they reach it through your virtual network.
 
+A new sandbox's network needs some seconds before it carries anything, and the proxy refuses requests to a credential's host while it cannot reach the hook. So Switchboard uses a new sandbox with credentials only once its proxy has reached the hook: from inside the sandbox it asks one of the credentials' hosts for its headers (`HEAD /`, without a credential) until a request gets through, for 40 seconds at most.
+
 ### 4. Sign-in
 
 Create an app registration for the web app and the API:
