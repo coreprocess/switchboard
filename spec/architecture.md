@@ -107,6 +107,14 @@ failed again and again or whose answers were cut off six times in a row, need a 
 failure does not count as one. A turn: read what is new → ask the model → record and carry out its tool calls → repeat
 until the model has nothing more to do. What to do next follows from the tables alone.
 
+A request to a model that fails for a reason that may pass is sent again. When the connection or the provider failed,
+eight times in all. While the provider limits the rate or is overloaded, for up to 30 minutes instead: such a limit ends
+by itself, at a time no number of tries tells, and an agent that gave up would wait for a message nobody knows to send.
+The pause doubles from two seconds to a minute; it is at least what the provider asks for, at most two minutes. The
+agent's log tells a wait at a limit at the first refusal, then every five minutes and at its end, in the provider's
+words, which name the limit; a failure of another kind it tells each time. A stop, a budget that is used up and a pod
+that shuts down end the wait at once. Nothing about the tries is stored: a pod that takes the crew over asks anew.
+
 **Everything is asynchronous.** Models want an answer to every tool call before they go on. A call that takes longer than
 about a minute, or during which a message arrives, is answered with "still running", and the agent goes on; the result
 reaches it later like a message, and wakes it if it sleeps. Subagents work the same way, and so do calls a person has to

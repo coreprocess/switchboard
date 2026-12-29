@@ -331,7 +331,11 @@ mod tests {
         };
         assert_eq!(
             failed("rate_limit_exceeded"),
-            Err(ModelError::RateLimited { retry_after: None })
+            Err(ModelError::RateLimited {
+                retry_after: None,
+                code: "rate_limit_exceeded".into(),
+                message: "no".into(),
+            })
         );
         assert_eq!(
             failed("context_length_exceeded"),

@@ -21,6 +21,7 @@ mod model_call;
 mod passing;
 mod platform;
 mod record;
+mod retry;
 mod runner;
 mod service;
 mod tools;
@@ -47,6 +48,8 @@ pub mod testing {
 /// How long an agent waits for the calls of one answer before it goes on without their results.
 const CALL_GRACE: Duration = Duration::from_secs(60);
 const MCP_RETRY: Duration = Duration::from_secs(60);
+/// How long a request is sent again to a model whose provider limits its rate or is overloaded.
+const MODEL_PATIENCE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -66,6 +69,9 @@ pub struct EngineConfig {
     pub call_grace: Duration,
     /// How long an MCP server that failed is left alone before it is asked again.
     pub mcp_retry: Duration,
+    /// How long a request is sent again to a model whose provider limits its rate or is overloaded, before the agent
+    /// is blocked.
+    pub model_patience: Duration,
 }
 
 impl Default for EngineConfig {
@@ -78,6 +84,7 @@ impl Default for EngineConfig {
             timezone: "UTC".to_owned(),
             call_grace: CALL_GRACE,
             mcp_retry: MCP_RETRY,
+            model_patience: MODEL_PATIENCE,
         }
     }
 }

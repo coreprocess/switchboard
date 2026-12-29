@@ -50,12 +50,13 @@ pub async fn send(
     let request_id = request_id(&response).to_owned();
     if !response.status().is_success() {
         let error = refusal(response, endpoint.max_silence, protocol).await?;
-        tracing::warn!(request_id, kind = kind(&error), "a model refused a request");
+        log(&request_id, &error, "a model refused a request");
         return Err(error);
     }
     tracing::debug!(request_id, "a model accepted a request");
     Ok(EventStream {
         response,
+        request_id,
         parser: Parser::default(),
         events: VecDeque::new(),
         max_silence: endpoint.max_silence,
@@ -88,7 +89,22 @@ fn request_id(response: &Response) -> &str {
         .unwrap_or_default()
 }
 
-/// The error without its message, which may quote the conversation.
+/// Notes a failure without its message, which may quote the conversation. Of a rate limit it notes what tells the
+/// provider's limits apart: its name for the error and the wait it asks for.
+pub fn log(request_id: &str, error: &ModelError, what: &'static str) {
+    let kind = kind(error);
+    let ModelError::RateLimited {
+        retry_after, code, ..
+    } = error
+    else {
+        tracing::warn!(request_id, kind, "{what}");
+        return;
+    };
+    let retry_after_ms =
+        retry_after.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
+    tracing::warn!(request_id, kind, code, retry_after_ms, "{what}");
+}
+
 const fn kind(error: &ModelError) -> &'static str {
     match error {
         ModelError::Overloaded => "overloaded",
@@ -104,12 +120,18 @@ const fn kind(error: &ModelError) -> &'static str {
 
 pub struct EventStream {
     response: Response,
+    request_id: String,
     parser: Parser,
     events: VecDeque<String>,
     max_silence: Duration,
 }
 
 impl EventStream {
+    /// The provider's ID of the request this answers.
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     /// The data of the next event, or nothing at the end of the stream.
     pub async fn next(&mut self) -> Result<Option<String>, ModelError> {
         while self.events.is_empty() {
