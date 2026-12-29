@@ -47,7 +47,9 @@ impl Db {
         Ok(())
     }
 
-    /// Those nobody was told about yet, the first ones first; without a crew that is just starting.
+    /// Those nobody was told about yet, the first ones first; without a crew that is just starting. That is why it
+    /// passes over rows that are locked, and it locks what it reads for as long as it reads: of two that ask at the
+    /// same moment each gets only what the other did not, so this is for the pod that tells, not for looking.
     pub async fn gone_crews(&self, limit: i64) -> Result<Vec<String>> {
         sqlx::query_scalar(
             "select id from gone_crews g
