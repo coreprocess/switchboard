@@ -2,6 +2,7 @@
 
 mod client;
 mod config;
+mod hook_wait;
 mod policy;
 
 use std::{
@@ -22,6 +23,7 @@ use switchboard_core::{
 use crate::command::{bounded, check_time};
 use client::{Body, Call, CallError, Client};
 pub use config::{AcaConfig, DEFAULT_HOOK_HEADERS, DiskImage, HookRouting, Vnet};
+use hook_wait::{ANSWERED, NO_CURL, hooked_host, wait_command};
 use policy::{egress_policy, open_policy};
 
 const OWNER_LABEL: &str = "owner";
@@ -36,6 +38,10 @@ const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
 const EXEC_MARGIN: Duration = Duration::from_secs(8);
 const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
 const RESUME_PAUSE: Duration = Duration::from_millis(300);
+/// How long a new sandbox waits for its egress hook. Its network was seen to need up to half a minute.
+const HOOK_WAIT: Duration = Duration::from_secs(40);
+/// What the wait may take beyond that: its last request and the pause after it.
+const HOOK_WAIT_MARGIN: Duration = Duration::from_secs(8);
 
 pub struct AcaSandboxes {
     client: Client,
@@ -149,6 +155,39 @@ impl AcaSandboxes {
         }
     }
 
+    /// Waits until the proxy of a new sandbox reaches the hook; see [`hook_wait`]. A sandbox whose hook is not seen
+    /// to answer is used all the same: its requests to the hosts of credentials are refused until the hook answers.
+    async fn await_hook(&self, id: &str, spec: &SandboxSpec) {
+        let Some(host) = hooked_host(&spec.network, spec.hook.as_ref()) else {
+            return;
+        };
+        let started = Instant::now();
+        let command = wait_command(host, HOOK_WAIT);
+        let outcome = self.exec(id, &command, HOOK_WAIT + HOOK_WAIT_MARGIN).await;
+        let millis = started.elapsed().as_millis();
+        match outcome {
+            Ok(output) if output.exit_code == ANSWERED => {
+                tracing::info!(sandbox = id, millis, "the egress hook answers");
+            }
+            Ok(output) if output.exit_code == NO_CURL => {
+                tracing::debug!(
+                    sandbox = id,
+                    "without curl nothing waits for the egress hook"
+                );
+            }
+            Ok(_) => {
+                tracing::warn!(
+                    sandbox = id,
+                    millis,
+                    "the egress hook did not answer in time"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(sandbox = id, %error, "the wait for the egress hook failed");
+            }
+        }
+    }
+
     /// Sends a call that needs a running sandbox. The service may suspend an idle sandbox at any moment; it refuses
     /// the call then without doing anything, so that it can be sent again.
     async fn send_running(&self, id: &str, call: &Call<'_>) -> Result<Vec<u8>, CallError> {
@@ -185,6 +224,7 @@ impl SandboxProvider for AcaSandboxes {
             })
             .await?;
         self.ensure_running(&sandbox.id).await?;
+        self.await_hook(&sandbox.id, spec).await;
         Ok(sandbox.id)
     }
 

@@ -28,18 +28,19 @@ pub(super) fn egress_policy(
     hook_headers: &[String],
 ) -> Result<Option<Value>, SandboxError> {
     let hook = hook.filter(|hook| !hook.hosts.is_empty());
-    let hooked = hook.map_or(&[][..], |hook| &hook.hosts);
     let limits = match network {
         NetworkPolicy::Unrestricted => None,
         NetworkPolicy::Limited { hosts } => Some(hosts),
     };
-    if let Some(bad) = hooked
-        .iter()
+    if let Some(bad) = hook
+        .into_iter()
+        .flat_map(|hook| &hook.hosts)
         .chain(limits.into_iter().flatten())
         .find(|host| !is_host_pattern(host))
     {
         return Err(SandboxError::Failed(format!("'{bad}' is not a host name")));
     }
+    let hooked = hooked_hosts(network, hook);
 
     let hook_rule = |host: &str| {
         hook.map(|hook| {
@@ -69,7 +70,6 @@ pub(super) fn egress_policy(
             "Partial",
         ),
         Some(allowed) => {
-            let hooked = common_hosts(hooked, allowed);
             let rules = bare_domains(allowed)
                 .map(|host| json!({ "action": { "type": "Deny" }, "match": { "host": host } }))
                 .chain(hooked.iter().filter_map(|host| hook_rule(host)))
@@ -96,6 +96,18 @@ pub(super) fn egress_policy(
         "trafficInspection": inspection,
         "rules": rules,
     })))
+}
+
+/// The hosts whose requests pass the hook: those of the credentials, as far as the sandbox may reach them.
+pub(super) fn hooked_hosts<'a>(
+    network: &'a NetworkPolicy,
+    hook: Option<&'a EgressHook>,
+) -> Vec<&'a str> {
+    let hooked = hook.map_or(&[][..], |hook| &hook.hosts);
+    match network {
+        NetworkPolicy::Unrestricted => hooked.iter().map(String::as_str).collect(),
+        NetworkPolicy::Limited { hosts } => common_hosts(hooked, hosts),
+    }
 }
 
 /// What both lists cover: a credential for a host does not open the host to a limited sandbox.
