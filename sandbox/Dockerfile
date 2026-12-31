@@ -3,7 +3,7 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 -t registry.example.com/switchboard-sandbox --push sandbox
 #
 # Commands run as root in /workspace: the sandbox itself is the boundary, not a user inside it.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -30,9 +30,9 @@ RUN apt-get update \
   && sed -i 's|http://|https://|' /etc/apt/sources.list.d/ubuntu.sources
 
 # Same version as NODE_VERSION in toolchain.env
-ARG NODE_VERSION=24.14.1
-ARG NODE_SHA256_amd64=84d38715d449447117d05c3e71acd78daa49d5b1bfa8aacf610303920c3322be
-ARG NODE_SHA256_arm64=71e427e28b78846f201d4d5ecc30cb13d1508ca099ef3871889a1256c7d6f67e
+ARG NODE_VERSION=26.15.1
+ARG NODE_SHA256_amd64=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
+ARG NODE_SHA256_arm64=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420
 # Ubuntu's own gh is too old for GitHub's present API
 ARG GH_VERSION=2.108.0
 ARG GH_SHA256_amd64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
