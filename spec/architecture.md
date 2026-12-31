@@ -233,8 +233,28 @@ An environment's network and credentials reach a sandbox with the next request o
 Until then, processes that a resting agent left running keep the network they have, at most until the sandbox is
 suspended; a deleted credential is worth nothing at once. Other packages or another environment need a new sandbox,
 which is made as soon as nobody works in the old one; one that never got ready is replaced at once. Its files are lost,
-and the agents are told: a sandbox is a work surface, not a store. What tools leave behind, such as the outputs of
-commands and results too long for the conversation, stays until the sandbox goes.
+and the agents are told: a sandbox is a work surface, not a store. Results too long for the conversation stay until the
+sandbox goes. The files of a command (its output among them) are removed a day after it ended, by the next command
+that starts in the sandbox, unless something the command started still runs.
+
+**A full disk.** Every report of the shell's scripts names the size of the disk and what is free of it, space and
+inodes; from 80 % in use, as long as no more than 4 GiB or 250 000 inodes are free, the result of `bash` says so. A
+command needs files in the sandbox (the command itself, its output, the state of the shell). With less than 1 MiB or
+fewer than 16 inodes free, the script that would start it starts nothing and says `full`, and when the command file
+cannot be written, Switchboard asks the sandbox whether its disk is full. In both cases the command runs directly
+instead: one call with the command in it and the output in its answer, for at most 30 seconds, ended inside the sandbox
+with everything it started, and never repeated, since nothing in the sandbox says whether it ran. It has neither the
+working directory nor the variables of earlier commands. The same happens when the sandbox could not be made ready for
+a call of `bash` and its disk is full, so that an agent can always make room; the result says what was not prepared.
+Other tools are not started then.
+
+A command that fills the disk while it runs cannot leave its exit code: it is reported without one, with the reason,
+and the working directory and variables of the shell stay as the last command left them that could write them.
+
+Switchboard does not replace a sandbox whose disk is full or which fails otherwise: only the agent knows what in it is
+still needed. `bash` with `replace_sandbox` does it for the agent: the sandbox is given up at the provider and in the
+database before anything is asked of it, the agents that share it are told as after any replacement, and the call goes
+on in a new one.
 
 **Network.** An environment is `unrestricted` or `limited` to hosts; everything else is denied by the sandbox's egress
 proxy.

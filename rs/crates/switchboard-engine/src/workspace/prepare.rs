@@ -23,6 +23,7 @@ const SHORT_WAIT: Duration = Duration::from_secs(1);
 
 const REPLACED: &str =
     "The sandbox was replaced, since the environment changed; the files of the old one are gone.";
+const ASKED_FOR: &str = "The sandbox was replaced, since an agent that works in it asked for a new one; the files of the old one are gone.";
 
 impl Workspace {
     /// Makes the sandbox as the setups of its users say now. Says whether an older one with its files was given up.
@@ -196,6 +197,28 @@ impl Workspace {
             .db
             .set_sandbox_ready(&self.owner_id, &self.engine.owner)
             .await?;
+        Ok(())
+    }
+
+    /// Gives the sandbox up because an agent that works in it asked for a new one: in whatever state it is, and
+    /// whoever else works in it. The next call creates the new one.
+    pub(super) async fn replace(&self) -> Result<(), WorkspaceError> {
+        let mut sandbox = self.sandbox.lock().await;
+        let old = match sandbox.take() {
+            Some(known) => Some((known.id, known.ready)),
+            // this pod has not looked at it yet, and one that is given up is not woken first
+            None => {
+                let stored = self.engine.db.sandbox(&self.owner_id).await?;
+                stored.and_then(|state| Some((state.provider_id?, state.ready)))
+            }
+        };
+        let Some((id, was_ready)) = old else {
+            return Ok(());
+        };
+        self.give_up(&id).await?;
+        if was_ready {
+            self.report_replaced(ASKED_FOR).await?;
+        }
         Ok(())
     }
 

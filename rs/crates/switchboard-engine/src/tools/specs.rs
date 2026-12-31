@@ -11,7 +11,7 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
         "bash" => (
             "Runs a command with bash and returns its output and exit code. The working directory and exported \
              variables carry over to the next call; processes started in the background go on running. Output in the \
-             middle of very long results is left out and can be read from the file that is named instead.",
+             middle of very long results is left out and can be read, for a day, from the file that is named instead.",
             json!({
                 "command": {"type": "string"},
                 "timeout_ms": {
@@ -21,6 +21,13 @@ pub(crate) fn spec(name: &str) -> ToolSpec {
                 "restart": {
                     "type": "boolean",
                     "description": "Starts a fresh shell and stops everything the old one runs; without a command.",
+                },
+                "replace_sandbox": {
+                    "type": "boolean",
+                    "description": "Gives up the sandbox, for you and for the agents that share it, with every file \
+                                    outside /mnt/memory and everything that runs in it, and goes on in a new, empty \
+                                    one; with or without a command. For a sandbox that cannot be used any more, such \
+                                    as one whose disk is full and cannot be freed.",
                 },
             }),
             json!([]),
