@@ -133,8 +133,8 @@ nothing else. What an agent writes in its own turn never appears in Teams; only 
 | `teams_update_card` | `card_id`, `card` | Replaces a card in place and opens it for clicks again |
 | `teams_notify_admins` | `channel_id`, `thread_id`, `text` | Posts a message that mentions the admins of the channel's tenant: in a new thread, which registers the agent, or with `thread_id` in that thread, where it counts like a reply |
 
-`channel_id` can be left out when the crew has one channel. Results say what happened, for example that the agent is
-registered now, or that only a part of a long text was posted.
+`channel_id` can be left out when the crew has one channel, and with `thread_id`. Results say what happened, for
+example that the agent is registered now, or that only a part of a long text was posted.
 
 **Text** is Markdown, at most 100,000 characters. A long text becomes several messages. Mentions (at most 20) go to the
 end of the last one.

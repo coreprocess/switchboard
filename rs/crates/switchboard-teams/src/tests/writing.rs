@@ -462,6 +462,86 @@ async fn the_first_of_two_pods_calls_the_admins_in_a_thread() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_for_the_admins_that_cannot_be_made_takes_no_thread() {
+    let bench = Bench::new(1).await;
+    let otto = bench.assigned_lead().await;
+    let thread = bench.write(None, "The import fails").await;
+    let notice = |text: String| {
+        let input = json!({ "thread_id": thread.to_string(), "text": text });
+        bench.refused(&otto, "teams_notify_admins", input)
+    };
+    let nothing_happened = async || {
+        assert_eq!(bench.registered(&thread).await, None);
+        assert!(bench.world.own_posts(|_| true).is_empty());
+    };
+    for text in [String::new(), " \n".to_owned(), "a".repeat(2_001)] {
+        let why = notice(text).await;
+        assert!(why.contains("text: 1 to 2000 characters"), "{why}");
+        nothing_happened().await;
+    }
+
+    // the team is of a tenant that has no admin
+    let mut team = team();
+    team.tenant_id = "00000000-0000-0000-0000-000000000000".to_owned();
+    bench.store().remember_team(&team).await.expect("saved");
+    let why = notice("It needs a permission.".to_owned()).await;
+    assert!(why.contains("no admins are configured"), "{why}");
+    nothing_happened().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_for_the_admins_keeps_a_thread_only_when_it_may_have_arrived() {
+    let bench = Bench::new(1).await;
+    let otto = bench.assigned_lead().await;
+    let thread = bench.write(None, "The import fails").await;
+    let outage = |error: PlatformError| Outage {
+        root_id: None,
+        beginning: "",
+        error,
+    };
+    let notice = || {
+        let input = json!({ "thread_id": thread.to_string(), "text": "It needs a permission." });
+        bench.refused(&otto, "teams_notify_admins", input)
+    };
+
+    // what Teams rejects was not posted
+    let rejected = PlatformError::Rejected("Teams: HTTP 400: bad mention".to_owned());
+    bench.world.set_outage(Some(outage(rejected)));
+    let why = notice().await;
+    assert!(
+        why.contains("bad mention") && !why.contains("registered"),
+        "{why}"
+    );
+    assert_eq!(bench.registered(&thread).await, None);
+
+    // nobody can tell whether Teams took it
+    let failed = PlatformError::failed("Teams: HTTP 502");
+    bench.world.set_outage(Some(outage(failed)));
+    let why = notice().await;
+    assert!(
+        why.contains("Teams: HTTP 502") && why.contains("You are registered for this thread now"),
+        "{why}"
+    );
+    assert_eq!(bench.registered(&thread).await, Some(otto.id.clone()));
+    assert!(bench.world.own_posts(|_| true).is_empty());
+    assert!(bench.is_waiting(&thread).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_for_the_admins_reaches_no_thread_of_another_crew() {
+    let bench = Bench::new(1).await;
+    let otto = bench.assigned_lead().await;
+    let thread = bench.write(None, "The import fails").await;
+    let stranger = bench.lead("Mallory").await;
+    let input = json!({ "thread_id": thread.to_string(), "text": "It needs a permission." });
+    let why = bench.refused(&stranger, "teams_notify_admins", input).await;
+    assert!(why.contains("no channel"), "{why}");
+    assert!(bench.world.own_posts(|_| true).is_empty());
+    assert_eq!(bench.registered(&thread).await, None);
+    drop(otto);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reaction_is_no_answer_and_registers_nobody() {
     let bench = Bench::new(1).await;
     let otto = bench.assigned_lead().await;
