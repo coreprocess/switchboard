@@ -17,9 +17,10 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LONGEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const OUTPUT_LIMIT: usize = 30_000;
 
-/// What the agent can do about a disk that is full or filling up.
-const WAYS_OUT: &str = "Delete what is not needed (`du -xh -d 2 / 2>/dev/null | sort -h | tail -n 30` shows where the \
-                        space is), or call `bash` with `replace_sandbox` to go on in a new, empty sandbox.";
+const WHERE_THE_SPACE_IS: &str =
+    "`du -xh -d 2 / 2>/dev/null | sort -h | tail -n 30` shows where the space is";
+const WHERE_THE_FILES_ARE: &str =
+    "`du --inodes -x -d 2 / 2>/dev/null | sort -n | tail -n 30` shows where the files are";
 
 #[derive(Deserialize)]
 pub(super) struct BashInput {
@@ -136,8 +137,9 @@ fn disk_note(result: &ShellOutput, unprepared: Option<&str>) -> Option<String> {
     };
     Some(format!(
         "[switchboard:sandbox] The disk of your sandbox {state}: {}. On a full disk no file can be written, and \
-         commands run only in a limited way. {WAYS_OUT}",
-        in_use(disk)
+         commands run only in a limited way. {}",
+        in_use(disk),
+        ways_out(Some(disk))
     ))
 }
 
@@ -156,7 +158,24 @@ fn full_disk_note(disk: Option<&Disk>, unprepared: Option<&str>) -> String {
         ),
         None => format!("this command ran in a limited way: {limits}. No file can be written."),
     };
-    format!("[switchboard:sandbox] The disk of your sandbox is full{numbers}, so {what} {WAYS_OUT}")
+    format!(
+        "[switchboard:sandbox] The disk of your sandbox is full{numbers}, so {what} {}",
+        ways_out(disk)
+    )
+}
+
+/// What the agent can do about a disk that is full or filling up. It is shown where to look for what runs out: for
+/// files when more of the inodes than of the space is in use, since many small files fill a disk that has room left.
+/// Of a disk that could not be asked it is shown both.
+fn ways_out(disk: Option<&Disk>) -> String {
+    let look = match disk {
+        Some(disk) if disk.inodes_used() > disk.space_used() => WHERE_THE_FILES_ARE.to_owned(),
+        Some(_) => WHERE_THE_SPACE_IS.to_owned(),
+        None => format!("{WHERE_THE_SPACE_IS}, {WHERE_THE_FILES_ARE}"),
+    };
+    format!(
+        "Delete what is not needed ({look}), or call `bash` with `replace_sandbox` to go on in a new, empty sandbox."
+    )
 }
 
 fn in_use(disk: &Disk) -> String {
@@ -212,8 +231,13 @@ mod tests {
             );
             assert!(note.contains("replace_sandbox"), "{note}");
         }
-        let note = disk_note(&output(Some(disk(3 * GIB, 900_000)), false), None);
-        assert!(note.is_some_and(|note| note.contains("85 % of its space and 10 % of its inodes")),);
+        let note = disk_note(&output(Some(disk(3 * GIB, 900_000)), false), None).expect("a note");
+        assert!(
+            note.contains("85 % of its space and 10 % of its inodes"),
+            "{note}"
+        );
+        assert!(note.contains(WHERE_THE_SPACE_IS), "{note}");
+        assert!(!note.contains(WHERE_THE_FILES_ARE), "{note}");
         let counts_none = Disk {
             inodes: 0,
             free_inodes: 0,
@@ -234,6 +258,29 @@ mod tests {
             ),
             "{note}"
         );
+    }
+
+    #[test]
+    fn the_agent_is_shown_where_to_look_for_what_runs_out() {
+        // many small files: room left, no inode left
+        let no_inodes = disk(13 * GIB, 0);
+        for direct in [false, true] {
+            let note = disk_note(&output(Some(no_inodes), direct), None).expect("a note");
+            assert!(
+                note.contains("35 % of its space and 100 % of its inodes"),
+                "{note}"
+            );
+            assert!(note.contains(WHERE_THE_FILES_ARE), "{note}");
+            assert!(!note.contains(WHERE_THE_SPACE_IS), "{note}");
+        }
+        let no_space = disk(4096, 900_000);
+        let note = disk_note(&output(Some(no_space), true), None).expect("a note");
+        assert!(note.contains(WHERE_THE_SPACE_IS), "{note}");
+        assert!(!note.contains(WHERE_THE_FILES_ARE), "{note}");
+        // a disk that could not be asked: both
+        let note = disk_note(&output(None, true), Some("no space.")).expect("a note");
+        assert!(note.contains(WHERE_THE_SPACE_IS), "{note}");
+        assert!(note.contains(WHERE_THE_FILES_ARE), "{note}");
     }
 
     #[test]
