@@ -13,14 +13,17 @@ use switchboard_core::{
 };
 
 use super::support::{
-    ADMIN, CHANNEL, USER, address,
+    ADMIN, CHANNEL, OTHER_CHANNEL, USER, address,
     bench::{Bench, text_of},
     jane, png, team,
     world::{Outage, Post},
 };
 use crate::{
     platform::PlatformError,
-    store::threads::{Taken, ThreadKey},
+    store::{
+        posts::PostKind,
+        threads::{Taken, ThreadKey},
+    },
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -329,7 +332,7 @@ async fn an_older_answer_does_not_settle_a_newer_question() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn admins_are_told_once_a_day_whichever_pod_asks() {
+async fn every_call_for_the_admins_opens_a_thread_whichever_pod_asks() {
     let bench = Bench::new(2).await;
     let otto = bench.assigned_lead().await;
     let input = json!({ "text": "The import needs a permission." });
@@ -337,22 +340,125 @@ async fn admins_are_told_once_a_day_whichever_pod_asks() {
         bench.call_on(0, &otto, "teams_notify_admins", input.clone()),
         bench.call_on(1, &otto, "teams_notify_admins", input.clone()),
     );
-    assert_ne!(first.is_error, second.is_error);
-    let posts = bench.world.own_threads("🔔 **Otto needs an admin**");
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].mentions[0].id, ADMIN);
-    let again = bench
-        .call_on(0, &otto, "teams_notify_admins", input.clone())
-        .await;
-    assert!(
-        text_of(&again).contains(&format!("/{};", posts[0].id)),
-        "{again:?}"
-    );
+    assert!(!first.is_error && !second.is_error, "{first:?} {second:?}");
+    let done = bench.call(&otto, "teams_notify_admins", input).await;
+    assert!(done.contains("You are registered for it"), "{done}");
+    let threads = bench.world.own_threads("🔔 **Otto needs an admin**");
+    assert_eq!(threads.len(), 3, "no limit per channel and day");
+    assert_eq!(bench.world.own_posts(|_| true).len(), 3);
+    let channel = bench.channel().await;
+    for post in &threads {
+        assert_eq!(post.mentions[0].id, ADMIN);
+        let thread = ThreadKey::new(&channel.id, &post.id);
+        assert_eq!(bench.registered(&thread).await, Some(otto.id.clone()));
+    }
+}
 
-    bench
-        .clock
-        .advance(std::time::Duration::from_secs(24 * 60 * 60));
-    bench.call(&otto, "teams_notify_admins", input).await;
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_for_the_admins_can_answer_in_a_thread() {
+    let bench = Bench::new(1).await;
+    let otto = bench.assigned_lead().await;
+    let thread = bench.write(None, "The import fails").await;
+    let input = json!({ "thread_id": thread.to_string(), "text": "It needs a permission." });
+    let done = bench.call(&otto, "teams_notify_admins", input).await;
+    let posts = bench.world.own_posts(|_| true);
+    assert_eq!(posts.len(), 1);
+    let post = &posts[0];
+    assert_eq!(post.root_id, thread.root_id);
+    assert!(!post.is_root());
+    assert_eq!(
+        post.text,
+        "🔔 **Otto needs an admin**\n\nIt needs a permission."
+    );
+    assert_eq!(post.mentions[0].id, ADMIN);
+    assert!(
+        done.contains(&format!("in thread {thread} as message {}.", post.id))
+            && done.contains("You are registered for this thread now"),
+        "{done}"
+    );
+    assert_eq!(bench.registered(&thread).await, Some(otto.id.clone()));
+    assert!(!bench.is_waiting(&thread).await);
+    // it is kept as a post of the agent, like every message it writes
+    let kept = bench.store().posts(&thread).await.expect("read");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].message_id, post.id);
+    assert_eq!(kept[0].kind, PostKind::AdminNotice);
+    assert_eq!(kept[0].agent_id, Some(otto.id.clone()));
+
+    // again on the same day, with the thread's channel named
+    let channel = bench.channel().await;
+    let again =
+        json!({ "channel_id": channel.id, "thread_id": thread.to_string(), "text": "Still." });
+    let done = bench.call(&otto, "teams_notify_admins", again).await;
+    assert!(!done.contains("registered"), "{done}");
+    assert_eq!(bench.world.shown(&thread.root_id).len(), 2);
+    assert!(bench.world.own_posts(Post::is_root).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_for_the_admins_answers_only_where_the_agent_may_write() {
+    let bench = Bench::new(1).await;
+    let otto = bench.assigned_lead().await;
+    let ada = bench.helper(&otto, "Ada").await;
+    let channel = bench.channel().await;
+    let other = bench.channel_named(OTHER_CHANNEL).await;
+    let elsewhere = bench.show(OTHER_CHANNEL, None, "Elsewhere");
+    let thread = bench.write(None, "The import fails").await;
+    let notice = |channel_id: Option<&str>, thread_id: &str| {
+        let mut input = json!({ "thread_id": thread_id, "text": "It needs a permission." });
+        if let Some(channel_id) = channel_id {
+            input["channel_id"] = channel_id.into();
+        }
+        bench.refused(&otto, "teams_notify_admins", input)
+    };
+    let in_other = format!("{}/{elsewhere}", other.id);
+
+    // a channel of somebody else, a thread the channel does not have, and no thread at all
+    let why = notice(None, &in_other).await;
+    assert!(why.contains("your crew has no such channel"), "{why}");
+    let why = notice(Some(&other.id), &thread.to_string()).await;
+    assert!(why.contains("your crew has no such channel"), "{why}");
+    let why = notice(None, &format!("{}/{elsewhere}", channel.id)).await;
+    assert!(why.contains("there is no thread"), "{why}");
+    let why = notice(None, "somewhere").await;
+    assert!(why.contains("thread_id: use an ID"), "{why}");
+
+    // the channel that is named is the thread's, also among the crew's own
+    let (sb, by) = (bench.sb(), jane());
+    let assigned = sb.assign_channel(&other.id, Some(&otto.id), &by).await;
+    assigned.expect("assigned");
+    let why = notice(Some(&other.id), &thread.to_string()).await;
+    assert!(why.contains("not in the channel"), "{why}");
+    let why = notice(Some(&channel.id), &in_other).await;
+    assert!(why.contains("not in the channel"), "{why}");
+
+    // only the registered agent writes in a thread
+    let register = json!({ "thread_id": thread.to_string() });
+    bench.call(&ada, "teams_register", register).await;
+    let why = notice(None, &thread.to_string()).await;
+    assert!(why.contains("\"Ada\"") && why.contains(&ada.id), "{why}");
+    assert!(bench.world.own_posts(|_| true).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_of_two_pods_calls_the_admins_in_a_thread() {
+    let bench = Bench::new(2).await;
+    let otto = bench.assigned_lead().await;
+    let ada = bench.helper(&otto, "Ada").await;
+    for number in 0..5 {
+        let thread = bench.write(None, &format!("Matter {number}")).await;
+        let input = json!({ "thread_id": thread.to_string(), "text": "It needs a permission." });
+        let (first, second) = tokio::join!(
+            bench.call_on(0, &otto, "teams_notify_admins", input.clone()),
+            bench.call_on(1, &ada, "teams_notify_admins", input),
+        );
+        assert_ne!(first.is_error, second.is_error, "{first:?} {second:?}");
+        let winner = if first.is_error { &ada } else { &otto };
+        assert_eq!(bench.registered(&thread).await, Some(winner.id.clone()));
+        let shown = bench.world.shown(&thread.root_id);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains(&format!("**{} needs", winner.name)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -236,9 +236,18 @@ pub fn tools() -> Vec<ToolSpec> {
         ),
         tool(
             ToolName::NotifyAdmins,
-            "Opens a thread that mentions Switchboard's admins, for something only they can solve, such as a missing \
-             permission. Works once per channel and day.",
-            &json!({ "channel_id": channel_id(), "text": text() }),
+            "Posts a message that mentions Switchboard's admins, for something only they can solve, such as a missing \
+             permission. Without `thread_id` it opens a new thread and registers you for it; with `thread_id` it \
+             answers in that thread, as teams_reply does.",
+            &json!({
+                "channel_id": channel_id(),
+                "thread_id": {
+                    "type": "string",
+                    "description": "An existing thread to post in, instead of a new one: its ID, as `thread_id` in \
+                                    the header of a message or from teams_list_threads.",
+                },
+                "text": text(),
+            }),
             &["text"],
         ),
     ]

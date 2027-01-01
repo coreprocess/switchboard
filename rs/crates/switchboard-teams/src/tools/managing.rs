@@ -5,15 +5,14 @@ use switchboard_core::{service::ToolOutput, text::quoted};
 use super::{
     Caller,
     inputs::{DescribeThread, NotifyAdmins, OneThread, ReadThread, description},
-    writing::{not_registered, outcome},
+    writing::{NOW_REGISTERED, not_registered, outcome},
 };
 use crate::{
     error::{Error, Result},
-    moment::utc_day,
     platform::Outbound,
     store::{
+        channels::ChannelEntry,
         posts::PostKind,
-        seen::Once,
         threads::{ThreadKey, index::Description},
     },
     switchboard::Switchboard,
@@ -110,7 +109,7 @@ impl Switchboard {
         caller: &Caller<'_>,
         input: NotifyAdmins,
     ) -> Result<ToolOutput> {
-        let channel = caller.channel_or_only(input.channel_id.as_deref())?;
+        let (channel, thread) = notice_place(caller, &input)?;
         let text = input.text.trim();
         if !(1..=MAX_NOTICE_CHARS).contains(&text.chars().count()) {
             return Err(Error::refused(format!(
@@ -121,29 +120,55 @@ impl Switchboard {
         if mentions.is_empty() {
             return Err(Error::refused("no admins are configured for this tenant"));
         }
-        let now = self.now();
-        let key = format!("{}|{}", channel.id, utc_day(now));
-        if !self.store.first_time(Once::AdminNotice, &key, now).await? {
-            let midnight = now.replace_time(time::Time::MIDNIGHT);
-            let told_in = self.store.admin_notice(&channel.id, midnight).await?;
-            return Err(Error::refused(told_already(&channel.id, told_in)));
-        }
         let content = Outbound::Text {
             text: format!("🔔 **{} needs an admin**\n\n{text}", caller.agent.name),
             mentions,
             pictures: Vec::new(),
         };
-        let agent_id = Some(caller.agent.id.as_str());
-        let opened = self
-            .open_thread(channel, &content, PostKind::AdminNotice, agent_id)
-            .await;
-        let thread = match opened {
-            Ok(thread) => thread,
-            Err(error) => {
-                self.store.forget_seen(Once::AdminNotice, &key).await?;
-                return Err(error);
+        match thread {
+            Some(thread) => {
+                self.notify_in_thread(caller, channel, &thread, &content)
+                    .await
             }
-        };
+            None => {
+                self.notify_in_new_thread(caller, channel, &content, text)
+                    .await
+            }
+        }
+    }
+
+    /// The notice is a message in the thread like any other of the agent: only the registered agent writes there.
+    async fn notify_in_thread(
+        &self,
+        caller: &Caller<'_>,
+        channel: &ChannelEntry,
+        thread: &ThreadKey,
+        content: &Outbound,
+    ) -> Result<ToolOutput> {
+        let turn = self.take_for_writing(caller, channel, thread).await?;
+        let agent_id = Some(caller.agent.id.as_str());
+        let posted = self
+            .post(channel, thread, content, PostKind::AdminNotice, agent_id)
+            .await;
+        let message_id = self.written(caller, thread, &turn, posted).await?;
+        self.settle(thread, &turn, false).await;
+        Ok(ToolOutput::text(format!(
+            "The admins are told in thread {thread} as message {message_id}.{}",
+            if turn.is_new { NOW_REGISTERED } else { "" },
+        )))
+    }
+
+    async fn notify_in_new_thread(
+        &self,
+        caller: &Caller<'_>,
+        channel: &ChannelEntry,
+        content: &Outbound,
+        text: &str,
+    ) -> Result<ToolOutput> {
+        let agent_id = Some(caller.agent.id.as_str());
+        let thread = self
+            .open_thread(channel, content, PostKind::AdminNotice, agent_id)
+            .await?;
         let topic = topic_of(None, text, &[]);
         let registered = self
             .take_opened(caller, &thread, &topic, &Description::default())
@@ -156,11 +181,22 @@ impl Switchboard {
     }
 }
 
-fn told_already(channel_id: &str, root_id: Option<String>) -> String {
-    let place = root_id
-        .map(|root_id| format!(" in thread {}", ThreadKey::new(channel_id, root_id)))
-        .unwrap_or_default();
-    format!(
-        "the admins were told something today already{place}; this works once per channel and day"
-    )
+/// Where a notice to the admins goes: into the named thread, or into a new one in the channel.
+fn notice_place<'a>(
+    caller: &'a Caller<'_>,
+    input: &NotifyAdmins,
+) -> Result<(&'a ChannelEntry, Option<ThreadKey>)> {
+    let channel_id = input.channel_id.as_deref();
+    let Some(thread_id) = input.thread_id.as_deref() else {
+        return Ok((caller.channel_or_only(channel_id)?, None));
+    };
+    let (thread, channel) = caller.thread(thread_id)?;
+    if let Some(channel_id) = channel_id
+        && caller.channel(channel_id)?.id != channel.id
+    {
+        return Err(Error::refused(
+            "thread_id: this thread is not in the channel that channel_id names; leave channel_id out",
+        ));
+    }
+    Ok((channel, Some(thread)))
 }
