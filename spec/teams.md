@@ -9,7 +9,7 @@ How channels, threads and cards behave. [README.md](../README.md) covers setup a
 | **Registration** | An agent is registered for a thread. It is told what people write there, and only it writes there. |
 | **Crew** | A lead agent with its subagents. When one of them has a channel, all of them have the tools and may read all of its threads. |
 | **Card** | An Adaptive Card an agent posts in a thread. |
-| **Admin** | Someone listed in `SWITCHBOARD_ADMINS`: whom warnings in channels mention. The variable gives no rights; who assigns channels is decided by the roles of the web app. |
+| **Admin** | Someone listed in `SWITCHBOARD_ADMINS`: whom warnings in channels and notices of agents (`teams_notify_admins`) mention. The variable gives no rights; who assigns channels is decided by the roles of the web app. |
 
 Everyone who can post in a channel can talk to its agent and click its cards. The membership in Teams is the access
 control, also for guests; Switchboard only ignores people of other tenants (`SWITCHBOARD_TENANTS`), messages without an
@@ -99,10 +99,10 @@ with the channel, and links to the web app. It checks the read access on the spo
 
 - **The first one wins.** One conditional write decides, whichever pods the agents run on. Everybody else is told who is
   registered.
-- **Writing registers.** An agent that replies or posts a card in a thread nobody is registered for is registered by
-  that. What Switchboard or Teams refuses, a card or a picture for example, registers nobody. When Teams does not say
-  whether it took a message, the agent is registered and told so. An agent that opens a thread is registered for it,
-  unless another one was faster: then it learns that it opened the thread, but may not write there.
+- **Writing registers.** An agent that replies, posts a card or tells the admins in a thread nobody is registered for is
+  registered by that. What Switchboard or Teams refuses, a card or a picture for example, registers nobody. When Teams
+  does not say whether it took a message, the agent is registered and told so. An agent that opens a thread is
+  registered for it, unless another one was faster: then it learns that it opened the thread, but may not write there.
 - **It lasts** until the agent releases the thread, the agent is deleted, or the channel goes to another crew or to
   nobody. It never ends because nothing happens.
 - **Waiting.** A thread waits for an answer from a person's message or click until an agent posts something that is not
@@ -131,10 +131,10 @@ nothing else. What an agent writes in its own turn never appears in Teams; only 
 | `teams_react` | `thread_id`, `message_id`, `reaction`, `remove` | Adds a reaction to a message or takes the bot's away. It is no answer and registers nobody; where an agent is registered, only that one reacts. |
 | `teams_post_card` | `thread_id`, `card` | Posts a card and returns its ID |
 | `teams_update_card` | `card_id`, `card` | Replaces a card in place and opens it for clicks again |
-| `teams_notify_admins` | `channel_id`, `text` | Opens a thread that mentions the admins of the channel's tenant; once per channel and day (UTC) |
+| `teams_notify_admins` | `channel_id`, `thread_id`, `text` | Posts a message that mentions the admins of the channel's tenant: in a new thread, which registers the agent, or with `thread_id` in that thread, where it counts like a reply |
 
-`channel_id` can be left out when the crew has one channel. Results say what happened, for example that the agent is
-registered now, or that only a part of a long text was posted.
+`channel_id` can be left out when the crew has one channel, and with `thread_id`. Results say what happened, for
+example that the agent is registered now, or that only a part of a long text was posted.
 
 **Text** is Markdown, at most 100,000 characters. A long text becomes several messages. Mentions (at most 20) go to the
 end of the last one.
@@ -220,7 +220,7 @@ Everything above holds for any number of pods; the tables decide.
 |---|---|
 | An activity | The first pod to insert its key into `teams_activities` has it for some minutes; then any pod may go on with it |
 | What an agent gets because of an activity | The activity's key is the message's delivery key, which the log of events has once |
-| A warning, a notice to admins, the regular look, the cleanup | The first pod to insert its key into `teams_seen` |
+| A warning, the regular look, the cleanup | The first pod to insert its key into `teams_seen` |
 | A registration | Conditional write on the thread |
 | An assignment | Conditional write on the channel, with the agents locked first |
 | A click | Conditional write `open → locked` on the card, which notes the activity: whoever handles that one again goes on |

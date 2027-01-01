@@ -9,7 +9,6 @@ pub enum Once {
     /// The regular look at teams and channels.
     ChannelCheck,
     AccessWarning,
-    AdminNotice,
     Cleanup,
 }
 
@@ -18,7 +17,6 @@ impl Once {
         match self {
             Self::ChannelCheck => "channel-check",
             Self::AccessWarning => "access-warning",
-            Self::AdminNotice => "admin-notice",
             Self::Cleanup => "cleanup",
         }
     }

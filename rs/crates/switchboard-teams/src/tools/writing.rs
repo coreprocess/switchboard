@@ -26,7 +26,7 @@ use crate::{
     threads::topic_of,
 };
 
-const NOW_REGISTERED: &str = " You are registered for this thread now.";
+pub(super) const NOW_REGISTERED: &str = " You are registered for this thread now.";
 
 /// The right to write in a thread, and what it was like when the agent got it.
 pub(super) struct Turn {
@@ -227,7 +227,7 @@ impl Switchboard {
     /// What came of writing in a thread. One that was deleted in Teams is forgotten here, too. An agent that took the
     /// thread for something that was refused does not keep it. Where nobody can tell whether the message was posted, it
     /// does, and has to know that.
-    async fn written<T>(
+    pub(super) async fn written<T>(
         &self,
         caller: &Caller<'_>,
         thread: &ThreadKey,
@@ -258,7 +258,7 @@ impl Switchboard {
 
     /// The people in the thread have their answer, or an interim one. The message is in Teams already, so nothing here
     /// may fail the call.
-    async fn settle(&self, thread: &ThreadKey, turn: &Turn, goes_on: bool) {
+    pub(super) async fn settle(&self, thread: &ThreadKey, turn: &Turn, goes_on: bool) {
         let settled = self
             .store
             .answered(thread, turn.questions, self.now(), goes_on)

@@ -62,21 +62,4 @@ impl Store {
         .fetch_all(&self.pool)
         .await
     }
-
-    /// The thread in which agents of the channel wrote to the admins since a moment.
-    pub async fn admin_notice(
-        &self,
-        channel_id: &str,
-        since: OffsetDateTime,
-    ) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar(
-            "select root_id from teams_posts
-             where channel_id = $1 and kind = 'admin-notice' and posted_at >= $2
-             order by posted_at desc limit 1",
-        )
-        .bind(channel_id)
-        .bind(since)
-        .fetch_optional(&self.pool)
-        .await
-    }
 }

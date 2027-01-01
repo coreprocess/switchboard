@@ -138,7 +138,7 @@ Without `AZURE_FEDERATED_TOKEN_FILE` in the pod, the MCP server is off, and the 
 
 1. The bot is the app registration of step 1.
 2. Create an Azure Bot resource (single tenant) for it with the messaging endpoint `https://<host>/api/messages` and enable the Microsoft Teams channel.
-3. Set `TEAMS_APP_ID` and `SWITCHBOARD_TENANTS`, and `SWITCHBOARD_ADMINS` for whom warnings mention.
+3. Set `TEAMS_APP_ID` and `SWITCHBOARD_TENANTS`, and `SWITCHBOARD_ADMINS` for whom warnings and notices of agents (`teams_notify_admins`) mention.
 4. Build the app package with `node teams-app/build.mjs --bot-id <app id>` and upload it into the team (**Manage team → Apps → Upload a custom app**, then **Add** and accept the permissions). The permission `ChannelMessage.Read.Group` lets the bot receive messages without a mention and read threads. **To update the app, remove it from the team and upload it again**: an update in place can lose the consent.
 5. In the web app, as an admin: open **Channels** and assign the channel to an agent.
 
@@ -196,7 +196,7 @@ With [Lighttable](https://github.com/coreprocess/lighttable), agents put files w
 | `TEAMS_APP_ID` | no | The bot's app ID; without it the Teams part is off |
 | `TEAMS_TENANT_ID` | no | The bot's tenant; needed when `SWITCHBOARD_TENANTS` has several |
 | `SWITCHBOARD_TENANTS` | with Teams | JSON list of the tenant IDs whose activities are handled |
-| `SWITCHBOARD_ADMINS` | no | JSON list of `{"tenant": "…", "object_id": "…", "label": "…"}`: whom warnings in a channel mention; it gives no rights |
+| `SWITCHBOARD_ADMINS` | no | JSON list of `{"tenant": "…", "object_id": "…", "label": "…"}`: whom warnings in a channel and notices of agents (`teams_notify_admins`) mention; it gives no rights |
 | `ATTACHMENT_MAX_MB` | no | Default `20`: larger attachments are not handed to the agent |
 
 ## HTTP API

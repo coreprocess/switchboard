@@ -134,6 +134,7 @@ pub struct UpdateCard {
 #[serde(deny_unknown_fields)]
 pub struct NotifyAdmins {
     pub channel_id: Option<String>,
+    pub thread_id: Option<String>,
     pub text: String,
 }
 
