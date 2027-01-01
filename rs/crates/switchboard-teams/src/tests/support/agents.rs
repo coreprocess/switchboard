@@ -51,7 +51,7 @@ impl Agents {
 }
 
 fn one_of(count: &AtomicUsize) -> bool {
-    let taken = count.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+    let taken = count.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
         left.checked_sub(1)
     });
     taken.is_ok()
