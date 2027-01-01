@@ -17,8 +17,8 @@ use switchboard_sandbox::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Has bash, GNU coreutils and util-linux, which is all the shell needs. `SANDBOX_TEST_IMAGE` names another one.
-const IMAGE: &str = "ubuntu:24.04";
+/// Has bash, coreutils and util-linux, which is all the shell needs. `SANDBOX_TEST_IMAGE` names another one.
+const IMAGE: &str = "ubuntu:26.04";
 
 fn docker_is_missing() -> bool {
     let missing = !Command::new("docker")

@@ -43,6 +43,21 @@ pub async fn check_provider(provider: &dyn SandboxProvider, id: &str, agent_id: 
     let error = provider.exec(id, "sleep 30", second * 2).await;
     assert!(matches!(error, Err(SandboxError::Failed(_))), "{error:?}");
 
+    // what the command started ends with it, whichever `timeout` the image has
+    let error = provider
+        .exec(id, "sleep 333 >/dev/null 2>&1 & wait", second * 2)
+        .await;
+    assert!(matches!(error, Err(SandboxError::Failed(_))), "{error:?}");
+    let left = provider
+        .exec(
+            id,
+            "grep -lz '^333$' /proc/[0-9]*/cmdline 2>/dev/null | wc -l",
+            second * 20,
+        )
+        .await
+        .expect("a count of processes");
+    assert_eq!(left.stdout, "0\n", "nothing runs on after the time limit");
+
     let content: Vec<u8> = (0..=255).cycle().take(100_000).collect();
     let path = "/workspace/new folder/ü 'x'.bin";
     provider

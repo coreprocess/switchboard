@@ -15,11 +15,21 @@ pub fn quote(text: &str) -> String {
 /// The command in `/workspace`, killed inside the sandbox when its time is over: closing the connection to the
 /// provider would leave it running there. `/workspace` is created here because the sandbox may run any image, and
 /// because a command may have deleted it.
+///
+/// The command is the leader of a process group of its own, and what is left of the group is killed here when
+/// `timeout` ended the command: GNU's kills the whole group, the one of uutils only the process it started, so that
+/// what the command started would run on. The signals a shell without job control ignores for a command in the
+/// background are set back, and the shell's note about a killed `timeout` stays out of the output.
 pub fn bounded(command: &str, timeout: Duration) -> String {
     format!(
-        "mkdir -p /workspace && cd /workspace && exec timeout -s KILL {} /bin/bash -c {}",
+        "mkdir -p /workspace && cd /workspace || exit; SECONDS=0; \
+         (trap - INT QUIT; exec setsid timeout -s KILL {} /bin/bash -c {}) </dev/null & \
+         wait $! 2>/dev/null; code=$?; \
+         case $code in 124 | 137) [ \"$SECONDS\" -ge {} ] && kill -KILL -- -$! 2>/dev/null ;; esac; \
+         exit $code",
         timeout.as_secs_f64(),
-        quote(command)
+        quote(command),
+        timeout.as_secs()
     )
 }
 

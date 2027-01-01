@@ -219,9 +219,9 @@ the Messages API, OpenAI models through the Responses API with `store: false`.
 
 ## 8. Sandboxes
 
-The image needs `bash`, GNU coreutils and findutils, util-linux (`flock`, `setsid`), `sed`, `tar` and `rg`, `curl` for
-`web_fetch`, and `apt-get`, `pip` or `npm` where environments name such packages. `sandbox/Dockerfile` has these and what
-agents usually want.
+The image needs `bash`, coreutils (GNU's or those of uutils), GNU findutils, util-linux (`flock`, `setsid`), `sed`, `tar`
+and `rg`, `curl` for `web_fetch`, and `apt-get`, `pip` or `npm` where environments name such packages.
+`sandbox/Dockerfile` has these and what agents usually want.
 
 A sandbox belongs to an agent and is created at the first tool call that needs it. A subagent works in its caller's
 sandbox, in a working directory of its own, or in one of its own; one that starts from a profession always has its own.

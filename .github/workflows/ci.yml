@@ -39,7 +39,7 @@ jobs:
           package_json_file: ts/package.json
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.14.1
+          node-version: 26.15.1
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
