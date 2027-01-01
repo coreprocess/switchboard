@@ -8,7 +8,7 @@ use switchboard_core::{
     sandbox::{ExecOutput, SandboxError},
     service::SandboxFiles,
 };
-use switchboard_sandbox::shell::ShellOutput;
+use switchboard_sandbox::shell::{Disk, ShellOutput};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -82,6 +82,31 @@ impl Desk {
         self.workspace
             .run(&self.agent_id, &command, timeout, output_limit, cancel)
             .await
+    }
+
+    /// Runs a command of the model in a sandbox that could not be made ready, without any file in it: the way that is
+    /// left when its disk is full.
+    pub async fn run_directly(
+        &self,
+        command: &str,
+        timeout: Duration,
+        output_limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<ShellOutput, WorkspaceError> {
+        let command = format!("{}\n{command}", self.prelude());
+        self.workspace
+            .run_directly(&command, timeout, output_limit, cancel)
+            .await
+    }
+
+    /// The disk of the sandbox, when the sandbox is there and says that it is full.
+    pub async fn full_disk(&self) -> Option<Disk> {
+        self.workspace.full_disk().await
+    }
+
+    /// Gives the sandbox up, with its files and for everyone who works in it; the next call starts in a new one.
+    pub async fn replace_sandbox(&self) -> Result<(), WorkspaceError> {
+        self.workspace.replace().await
     }
 
     /// Brings a shell in line with what it cannot know: a new one begins in the owner's directory, and an older one

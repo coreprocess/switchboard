@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use switchboard_core::{Error, event::ProblemKind, message::FileRef, tool::uses_sandbox};
+use switchboard_core::{
+    Error, event::ProblemKind, message::FileRef, sandbox::SandboxError, text::quoted,
+    tool::uses_sandbox,
+};
 use switchboard_db::calls::ToolCall;
 use tokio_util::sync::CancellationToken;
 
@@ -89,21 +92,29 @@ impl Member {
             };
         }
         let desk = self.desk().await?;
+        // before anything is asked of the sandbox: the one that is given up may be beyond that
+        let is_asked_for = replaces_sandbox(call);
+        if is_asked_for && let Err(error) = desk.replace_sandbox().await {
+            let text = error.for_model()?;
+            return Ok(CallEnd::error(format!(
+                "The sandbox was not replaced: {text}"
+            )));
+        }
         let ready = tokio::select! {
             ready = desk.ready() => ready,
             () = cancel.cancelled() => return Ok(CallEnd::error(INTERRUPTED)),
         };
         let ready = match ready {
             Ok(ready) => ready,
-            Err(error) => {
-                let text = error.for_model()?;
-                self.report(ProblemKind::SandboxFailed, text.clone(), false)
-                    .await?;
-                return Ok(CallEnd::error(format!("The call was not started: {text}")));
-            }
+            Err(error) => return self.unprepared(&desk, call, error, cancel).await,
         };
         let mut end = ended(self.dispatch(&desk, call, cancel).await)?;
-        if ready.is_replaced {
+        if is_asked_for {
+            end.notes.push(format!(
+                "[switchboard:sandbox] You have a new, empty sandbox, as you asked: files outside {MEMORY_ROOT} are \
+                 gone, and so is what ran in the old one. Skills and files from messages are put back."
+            ));
+        } else if ready.is_replaced {
             end.notes.push(format!(
                 "[switchboard:sandbox] You have a new sandbox, since your environment changed: files outside \
                  {MEMORY_ROOT} are gone."
@@ -113,6 +124,45 @@ impl Member {
         self.save_memory(&desk, ready.notes, is_changed, &mut end)
             .await?;
         Ok(end)
+    }
+
+    /// What becomes of a call whose sandbox could not be made ready. A command runs all the same when the disk is full,
+    /// in a limited way, so that the agent can make room; every other call ends here, and the agent is told how it
+    /// gets a new sandbox if it can ask for one.
+    async fn unprepared(
+        &self,
+        desk: &Desk,
+        call: &ToolCall,
+        error: WorkspaceError,
+        cancel: &CancellationToken,
+    ) -> Flow<CallEnd> {
+        let is_lost = matches!(error, WorkspaceError::Sandbox(SandboxError::Gone));
+        let text = error.for_model()?;
+        self.report(ProblemKind::SandboxFailed, text.clone(), false)
+            .await?;
+        if call.name == "bash"
+            && let Ok(input) = parse::<shell::BashInput>(&call.input)
+            && let Some(command) = input.command()
+            && desk.full_disk().await.is_some()
+        {
+            let end = shell::bash_on_full_disk(desk, &input, command, &text, cancel);
+            return ended(end.await);
+        }
+        // a lost sandbox is replaced by the next call anyway
+        let way_out = if is_lost || !self.has_bash().await? {
+            ""
+        } else {
+            " If the sandbox stays like this, `bash` with `replace_sandbox` gives you a new, empty one."
+        };
+        Ok(CallEnd::error(format!(
+            "The call was not started: {text}{way_out}"
+        )))
+    }
+
+    /// Whether the agent can run commands, and with them ask for a new sandbox.
+    async fn has_bash(&self) -> Flow<bool> {
+        let environment = self.environment().await?;
+        Ok(self.engine().permission(&environment, "bash").is_some())
     }
 
     /// Stores what the tool changed in the memory, and tells the model what it has to know about its files there.
@@ -127,10 +177,11 @@ impl Member {
             match desk.push_memory().await {
                 Ok(more) => notes.extend(more),
                 Err(error) => {
-                    let reason = error.for_model()?;
+                    // in the words of the provider or of the sandbox, which are quoted: the note is Switchboard's own
+                    let reason = quoted(&error.for_model()?);
                     end.notes.push(format!(
                         "[switchboard:memory]\nChanges in {MEMORY_ROOT} may not be saved yet; they are saved with the \
-                         next call. {reason}"
+                         next call. The reason: {reason}"
                     ));
                 }
             }
@@ -222,6 +273,12 @@ impl Member {
         }
         Ok(stored)
     }
+}
+
+/// Whether the call asks for a new sandbox in place of the one there is.
+fn replaces_sandbox(call: &ToolCall) -> bool {
+    call.name == "bash"
+        && parse::<shell::BashInput>(&call.input).is_ok_and(|input| input.replace_sandbox)
 }
 
 /// Only after these tools the memory is looked through for changes.

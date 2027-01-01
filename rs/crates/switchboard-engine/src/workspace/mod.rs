@@ -22,7 +22,7 @@ use switchboard_core::{
     event::{EventBody, ProblemKind},
     sandbox::{ExecOutput, SandboxError},
 };
-use switchboard_sandbox::shell::{Shell, ShellOutput};
+use switchboard_sandbox::shell::{Disk, Shell, ShellOutput};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -136,6 +136,29 @@ impl Workspace {
         let shell = Shell::new(&*self.engine.sandboxes, &id, output_limit);
         let output = shell.run(shell_id, command, timeout, cancel).await;
         self.seen(&id, output).await
+    }
+
+    /// Runs a command of the model without any file in the sandbox, which is taken as it is: the way that is left
+    /// when its disk is full.
+    async fn run_directly(
+        &self,
+        command: &str,
+        timeout: Duration,
+        output_limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<ShellOutput, WorkspaceError> {
+        let id = self.id().await?;
+        let shell = Shell::new(&*self.engine.sandboxes, &id, output_limit);
+        let output = shell.run_directly(command, timeout, cancel).await;
+        self.seen(&id, output).await
+    }
+
+    /// The disk of the sandbox, when the sandbox is there and says that it is full.
+    async fn full_disk(&self) -> Option<Disk> {
+        let id = self.id().await.ok()?;
+        let shell = Shell::new(&*self.engine.sandboxes, &id, 0);
+        let disk = shell.disk().await.ok().flatten()?;
+        disk.is_full().then_some(disk)
     }
 
     async fn restart_shell(&self, shell_id: &str) -> Result<(), WorkspaceError> {

@@ -163,6 +163,135 @@ pub async fn check_shell(provider: &dyn SandboxProvider, id: &str) {
     check_background(&runner).await;
     check_output(&runner, provider, id).await;
     check_ends(&runner).await;
+    check_leftovers(&runner, provider, id).await;
+}
+
+/// A short command of the test itself.
+async fn succeeds(provider: &dyn SandboxProvider, id: &str, command: &str) {
+    let output = provider.exec(id, command, MINUTE).await;
+    assert_eq!(output.map(|output| output.exit_code), Ok(0), "{command}");
+}
+
+/// The file with the full output of a command that ran the ordinary way.
+fn path_of(output: &ShellOutput) -> &str {
+    assert!(!output.direct, "{output:?}");
+    output.output_path.as_deref().expect("a file")
+}
+
+/// What a command left is removed a day after its end, when another one starts, unless something of it still runs.
+async fn check_leftovers(runner: &Runner<'_>, provider: &dyn SandboxProvider, id: &str) {
+    let done = runner.run("leftovers", "cd /tmp; echo done").await;
+    let killed = runner
+        .run_for("leftovers", "sleep 555", Duration::from_secs(1))
+        .await;
+    assert!(killed.timed_out);
+    let busy = runner.run("leftovers", "sleep 666 & echo busy").await;
+    let fresh = runner.run("other-leftovers", "echo fresh").await;
+    assert!(done.disk.is_some_and(|disk| !disk.is_full()), "{done:?}");
+
+    let dir = |output: &ShellOutput| path_of(output).trim_end_matches("/output").to_owned();
+    let age = |outputs: &[&ShellOutput]| {
+        let dirs: Vec<String> = outputs.iter().map(|output| dir(output)).collect();
+        format!("touch -d '25 hours ago' {}", dirs.join(" "))
+    };
+    let exists =
+        |output: &ShellOutput| format!("[ -e {} ] && echo there || echo gone", dir(output));
+    succeeds(provider, id, &age(&[&done, &killed, &busy])).await;
+
+    // a command of any session tidies up for all of them, and the session keeps its state
+    runner.prints("other-leftovers", "true", "").await;
+    for (output, expected) in [
+        (&done, "gone\n"),
+        (&killed, "gone\n"),
+        (&busy, "there\n"),
+        (&fresh, "there\n"),
+    ] {
+        runner.prints("other", &exists(output), expected).await;
+    }
+    runner.prints("leftovers", "pwd", "/tmp\n").await;
+
+    runner
+        .shell
+        .restart("leftovers")
+        .await
+        .expect("a new shell");
+    succeeds(provider, id, &age(&[&busy])).await;
+    runner.prints("other-leftovers", "true", "").await;
+    runner.prints("other", &exists(&busy), "gone\n").await;
+}
+
+/// The program that has `stat` say, to whoever asks about a filesystem, that 40 kB of 20 GiB are free.
+const FULL_DISK: &str = "#!/bin/bash\nfor word; do [ \"$word\" = -f ] && echo '4096 5242880 10 1310720 900000' && \
+                         exit; done\nexec /usr/bin/stat.real \"$@\"\n";
+const FAKE_STAT: &str = "/tmp/fake-stat";
+const TELL_FULL: &str = "chmod +x /tmp/fake-stat && mv /usr/bin/stat /usr/bin/stat.real && mv /tmp/fake-stat /usr/bin/stat";
+const TELL_THE_TRUTH: &str = "mv -f /usr/bin/stat.real /usr/bin/stat";
+
+/// On a full disk commands run without files, in a limited way, and in the ordinary way again when there is room.
+/// The disk is not filled: the sandbox is told that it is full.
+pub async fn check_full_disk(provider: &dyn SandboxProvider, id: &str) {
+    let runner = Runner {
+        shell: Shell::new(provider, id, LIMIT),
+        cancel: CancellationToken::new(),
+    };
+    runner
+        .prints("full", "cd /tmp; export KEPT=yes; echo roomy", "roomy\n")
+        .await;
+    let written = provider.write_file(id, FAKE_STAT, FULL_DISK.as_bytes());
+    written.await.expect("a program");
+    succeeds(provider, id, TELL_FULL).await;
+    let disk = runner.shell.disk().await.expect("an answer");
+    assert!(disk.is_some_and(|disk| disk.is_full()), "{disk:?}");
+
+    let output = runner
+        .run(
+            "full",
+            "pwd; echo \"kept: ${KEPT-no}\"; echo err >&2; exit 3",
+        )
+        .await;
+    assert!(output.direct && output.output_path.is_none(), "{output:?}");
+    assert_eq!(
+        (output.exit_code, output.output.as_str()),
+        (Some(3), "/workspace\nkept: no\nerr\n")
+    );
+    assert!(output.disk.is_some_and(|disk| disk.is_full()), "{output:?}");
+    assert_eq!(runner.run("full", "kill -9 $$").await.exit_code, Some(137));
+
+    let long = runner.run("full", "seq 1 100000").await;
+    assert!(long.direct && long.truncated && long.exit_code == Some(0));
+    assert!(long.output.starts_with("1\n2\n3\n"), "{}", long.output);
+    assert!(
+        long.output.ends_with(&format!(
+            "[{} bytes after this were not kept]",
+            588_895 - LIMIT
+        )),
+        "{}",
+        &long.output[long.output.len() - 100..]
+    );
+
+    // what a command leaves running is ended with it, and its time is short
+    let count = "grep -lz '^444$' /proc/[0-9]*/cmdline 2>/dev/null | wc -l";
+    let started = Instant::now();
+    let left = runner.run("full", "sleep 444 & echo started").await;
+    assert_eq!(left.output, "started\n");
+    let slow = runner
+        .run_for("full", "echo before; sleep 444", Duration::from_secs(2))
+        .await;
+    assert!(slow.timed_out && slow.exit_code.is_none(), "{slow:?}");
+    assert_eq!(slow.output, "before\n");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    runner.prints("full", count, "0\n").await;
+
+    // this is what the mode is for
+    let freed = runner.run("full", TELL_THE_TRUTH).await;
+    assert!(freed.direct && freed.exit_code == Some(0), "{freed:?}");
+    let output = runner.run("full", "pwd; echo \"kept: $KEPT\"").await;
+    assert!(!output.direct, "{output:?}");
+    assert_eq!(output.output, "/tmp\nkept: yes\n");
 }
 
 async fn check_commands(runner: &Runner<'_>) {
@@ -317,7 +446,7 @@ async fn check_background(runner: &Runner<'_>) {
         "{:?}",
         started.elapsed()
     );
-    let late = format!("sleep 4; cat {}", output.output_path);
+    let late = format!("sleep 4; cat {}", path_of(&output));
     runner.prints("background", &late, "started\nlate\n").await;
 
     let count = "grep -lz '^777$' /proc/[0-9]*/cmdline 2>/dev/null | wc -l";
@@ -335,10 +464,10 @@ async fn check_output(runner: &Runner<'_>, provider: &dyn SandboxProvider, id: &
     assert!(output.truncated);
     assert!(output.output.starts_with("1\n2\n3\n"));
     assert!(output.output.ends_with("\n999999\n1000000\n"));
-    assert!(output.output.contains(&output.output_path));
+    assert!(output.output.contains(path_of(&output)));
     assert!(output.output.len() < LIMIT + 300, "{}", output.output.len());
     let full = provider
-        .read_file(id, &output.output_path, 10_000_000)
+        .read_file(id, path_of(&output), 10_000_000)
         .await
         .expect("the full output");
     assert_eq!(full.len(), 6_888_896);

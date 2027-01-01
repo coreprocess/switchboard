@@ -7,6 +7,7 @@ mod calls;
 mod common;
 mod compaction;
 mod crew;
+mod disk;
 mod github;
 mod integration;
 mod live;

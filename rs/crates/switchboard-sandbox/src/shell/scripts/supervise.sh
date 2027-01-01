@@ -8,5 +8,5 @@ if [ -e "$2/env" ]; then
 else
   /bin/bash -c "$3" bash "$1" "$2" 2>&3 3>&-
 fi
-echo $? >"$1/exit.new"
-/bin/mv "$1/exit.new" "$1/exit"
+# Only a code that was written counts: on a full disk there is none, and the command is reported as lost
+echo $? >"$1/exit.new" && /bin/mv "$1/exit.new" "$1/exit"

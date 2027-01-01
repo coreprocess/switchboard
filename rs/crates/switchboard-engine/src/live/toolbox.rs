@@ -252,12 +252,17 @@ impl Member {
 
     /// The agent's environment with those of its MCP servers that may be called now.
     pub(crate) async fn allowed_servers(&self) -> Flow<(Environment, Vec<McpServer>)> {
+        let environment = self.environment().await?;
+        let (allowed, _) = self.split_servers(&environment).await?;
+        Ok((environment, allowed))
+    }
+
+    /// The environment of the agent's setup as it is now.
+    pub(crate) async fn environment(&self) -> Flow<Environment> {
         let db = &self.engine().db;
         let setup = db.setup(&self.id).await?;
         let environment = db.environment(&setup.environment_id).await?;
-        let environment = environment.ok_or(Halt::Gone)?;
-        let (allowed, _) = self.split_servers(&environment).await?;
-        Ok((environment, allowed))
+        environment.ok_or(Halt::Gone)
     }
 }
 

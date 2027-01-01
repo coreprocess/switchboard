@@ -9,13 +9,14 @@ _switchboard_number=$(
   exec 9>"$_switchboard_session/lock" && /usr/bin/flock 9
   number=0
   [ -e "$_switchboard_session/number" ] && number=$(<"$_switchboard_session/number")
-  echo $((number + 1)) >"$_switchboard_session/number.new"
-  /bin/mv "$_switchboard_session/number.new" "$_switchboard_session/number"
+  echo $((number + 1)) >"$_switchboard_session/number.new" &&
+    /bin/mv "$_switchboard_session/number.new" "$_switchboard_session/number"
   echo $((number + 1))
 )
 
 # The state is one file, so that nobody reads the variables of one command with the directory of another: a line with the
 # number and the working directory, then the variables. A subshell, in which the command's own options and traps end.
+# A state that could not be written whole, as on a full disk, does not replace the one there is.
 _switchboard_save() (
   set +euxC
   exec 9>"$_switchboard_session/lock" && /usr/bin/flock 9
@@ -26,8 +27,8 @@ _switchboard_save() (
   {
     printf '%s %q\n' "$_switchboard_number" "$PWD"
     export -p
-  } >"$_switchboard_session/env.new"
-  /bin/mv "$_switchboard_session/env.new" "$_switchboard_session/env"
+  } >"$_switchboard_session/env.new" &&
+    /bin/mv "$_switchboard_session/env.new" "$_switchboard_session/env"
 )
 
 if [ -e "$_switchboard_session/env" ]; then

@@ -187,3 +187,64 @@ async fn another_environment_makes_a_new_sandbox_when_nobody_works_in_the_old_on
         assert!(replaced, "{}", agent.name);
     }
 }
+
+#[tokio::test]
+async fn an_agent_that_asks_for_it_gets_a_new_sandbox_and_the_others_hear_of_it() {
+    let stage = Stage::new(obedient).await;
+    stage.start();
+    let lead = stage.lead("Hello").await;
+    let one = start(&stage, &lead, "one", json!({})).await;
+    stage
+        .call(&lead, "bash", json!({"command": "echo old > note"}))
+        .await;
+    let seen = stage.call(&one, "bash", json!({"command": "cat ../../note"}));
+    assert_eq!(seen.await, "old");
+    let [before] = stage.containers().await.try_into().expect("one sandbox");
+
+    let asked = json!({"command": "pwd; ls /workspace", "replace_sandbox": true});
+    let out = stage.run(&one, &[("bash", asked)]).await;
+    let home = format!("/workspace/agents/{}", one.id);
+    assert!(
+        out[0].0.starts_with(&format!(
+            "{home}\nagents\nskills\n\n[switchboard:sandbox] You have a new, empty sandbox, as you asked: "
+        )),
+        "{out:?}"
+    );
+    let [after] = stage.containers().await.try_into().expect("one sandbox");
+    assert_ne!(before, after);
+
+    // the other one hears of it with its next message, and works in the new one
+    stage.say(&lead, "Still there?").await;
+    let text = stage.hears(&lead, "Still there?").await;
+    assert!(
+        text.contains("- Your sandbox was replaced by a new one"),
+        "{text}"
+    );
+    let out = stage.run(&lead, &[bash("cat note; echo new > note")]).await;
+    assert!(out[0].0.contains("No such file"), "{out:?}");
+    assert!(!out[0].0.contains("[switchboard:sandbox]"), "{out:?}");
+    assert_eq!(stage.containers().await, std::slice::from_ref(&after));
+    for agent in [&lead, &one] {
+        let log = stage.log(agent).await;
+        let replaced = log.iter().any(|body| {
+            matches!(body, EventBody::Problem { message, .. } if message.contains("asked for a new one"))
+        });
+        assert!(replaced, "{}", agent.name);
+    }
+
+    // without a command, and by whoever works in it
+    let out = stage
+        .run(&lead, &[("bash", json!({"replace_sandbox": true}))])
+        .await;
+    assert!(
+        !out[0].1
+            && out[0]
+                .0
+                .starts_with("The sandbox was replaced.\n\n[switchboard:sandbox]"),
+        "{out:?}"
+    );
+    let [last] = stage.containers().await.try_into().expect("one sandbox");
+    assert_ne!(after, last);
+    let gone = stage.call(&one, "bash", json!({"command": "ls /workspace"}));
+    assert_eq!(gone.await, "agents\nskills");
+}

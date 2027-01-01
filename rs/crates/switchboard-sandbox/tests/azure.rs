@@ -138,6 +138,7 @@ async fn the_shell_runs_commands() {
             .expect("a sandbox");
         support::check_shell(&*provider, &id).await;
         support::check_flaky_provider(&*provider, &id).await;
+        support::check_full_disk(&*provider, &id).await;
     })
     .await;
 }
