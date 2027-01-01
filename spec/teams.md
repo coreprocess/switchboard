@@ -9,7 +9,7 @@ How channels, threads and cards behave. [README.md](../README.md) covers setup a
 | **Registration** | An agent is registered for a thread. It is told what people write there, and only it writes there. |
 | **Crew** | A lead agent with its subagents. When one of them has a channel, all of them have the tools and may read all of its threads. |
 | **Card** | An Adaptive Card an agent posts in a thread. |
-| **Admin** | Someone listed in `SWITCHBOARD_ADMINS`: whom warnings in channels mention. The variable gives no rights; who assigns channels is decided by the roles of the web app. |
+| **Admin** | Someone listed in `SWITCHBOARD_ADMINS`: whom warnings in channels and notices of agents (`teams_notify_admins`) mention. The variable gives no rights; who assigns channels is decided by the roles of the web app. |
 
 Everyone who can post in a channel can talk to its agent and click its cards. The membership in Teams is the access
 control, also for guests; Switchboard only ignores people of other tenants (`SWITCHBOARD_TENANTS`), messages without an
