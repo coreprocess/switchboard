@@ -348,6 +348,7 @@ impl Bench {
             card: None,
             pictures: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             at: self.clock.now(),
             deleted: false,
         });

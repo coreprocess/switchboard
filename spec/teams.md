@@ -85,7 +85,9 @@ seven days, and deletions are not passed on; whoever reads the thread sees it as
 
 **Attachments.** Pictures in a message (JPEG, PNG, GIF, WebP) become files of the message; they are scaled down when they
 exceed what models take. Files lie in the team's SharePoint, which Switchboard cannot open: they are only named, for the
-agent and once in the thread. So are pictures above `ATTACHMENT_MAX_MB`.
+agent and once in the thread. So are pictures above `ATTACHMENT_MAX_MB`. Teams tells a bot nothing of a message's files,
+so Switchboard reads the message once more to learn their names; when that read fails, for example without
+[read access](#read-access), the message arrives without them.
 
 **Elsewhere.** In personal and group chats Switchboard only says that it works in channels.
 

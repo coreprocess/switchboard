@@ -69,6 +69,9 @@ struct Attachment {
     name: Option<String>,
 }
 
+/// The type of an attachment that is a file in SharePoint.
+const REFERENCE: &str = "reference";
+
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)<img\b[^>]*\bsrc="([^"]+)"[^>]*>"#).expect("a valid pattern")
 });
@@ -94,6 +97,19 @@ impl GraphMessage {
         self.deleted_date_time.is_some()
     }
 
+    /// The names of the files attached to it. They lie in the team's SharePoint, and Graph names them as references.
+    pub fn files(&self) -> Vec<String> {
+        self.attachments
+            .iter()
+            .flatten()
+            .filter(|attachment| attachment.content_type.as_deref() == Some(REFERENCE))
+            .map(|attachment| {
+                let name = attachment.name.as_deref();
+                name.unwrap_or("file").to_owned()
+            })
+            .collect()
+    }
+
     pub fn created(&self) -> PlatformResult<OffsetDateTime> {
         parse_iso(&self.created_date_time)
             .ok_or_else(|| PlatformError::failed("Graph: a message without a time"))
@@ -101,6 +117,14 @@ impl GraphMessage {
 
     pub fn into_thread_message(self) -> PlatformResult<ThreadMessage> {
         let at = self.created()?;
+        let files = self.files();
+        let cards = self
+            .attachments
+            .iter()
+            .flatten()
+            .filter(|attachment| attachment.content_type.as_deref() == Some(ADAPTIVE_CARD))
+            .filter_map(Attachment::card)
+            .collect();
         let (text, images) = self.body.map(Body::into_text).unwrap_or_default();
         let (user, application) = self
             .from
@@ -116,17 +140,6 @@ impl GraphMessage {
                     .unwrap_or_else(|| "app".to_owned()),
             },
         };
-        let mut cards = Vec::new();
-        let mut files = Vec::new();
-        for attachment in self.attachments.unwrap_or_default() {
-            match attachment.content_type.as_deref() {
-                Some(ADAPTIVE_CARD) => cards.extend(attachment.card()),
-                Some("reference") => {
-                    files.push(attachment.name.unwrap_or_else(|| "file".to_owned()));
-                }
-                _ => {}
-            }
-        }
         Ok(ThreadMessage {
             message_id: self.id,
             at,

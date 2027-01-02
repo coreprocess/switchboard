@@ -115,6 +115,31 @@ impl TeamsPlatform {
 
     /// Answers an activity where it was sent, also outside of channels. A click is no message one could answer, so the
     /// answer to it only comes into its thread.
+    /// The names of the files of a message in a channel. Teams tells a bot nothing of them with the message; Graph
+    /// names them. A message Graph does not show has none.
+    pub async fn files_of(
+        &self,
+        channel: &ChannelRef,
+        root_id: &str,
+        message_id: &str,
+    ) -> PlatformResult<Vec<String>> {
+        if number(root_id).is_none() || number(message_id).is_none() {
+            return Ok(Vec::new());
+        }
+        let scope = self.channel_scope(channel).await?;
+        let thread = extended(&scope, &["messages", root_id]);
+        let url = if message_id == root_id {
+            thread
+        } else {
+            extended(&thread, &["replies", message_id])
+        };
+        let message = self.graph.message(&scope, &url).await?;
+        Ok(message
+            .filter(GraphMessage::is_message)
+            .map(|message| message.files())
+            .unwrap_or_default())
+    }
+
     pub async fn answer(&self, activity: &Activity, content: &Outbound) -> PlatformResult<()> {
         let (Some(service_url), Some(conversation_id)) =
             (&activity.service_url, &activity.conversation.id)

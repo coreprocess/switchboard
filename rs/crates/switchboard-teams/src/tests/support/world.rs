@@ -27,6 +27,8 @@ pub struct Post {
     pub card: Option<CardJson>,
     pub pictures: Vec<Picture>,
     pub images: Vec<ImageRef>,
+    /// Names of files attached to it, which lie in SharePoint.
+    pub files: Vec<String>,
     pub at: OffsetDateTime,
     pub deleted: bool,
 }
@@ -181,6 +183,7 @@ impl World {
             card: None,
             pictures: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             at: self.now(),
             deleted: false,
         };

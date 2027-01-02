@@ -282,6 +282,7 @@ async fn what_is_read_is_neutral_and_brings_its_pictures() {
         card: card.as_object().cloned(),
         pictures: Vec::new(),
         images: vec![image("[teams] a.png"), image("gone.png")],
+        files: Vec::new(),
         at: bench.clock.now(),
         deleted: false,
     });
