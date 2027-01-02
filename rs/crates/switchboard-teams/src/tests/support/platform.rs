@@ -36,7 +36,7 @@ fn message(post: &Post) -> ThreadMessage {
         text: post.text.clone(),
         cards: post.card.clone().into_iter().collect(),
         images: post.images.clone(),
-        files: Vec::new(),
+        files: post.files.clone(),
     }
 }
 

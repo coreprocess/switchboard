@@ -460,14 +460,9 @@ impl TeamsBot {
             return Ok(());
         };
         let root_id = origin.root_id.clone().unwrap_or_else(|| message_id.clone());
-        let shape = activity.attachment_shape();
-        tracing::info!(
-            activity_id = message_id,
-            attachments = shape.count,
-            kinds = %shape.kinds,
-            file_marks = shape.file_marks,
-            "message with its attachments as Teams sent them"
-        );
+        let attachments = self
+            .attachments(activity, &address, &root_id, &message_id)
+            .await;
         let channel = self.sb.channel_of(&address, name).await?;
         let delivered = self
             .sb
@@ -478,7 +473,7 @@ impl TeamsBot {
                 from,
                 at: activity.sent_at().unwrap_or_else(|| self.sb.now()),
                 text: activity.message_text(),
-                attachments: self.attachments(activity).await,
+                attachments,
                 activity: key.to_owned(),
             })
             .await?;
@@ -499,8 +494,24 @@ impl TeamsBot {
         }
     }
 
-    async fn attachments(&self, activity: &Activity) -> Vec<IncomingAttachment> {
+    /// The pictures of a message and the names of its files. A message whose files cannot be read is delivered
+    /// without their names: it counts more than they do.
+    async fn attachments(
+        &self,
+        activity: &Activity,
+        channel: &ChannelRef,
+        root_id: &str,
+        message_id: &str,
+    ) -> Vec<IncomingAttachment> {
         let max_bytes = self.sb.config.attachment_max_bytes;
-        incoming::read(self.teams.connector(), &activity.attachments, max_bytes).await
+        let mut attachments =
+            incoming::read(self.teams.connector(), &activity.attachments, max_bytes).await;
+        match self.teams.files_of(channel, root_id, message_id).await {
+            Ok(files) => incoming::name_files(&mut attachments, files),
+            Err(error) => {
+                tracing::warn!(%error, activity_id = message_id, "the files of a message were not read");
+            }
+        }
+        attachments
     }
 }

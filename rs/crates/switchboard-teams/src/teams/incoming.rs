@@ -1,11 +1,14 @@
 //! Attachments of messages people write. Teams hands bots the pictures in a message; files are only named, since they
-//! lie in the team's SharePoint, which Switchboard cannot open.
+//! lie in the team's SharePoint, which Switchboard cannot open. Of a file in a channel the message says nothing at
+//! all: its name comes from Graph.
 
 use super::{
     activity::{ADAPTIVE_CARD, Attachment},
     connector::Connector,
 };
 use crate::{attachments::IncomingAttachment, platform::PlatformError};
+
+const IN_SHAREPOINT: &str = "Switchboard cannot open files in SharePoint";
 
 pub async fn read(
     connector: &Connector,
@@ -34,11 +37,25 @@ pub async fn read(
             None => IncomingAttachment {
                 name,
                 media_type: declared.to_owned(),
-                content: Err("Switchboard cannot open files in SharePoint"),
+                content: Err(IN_SHAREPOINT),
             },
         });
     }
     incoming
+}
+
+/// Adds the files Graph names for the message, apart from those the message named itself.
+pub fn name_files(incoming: &mut Vec<IncomingAttachment>, files: Vec<String>) {
+    for name in files {
+        if incoming.iter().any(|known| known.name == name) {
+            continue;
+        }
+        incoming.push(IncomingAttachment {
+            name,
+            media_type: String::new(),
+            content: Err(IN_SHAREPOINT),
+        });
+    }
 }
 
 async fn download(

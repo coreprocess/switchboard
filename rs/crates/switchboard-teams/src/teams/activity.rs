@@ -11,11 +11,6 @@ use super::html::to_markdown;
 use crate::{moment::parse_iso, platform::ChannelRef, store::text_enum};
 
 pub const ADAPTIVE_CARD: &str = "application/vnd.microsoft.card.adaptive";
-/// How many attachments of a message the log describes one by one.
-const DESCRIBED_ATTACHMENTS: usize = 10;
-const MAX_MEDIA_TYPE_CHARS: usize = 80;
-/// How the HTML of a message marks the place of a file.
-const FILE_MARK: &str = "<attachment";
 
 /// A part that has another shape than expected is as good as none.
 fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -134,78 +129,6 @@ pub struct Attachment {
     pub content_url: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub name: Option<String>,
-    content: Value,
-}
-
-impl Attachment {
-    fn html(&self) -> Option<&str> {
-        let is_html = self
-            .content_type
-            .as_deref()
-            .is_some_and(|declared| declared.starts_with("text/html"));
-        self.content.as_str().filter(|_| is_html)
-    }
-
-    fn content_bytes(&self) -> usize {
-        match &self.content {
-            Value::Null => 0,
-            Value::String(text) => text.len(),
-            other => other.to_string().len(),
-        }
-    }
-
-    /// Its type, the size of its content in bytes, and whether it has an address and a name.
-    fn described(&self) -> String {
-        let mut described = format!(
-            "{}({}",
-            media_type_for_log(self.content_type.as_deref()),
-            self.content_bytes()
-        );
-        if self.content_url.is_some() {
-            described.push_str(",url");
-        }
-        if self.name.is_some() {
-            described.push_str(",name");
-        }
-        described.push(')');
-        described
-    }
-}
-
-/// A media type as the log may show it. Teams passes on what people's clients send, so only the characters of media
-/// types stay, and not many of them: nothing in it ends a line or looks like another field.
-fn media_type_for_log(declared: Option<&str>) -> String {
-    let shown: String = declared
-        .unwrap_or_default()
-        .chars()
-        .take(MAX_MEDIA_TYPE_CHARS)
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || "/.+-_;=".contains(character) {
-                character
-            } else {
-                '?'
-            }
-        })
-        .collect();
-    if shown.is_empty() {
-        "none".to_owned()
-    } else {
-        shown
-    }
-}
-
-fn file_marks(html: &str) -> usize {
-    html.to_ascii_lowercase().matches(FILE_MARK).count()
-}
-
-/// What a message's attachments look like, for the log: types, sizes and counts, nothing of their content.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentShape {
-    pub count: usize,
-    /// The first attachments, each as [`Attachment::described`].
-    pub kinds: String,
-    /// How often the message's text and HTML mark the place of a file.
-    pub file_marks: usize,
 }
 
 /// Where an activity came from, as far as Teams tells.
@@ -332,30 +255,6 @@ impl Activity {
         to_markdown(&MENTION.replace_all(&text, "@$1"))
     }
 
-    pub fn attachment_shape(&self) -> AttachmentShape {
-        let html = self.attachments.iter().filter_map(Attachment::html);
-        let mut kinds: Vec<String> = self
-            .attachments
-            .iter()
-            .take(DESCRIBED_ATTACHMENTS)
-            .map(Attachment::described)
-            .collect();
-        if self.attachments.len() > DESCRIBED_ATTACHMENTS {
-            kinds.push("…".to_owned());
-        }
-        AttachmentShape {
-            count: self.attachments.len(),
-            kinds: kinds.join(", "),
-            file_marks: self
-                .text
-                .as_deref()
-                .into_iter()
-                .chain(html)
-                .map(file_marks)
-                .sum(),
-        }
-    }
-
     /// A command: a message that mentions the bot and consists only of the command word.
     pub fn command(&self) -> Option<Command> {
         if !self.mentions_bot() {
@@ -429,66 +328,6 @@ mod tests {
         assert!(odd.kind.is_none() && odd.from.id.is_none());
         assert!(odd.origin().channel().is_none());
         assert!(odd.attachments.is_empty() && !odd.mentions_bot());
-    }
-
-    #[test]
-    fn the_shape_of_attachments_names_types_sizes_and_marks_of_files() {
-        let shape = activity(json!({
-            "type": "message",
-            "text": "see <attachment id=\"1\"></attachment>",
-            "attachments": [
-                { "contentType": "text/html", "content": "<p>see <ATTACHMENT id=\"1\"></attachment></p>" },
-                { "contentType": "image/png", "contentUrl": "https://example.com/p.png", "name": "p.png" },
-                { "contentType": ADAPTIVE_CARD, "content": { "type": "AdaptiveCard" } },
-                { "content": "<attachment id=\"2\">" },
-            ],
-        }))
-        .attachment_shape();
-        assert_eq!(shape.count, 4);
-        assert_eq!(
-            shape.kinds,
-            "text/html(43), image/png(0,url,name), application/vnd.microsoft.card.adaptive(23), none(19)"
-        );
-        // the text and the HTML count, the content of other attachments does not
-        assert_eq!(shape.file_marks, 2);
-
-        let none = activity(json!({ "type": "message", "text": "hello" })).attachment_shape();
-        assert_eq!(
-            (none.count, none.kinds.as_str(), none.file_marks),
-            (0, "", 0)
-        );
-    }
-
-    #[test]
-    fn only_the_first_attachments_are_described() {
-        let many: Vec<Value> = (0..12)
-            .map(|_| json!({ "contentType": "image/png" }))
-            .collect();
-        let shape = activity(json!({ "attachments": many })).attachment_shape();
-        assert_eq!(shape.count, 12);
-        assert_eq!(
-            shape.kinds.matches("image/png(0)").count(),
-            DESCRIBED_ATTACHMENTS
-        );
-        assert!(shape.kinds.ends_with(", …"));
-    }
-
-    #[test]
-    fn a_media_type_cannot_forge_the_log() {
-        assert_eq!(
-            media_type_for_log(Some("text/html; charset=utf-8")),
-            "text/html;?charset=utf-8"
-        );
-        assert_eq!(
-            media_type_for_log(Some("x\n2026 WARN kinds=image/png(1), y\u{1b}[0m\"")),
-            "x?2026?WARN?kinds=image/png?1???y??0m?"
-        );
-        assert_eq!(
-            media_type_for_log(Some(&"a".repeat(200))).len(),
-            MAX_MEDIA_TYPE_CHARS
-        );
-        assert_eq!(media_type_for_log(Some("")), "none");
-        assert_eq!(media_type_for_log(None), "none");
     }
 
     #[test]

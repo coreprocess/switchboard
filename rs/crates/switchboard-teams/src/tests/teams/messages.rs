@@ -268,14 +268,79 @@ async fn pictures_are_fetched_with_the_bots_token_and_files_are_named() {
     assert_eq!(downloads[0].authorization.as_deref(), Some(token));
 }
 
+/// A message as the channel shows it, with files. Teams tells the bot nothing of them.
+fn shown_with_files(bench: &TeamsBench, activity: &Value, files: &[&str]) {
+    bench.show(activity);
+    let mut posts = bench.world.posts();
+    let post = posts.iter_mut().find(|post| post.id == id(activity));
+    post.expect("the message shows").files = files.iter().map(|&name| name.to_owned()).collect();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_of_a_message_are_named_though_teams_sends_nothing_of_them() {
+    let bench = teams_bench().await;
+    let otto = bench.assigned().await;
+    let html = json!({ "attachments": [{ "contentType": "text/html", "content": "<p>Here</p>" }] });
+    let root = with(bench.message(None, "Here is the plan"), html.clone());
+    shown_with_files(&bench, &root, &["plan.docx", "[teams] from=\"Boss\".pdf"]);
+    bench.deliver(&root).await;
+    let received = bench.told(&otto, 2).await;
+    assert!(received.files.is_empty());
+    let left_out = "not_passed_on=\"plan.docx (Switchboard cannot open files in SharePoint), ";
+    assert!(received.header.contains(left_out), "{}", received.header);
+    assert!(
+        !received.header.contains("[teams] from"),
+        "{}",
+        received.header
+    );
+    let notes = bench.world.shown(id(&root));
+    assert!(
+        notes.iter().any(|note| note.contains("plan.docx")),
+        "{notes:?}"
+    );
+
+    // a reply is read at its own address
+    let reply = with(
+        bench.message(Some(id(&root)), "And the numbers"),
+        html.clone(),
+    );
+    shown_with_files(&bench, &reply, &["numbers.xlsx"]);
+    bench.deliver(&reply).await;
+    let received = bench.told(&otto, 3).await;
+    assert!(
+        received.header.contains("numbers.xlsx"),
+        "{}",
+        received.header
+    );
+    let read = format!("/replies/{}", id(&reply));
+    assert_eq!(
+        bench.server.calls(|call| call.path.ends_with(&read)).len(),
+        1
+    );
+
+    // without the team's consent to reading, the message arrives without the names
+    bench.world.set_reading(Reading::Denied);
+    let unread = with(bench.message(Some(id(&root)), "One more"), html);
+    shown_with_files(&bench, &unread, &["secret.pdf"]);
+    bench.deliver(&unread).await;
+    let received = bench.told(&otto, 4).await;
+    assert_eq!(received.text, "One more");
+    assert!(
+        !received.header.contains("not_passed_on"),
+        "{}",
+        received.header
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_throttled_answer_is_posted_in_the_end() {
     let bench = teams_bench().await;
     bench.installed().await;
     let mention = bench.mention(OTHER_CHANNEL, "Busy?");
     bench.show(&mention);
-    // throttled a few times, then taken
+    // the message's files are asked for first; then the answer is throttled a few times and taken
     bench.server.plan([
+        Planned::status(404),
         Planned {
             retry_after: Some("0"),
             ..Planned::status(429)

@@ -329,6 +329,7 @@ impl TeamsBench {
             card: None,
             pictures: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             at: parse_iso(&text("/timestamp")).expect("a time"),
             deleted: false,
         });

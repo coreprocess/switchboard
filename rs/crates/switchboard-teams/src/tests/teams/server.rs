@@ -148,6 +148,10 @@ fn routes(server: Arc<TeamsServer>) -> Router {
             get(replies),
         )
         .route(
+            "/graph/teams/{group}/channels/{channel}/messages/{root}/replies/{id}",
+            get(reply),
+        )
+        .route(
             "/graph/teams/{group}/channels/{channel}/messages/{root}/hostedContents/{id}/$value",
             get(hosted),
         )
@@ -350,14 +354,15 @@ fn graph_message(post: &Post) -> Value {
         Some(_) => json!({ "contentType": "html", "content": post.text }),
         None => json!({ "contentType": "text", "content": post.text }),
     };
-    let cards: Vec<Value> = post
-        .card
-        .iter()
-        .map(|card| {
-            let card = serde_json::to_string(card).expect("JSON");
-            json!({ "contentType": CARD, "content": card })
-        })
-        .collect();
+    let cards = post.card.iter().map(|card| {
+        let card = serde_json::to_string(card).expect("JSON");
+        json!({ "contentType": CARD, "content": card })
+    });
+    let files = post.files.iter().map(|name| {
+        let address = format!("https://example.sharepoint.com/sites/ops/{name}");
+        json!({ "contentType": "reference", "contentUrl": address, "name": name })
+    });
+    let attachments: Vec<Value> = cards.chain(files).collect();
     json!({
         "id": post.id,
         "messageType": "message",
@@ -366,7 +371,7 @@ fn graph_message(post: &Post) -> Value {
         "subject": post.subject,
         "from": from,
         "body": body,
-        "attachments": cards,
+        "attachments": attachments,
     })
 }
 
@@ -448,6 +453,17 @@ async fn replies(
         .collect();
     let path = format!("teams/{group}/channels/{channel}/messages/{root}/replies");
     page(&server, &path, &query, &replies)
+}
+
+async fn reply(
+    State(server): Server,
+    Path((_, channel, root, id)): Path<(String, String, String, String)>,
+) -> Response {
+    let posts = server.world.thread(&channel, &root);
+    let Some(reply) = posts.iter().find(|post| !post.is_root() && post.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(graph_message(reply)).into_response()
 }
 
 async fn hosted(
